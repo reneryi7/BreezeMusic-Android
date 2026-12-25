@@ -80,13 +80,25 @@ internal fun extractCommentCountFromSummaryJson(
     return candidates.maxOrNull() ?: 0
 }
 
-internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, resolvedMixId: Long = 0L): Int = coroutineScope {
+internal suspend fun MusicApiRepository.fetchSongCommentCountResultImpl(song: Song, resolvedMixId: Long = 0L): Int? = coroutineScope {
     val cacheKey = songCommentCountKey(song)
-    val cleanHash = song.hash.trim().lowercase(java.util.Locale.ROOT)
+    val candidateHashes = linkedSetOf<String>().apply {
+        listOf(song.hash, song.hash128, song.hash320, song.hashFlac, song.hashHiRes).forEach { raw ->
+            val clean = raw.trim().lowercase(java.util.Locale.ROOT)
+            if (clean.isNotBlank()) add(clean)
+        }
+    }.toList()
+    val primaryHash = candidateHashes.firstOrNull().orEmpty()
     val session = accounts.context()?.session
+    var hadTransportSuccess = false
 
-    suspend fun querySumEndpoint(extraParamKey: String, extraParamValue: String, knownMixId: Long): Int {
-        if (extraParamValue.isBlank()) return 0
+    suspend fun querySumEndpoint(
+        extraParamKey: String,
+        extraParamValue: String,
+        lookupHash: String,
+        knownMixId: Long
+    ): Int? {
+        if (extraParamValue.isBlank()) return null
         return suspendRunCatching {
             val response = transport.callAdvanced(
                 path = "/index.php",
@@ -102,15 +114,19 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, re
                 includeDefaultParams = false,
                 idempotent = true
             )
-            extractCommentCountFromSummaryJson(response.body, cleanHash, knownMixId)
-        }.getOrDefault(0)
+            hadTransportSuccess = true
+            extractCommentCountFromSummaryJson(response.body, lookupHash, knownMixId)
+        }.getOrNull()
     }
 
-    // 1. 优先按歌曲 hash 直连 sum.comment.service.kugou.com（单次轻量 GET，无需额外解析 mixSongId）
-    var countFromApi = if (cleanHash.isNotBlank()) {
-        querySumEndpoint("hash", cleanHash, resolvedMixId)
-    } else {
-        0
+    // 1. 优先按歌曲主 hash（及低码率回退 hash，避免部分 Hi-Res/FLAC hash 未建索引）直连 sum.comment.service.kugou.com
+    var countFromApi = 0
+    for (candHash in candidateHashes.take(3)) {
+        val fetched = querySumEndpoint("hash", candHash, candHash, resolvedMixId)
+        if (fetched != null && fetched > 0) {
+            countFromApi = fetched
+            break
+        }
     }
 
     // 2. 若按 hash 未命中（如部分电台/专辑曲仅关联 childrenid）再补查 mixSongId
@@ -120,12 +136,15 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, re
         resolvedMixId
     }
     if (countFromApi <= 0 && mixSongId > 0L) {
-        countFromApi = querySumEndpoint("childrenid", mixSongId.toString(), mixSongId)
+        val fetched = querySumEndpoint("childrenid", mixSongId.toString(), primaryHash, mixSongId)
+        if (fetched != null && fetched > 0) {
+            countFromApi = fetched
+        }
     }
 
-    // 3. 兜底：若汇总接口临时异常且具备 mixSongId，轻量拉取 pagesize=1 的 cmtlist 仅取总数
-    if (countFromApi <= 0 && (mixSongId > 0L || cleanHash.isNotBlank())) {
-        countFromApi = suspendRunCatching {
+    // 3. 兜底：若汇总接口临时返回 0 且具备 mixSongId/hash，轻量拉取 pagesize=1 的 cmtlist 仅取总数
+    if (countFromApi <= 0 && (mixSongId > 0L || primaryHash.isNotBlank())) {
+        val fallbackCount = suspendRunCatching {
             val response = transport.call(
                 path = "/mcomment/v1/cmtlist",
                 method = "POST",
@@ -138,11 +157,12 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, re
                     "pagesize" to "1",
                     "show_classify" to "0",
                     "show_hotword_list" to "0",
-                    "extdata" to cleanHash.ifBlank { "0" },
+                    "extdata" to primaryHash.ifBlank { "0" },
                     "code" to COMMENT_CODE_SONG
                 ),
                 idempotent = true
             )
+            hadTransportSuccess = true
             val d = response.data
             listOfNotNull(
                 response.body.number("count"),
@@ -156,13 +176,28 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, re
                 d.number("comments_count"),
                 d.number("weight_count")
             ).maxOrNull() ?: 0
-        }.getOrDefault(0)
+        }.getOrNull()
+        if (fallbackCount != null && fallbackCount > 0) {
+            countFromApi = fallbackCount
+        }
     }
 
     if (countFromApi > 0) {
         return@coroutineScope recordSongCommentCount(cacheKey, countFromApi)
     }
-    getSongCommentCount(song)
+    if (hadTransportSuccess) {
+        val existing = getSongCommentCount(song)
+        return@coroutineScope if (existing > 0) {
+            recordSongCommentCount(cacheKey, existing)
+        } else {
+            recordSongCommentCount(cacheKey, 0, resetIfZero = true)
+        }
+    }
+    null
+}
+
+internal suspend fun MusicApiRepository.fetchSongCommentCountImpl(song: Song, resolvedMixId: Long = 0L): Int {
+    return fetchSongCommentCountResultImpl(song, resolvedMixId) ?: getSongCommentCount(song)
 }
 
 internal suspend fun MusicApiRepository.songCommentsImpl(song: Song, type: String = "hot", page: Int = 1, pageSize: Int = 30): List<SongComment> = coroutineScope {

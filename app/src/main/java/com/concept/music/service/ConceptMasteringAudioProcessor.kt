@@ -599,13 +599,19 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val dspActive = state.isEnabled && (state.currentPreset != EffectPreset.OFF || hasOfficialOnline) && !state.isAbBypassActive
         val carCabinActive = carOverlay.active && !state.isAbBypassActive
 
-        // 官方 `.irs` 分段 FFT 卷积引擎按需加载与即时释放
+        // 官方 `.irs` 分段 FFT 卷积引擎按需挂载与即时释放（频域预计算严格运行在后台线程，音频线程 O(1) 零阻塞切换）
         val activeIr = if (dspActive && hasOfficialOnline) AudioEffectManager.activeImpulseResponse else null
         val activeIrId = if (activeIr != null) AudioEffectManager.activeImpulseResponseId else ""
         if (activeIr != null && activeIrId.isNotEmpty() && activeIrId == state.activeOfficialEffect?.effectId) {
             val conv = fftConvolver ?: PartitionedFftConvolver().also { fftConvolver = it }
             if (!conv.isConfiguredFor(activeIrId, sr)) {
-                hasActiveConvolver = conv.configure(activeIrId, activeIr, sr)
+                val precomputed = AudioEffectManager.getPrecomputedIrSpectra(activeIrId, sr)
+                if (precomputed != null) {
+                    hasActiveConvolver = conv.configureFromPrecomputed(precomputed)
+                } else {
+                    hasActiveConvolver = false
+                    AudioEffectManager.requestPrecomputeActiveIrForSampleRate(sr)
+                }
             } else {
                 hasActiveConvolver = conv.isReady
             }

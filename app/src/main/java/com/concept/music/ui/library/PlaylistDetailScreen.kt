@@ -37,8 +37,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import androidx.compose.animation.AnimatedVisibility
+import com.concept.music.data.kugou.fetchResourceComments
+import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
+import com.concept.music.data.vip.VipManager
+import com.concept.music.ui.components.detailAmbientHeaderWash
+import com.concept.music.ui.components.formatSongsTotalDurationLabel
+import com.concept.music.ui.components.rememberDetailAmbientAccentColor
+import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
 import com.concept.music.ui.components.AddToPlaylistDialog
@@ -206,6 +214,8 @@ internal fun sortPlaylistSongs(songs: List<Song>, sortMode: PlaylistSortMode): L
     }
 }
 
+private val playlistCommentCountSessionCache = com.concept.music.util.BoundedLruCache<String, Int>(48)
+
 internal data class SortableTrackEntry(
     val stableKey: String,
     val song: Song
@@ -220,6 +230,8 @@ fun PlaylistDetailScreen(
     onSongClick: (Song, List<Song>) -> Unit,
     onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
+    onShufflePlay: ((List<Song>, String) -> Unit)? = null,
+    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     onAddNextPlay: ((Song) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: ((Song, (() -> Unit)?) -> Unit)? = null,
@@ -243,6 +255,7 @@ fun PlaylistDetailScreen(
     val error by viewModel.libraryError.collectAsState()
 
     val isHistory = playlistId == "history"
+    var searchExpanded by remember(playlistId) { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(PlaylistSortMode.DEFAULT) }
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -251,6 +264,8 @@ fun PlaylistDetailScreen(
     var showBatchRemoveDialog by remember { mutableStateOf(false) }
     var showBatchDownloadDialog by remember { mutableStateOf(false) }
     var isBatchRemoving by remember { mutableStateOf(false) }
+    var showDuplicateCleanSheet by remember { mutableStateOf(false) }
+    var isCleaningDuplicates by remember { mutableStateOf(false) }
     var showPlaylistCoverPreview by remember { mutableStateOf(false) }
     var pendingCropCoverUri by remember { mutableStateOf<Uri?>(null) }
     var isUpdatingPlaylistCover by remember { mutableStateOf(false) }
@@ -510,13 +525,64 @@ fun PlaylistDetailScreen(
     var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
     var showCreateDialogFromAdd by remember { mutableStateOf(false) }
 
-    val hasAnySubSheet = showManageSheet || showSharePlaylistSheet
+    val hasAnySubSheet = showManageSheet || showSharePlaylistSheet || showDuplicateCleanSheet
     LaunchedEffect(hasAnySubSheet, isSubSheetDismissing) {
         if (!hasAnySubSheet) isSubSheetDismissing = false
         onSubSheetOpenChanged(hasAnySubSheet && !isSubSheetDismissing)
     }
     DisposableEffect(Unit) {
         onDispose { onSubSheetOpenChanged(false) }
+    }
+
+    val isDarkTheme = com.concept.music.ui.theme.LocalIsDarkTheme.current
+    val playlistTotalDurationLabel = remember(songs) { formatSongsTotalDurationLabel(songs) }
+    val duplicateSongsInPlaylist = remember(songs, isCustomCreated) {
+        if (isCustomCreated) findDuplicateSongsInPlaylist(songs) else emptyList()
+    }
+    val canCommentPlaylist = !isHistory && !isPureLocalPlaylist && playlistId != "like" && currentPlaylist != null && onOpenPlaylistComments != null
+    val commentResourceId = remember(currentPlaylist, playlistId) {
+        currentPlaylist?.globalCollectionId?.ifBlank { currentPlaylist.listCreateGid }?.ifBlank { currentPlaylist.id }.orEmpty()
+    }
+    var playlistCommentCount by remember(commentResourceId) {
+        mutableIntStateOf(playlistCommentCountSessionCache[commentResourceId] ?: 0)
+    }
+    LaunchedEffect(canCommentPlaylist, commentResourceId) {
+        if (canCommentPlaylist && commentResourceId.isNotBlank() && playlistCommentCountSessionCache[commentResourceId] == null) {
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching {
+                    VipManager.music.fetchResourceComments(
+                        targetType = CommentTargetType.PLAYLIST,
+                        resourceId = commentResourceId,
+                        type = "hot",
+                        page = 1,
+                        pageSize = 1,
+                        prefetchFloorPreviews = false
+                    ).first
+                }.getOrDefault(0)
+            }
+            if (fetched > 0) {
+                playlistCommentCountSessionCache[commentResourceId] = fetched
+                playlistCommentCount = fetched
+            }
+        }
+    }
+
+    val playlistFallbackAccent = when {
+        isLikedPlaylist -> ConceptCoralAccent
+        isHistory -> ConceptMintAccent
+        else -> ConceptPrimary
+    }
+    val ambientAccentState = rememberDetailAmbientAccentColor(
+        coverUrl = effectivePlaylistCoverUrl,
+        fallbackColor = playlistFallbackAccent
+    )
+
+    val isCoveredByGlobalOverlayForSearch = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
+    androidx.activity.compose.BackHandler(
+        enabled = searchExpanded && !isMultiSelectMode && !isInlineReorderMode && !isCoveredByGlobalOverlayForSearch
+    ) {
+        searchQuery = ""
+        searchExpanded = false
     }
 
     LaunchedEffect(playlistId) {
@@ -530,6 +596,14 @@ fun PlaylistDetailScreen(
 
     val isPlaylistTopBarScrolled by remember {
         derivedStateOf { listState.canScrollBackward }
+    }
+    val showCollapsedPlayInTopBar by remember(adaptiveInfo.useTwoPaneDetailLayout, isInlineReorderMode, isMultiSelectMode) {
+        derivedStateOf {
+            !adaptiveInfo.useTwoPaneDetailLayout &&
+                !isInlineReorderMode &&
+                !isMultiSelectMode &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220)
+        }
     }
     val showScrollToTop by remember(filteredAndSortedSongs.size, isInlineReorderMode, isMultiSelectMode) {
         derivedStateOf {
@@ -546,6 +620,11 @@ fun PlaylistDetailScreen(
         ConceptStageBackground(
             modifier = Modifier
                 .fillMaxSize()
+                .detailAmbientHeaderWash(
+                    accentColorState = ambientAccentState,
+                    isDark = isDarkTheme,
+                    maxHeightDp = 330.dp
+                )
                 .conceptBackdropSource(
                     state = playlistBackdropState,
                     enabled = (isMultiSelectMode && !isInlineReorderMode) || showScrollToTop || showLocateButton
@@ -677,6 +756,43 @@ fun PlaylistDetailScreen(
                                 )
                             }
                         } else {
+                            AnimatedVisibility(
+                                visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
+                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
+                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = playlistFallbackAccent,
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                            if (filteredAndSortedSongs.isNotEmpty()) {
+                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "播放全部",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "播放",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+
                             if (songs.isNotEmpty()) {
                                 IconButton(
                                     onClick = {
@@ -698,25 +814,6 @@ fun PlaylistDetailScreen(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = "清空历史",
                                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-
-                            if (!isHistory && !isPureLocalPlaylist && playlistId != "like" && currentPlaylist != null && onOpenPlaylistComments != null) {
-                                IconButton(
-                                    onClick = {
-                                        val targetPl = currentPlaylist.copy(
-                                            coverUrl = effectivePlaylistCoverUrl,
-                                            trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
-                                        )
-                                        onOpenPlaylistComments(targetPl)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Comment,
-                                        contentDescription = "歌单评论",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -796,6 +893,8 @@ fun PlaylistDetailScreen(
                             playlist = currentPlaylist,
                             effectiveCoverUrl = effectivePlaylistCoverUrl,
                             songCount = songs.size,
+                            totalDurationLabel = playlistTotalDurationLabel,
+                            commentCount = playlistCommentCount,
                             isExternal = isExternalPlaylist,
                             isCustomCreated = isCustomCreated,
                             canEditCover = canEditCover,
@@ -805,6 +904,43 @@ fun PlaylistDetailScreen(
                                     playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                 }
                             },
+                            onShufflePlay = if (filteredAndSortedSongs.isNotEmpty()) {
+                                {
+                                    if (onShufflePlay != null) {
+                                        onShufflePlay(filteredAndSortedSongs, playlistSourceKey)
+                                    } else {
+                                        playFromPlaylist(filteredAndSortedSongs.random(), filteredAndSortedSongs)
+                                    }
+                                }
+                            } else null,
+                            onQueueNextAll = if (filteredAndSortedSongs.isNotEmpty() && (onPlayNextBatch != null || onAddNextPlay != null)) {
+                                {
+                                    if (onPlayNextBatch != null) {
+                                        onPlayNextBatch(filteredAndSortedSongs)
+                                    } else {
+                                        filteredAndSortedSongs.asReversed().forEach { onAddNextPlay?.invoke(it) }
+                                        Toast.makeText(context, "已将 ${filteredAndSortedSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } else null,
+                            onCommentsClick = if (canCommentPlaylist) {
+                                {
+                                    val targetPl = currentPlaylist!!.copy(
+                                        coverUrl = effectivePlaylistCoverUrl,
+                                        trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
+                                    )
+                                    onOpenPlaylistComments?.invoke(targetPl)
+                                }
+                            } else null,
+                            onShareClick = if (!isHistory && !isPureLocalPlaylist && currentPlaylist != null) {
+                                {
+                                    val shareTarget = currentPlaylist.copy(
+                                        coverUrl = effectivePlaylistCoverUrl,
+                                        trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
+                                    )
+                                    if (onSharePlaylist != null) onSharePlaylist(shareTarget) else showSharePlaylistSheet = true
+                                }
+                            } else null,
                             onCollectClick = onCollectToggle,
                             onEditMetaClick = { showEditPlaylistDialog = true },
                             onCoverClick = {
@@ -827,10 +963,13 @@ fun PlaylistDetailScreen(
                                     PlaylistToolbarSection(
                                         searchQuery = searchQuery,
                                         onSearchQueryChange = { searchQuery = it },
+                                        searchExpanded = searchExpanded,
+                                        onSearchExpandedChange = { searchExpanded = it },
                                         sortMode = sortMode,
                                         onSortModeChange = { sortMode = it },
                                         totalSongCount = songs.size,
                                         filteredSongCount = filteredAndSortedSongs.size,
+                                        totalDurationLabel = playlistTotalDurationLabel,
                                         canCustomSortTracks = canCustomSortTracks,
                                         isPureLocalPlaylist = isPureLocalPlaylist,
                                         onEnterCustomSort = { enterInlineReorderMode() }
@@ -1003,6 +1142,7 @@ fun PlaylistDetailScreen(
                                     playlist = currentPlaylist,
                                     effectiveCoverUrl = effectivePlaylistCoverUrl,
                                     songCount = songs.size,
+                                    commentCount = playlistCommentCount,
                                     isExternal = isExternalPlaylist,
                                     isCustomCreated = isCustomCreated,
                                     canEditCover = canEditCover,
@@ -1012,6 +1152,43 @@ fun PlaylistDetailScreen(
                                             playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                         }
                                     },
+                                    onShufflePlay = if (filteredAndSortedSongs.isNotEmpty()) {
+                                        {
+                                            if (onShufflePlay != null) {
+                                                onShufflePlay(filteredAndSortedSongs, playlistSourceKey)
+                                            } else {
+                                                playFromPlaylist(filteredAndSortedSongs.random(), filteredAndSortedSongs)
+                                            }
+                                        }
+                                    } else null,
+                                    onQueueNextAll = if (filteredAndSortedSongs.isNotEmpty() && (onPlayNextBatch != null || onAddNextPlay != null)) {
+                                        {
+                                            if (onPlayNextBatch != null) {
+                                                onPlayNextBatch(filteredAndSortedSongs)
+                                            } else {
+                                                filteredAndSortedSongs.asReversed().forEach { onAddNextPlay?.invoke(it) }
+                                                Toast.makeText(context, "已将 ${filteredAndSortedSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    } else null,
+                                    onCommentsClick = if (canCommentPlaylist) {
+                                        {
+                                            val targetPl = currentPlaylist!!.copy(
+                                                coverUrl = effectivePlaylistCoverUrl,
+                                                trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
+                                            )
+                                            onOpenPlaylistComments?.invoke(targetPl)
+                                        }
+                                    } else null,
+                                    onShareClick = if (!isHistory && !isPureLocalPlaylist && currentPlaylist != null) {
+                                        {
+                                            val shareTarget = currentPlaylist.copy(
+                                                coverUrl = effectivePlaylistCoverUrl,
+                                                trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
+                                            )
+                                            if (onSharePlaylist != null) onSharePlaylist(shareTarget) else showSharePlaylistSheet = true
+                                        }
+                                    } else null,
                                     onCollectClick = onCollectToggle,
                                     onEditMetaClick = { showEditPlaylistDialog = true },
                                     onCoverClick = {
@@ -1022,16 +1199,19 @@ fun PlaylistDetailScreen(
                                 )
                             }
 
-                            // 2. 歌单内搜索 + 右侧无框排序小窗入口（排序模式下直接进入可拖动列表，不再显示冗余横条）
+                            // 2. 紧凑工具条（默认隐藏搜索框释放首屏，点击「搜索」按需展开）
                             if (!isInlineReorderMode) {
                                 item(key = "pl_toolbar", contentType = "pl_toolbar") {
                                     PlaylistToolbarSection(
                                         searchQuery = searchQuery,
                                         onSearchQueryChange = { searchQuery = it },
+                                        searchExpanded = searchExpanded,
+                                        onSearchExpandedChange = { searchExpanded = it },
                                         sortMode = sortMode,
                                         onSortModeChange = { sortMode = it },
                                         totalSongCount = songs.size,
                                         filteredSongCount = filteredAndSortedSongs.size,
+                                        totalDurationLabel = playlistTotalDurationLabel,
                                         canCustomSortTracks = canCustomSortTracks,
                                         isPureLocalPlaylist = isPureLocalPlaylist,
                                         onEnterCustomSort = { enterInlineReorderMode() }
@@ -1299,6 +1479,18 @@ fun PlaylistDetailScreen(
                     isPureLocalPlaylist = isPureLocalPlaylist,
                     canShare = !isHistory && !isPureLocalPlaylist,
                     isRefreshing = loading,
+                    duplicateCount = duplicateSongsInPlaylist.size,
+                    onCheckDuplicates = if (isCustomCreated && songs.size >= 2) {
+                        {
+                            showManageSheet = false
+                            isSubSheetDismissing = false
+                            if (duplicateSongsInPlaylist.isEmpty()) {
+                                Toast.makeText(context, "太棒了，当前歌单没有重复歌曲", Toast.LENGTH_SHORT).show()
+                            } else {
+                                showDuplicateCleanSheet = true
+                            }
+                        }
+                    } else null,
                     onShare = {
                         showManageSheet = false
                         isSubSheetDismissing = false
@@ -1326,6 +1518,28 @@ fun PlaylistDetailScreen(
                     onDismiss = {
                         showManageSheet = false
                         isSubSheetDismissing = false
+                    }
+                )
+            }
+
+            if (showDuplicateCleanSheet && currentPlaylist != null) {
+                PlaylistDuplicateCleanSheet(
+                    playlistTitle = currentPlaylist.title,
+                    duplicates = duplicateSongsInPlaylist,
+                    isCleaning = isCleaningDuplicates,
+                    onConfirmClean = {
+                        if (!isCleaningDuplicates && duplicateSongsInPlaylist.isNotEmpty()) {
+                            isCleaningDuplicates = true
+                            val targets = duplicateSongsInPlaylist
+                            viewModel.removeSongsFromPlaylistBatch(currentPlaylist, targets) { _, msg ->
+                                isCleaningDuplicates = false
+                                showDuplicateCleanSheet = false
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        if (!isCleaningDuplicates) showDuplicateCleanSheet = false
                     }
                 )
             }

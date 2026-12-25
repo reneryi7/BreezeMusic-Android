@@ -139,6 +139,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var lyricJob: Job? = null
     internal var commentsJob: Job? = null
     internal var commentCountJob: Job? = null
+    @Volatile
+    internal var commentCountConfirmedSongId: String? = null
+    @Volatile
+    internal var commentCountNeedsRetry: Boolean = false
     internal var progressJob: Job? = null
     internal var prefetchJob: Job? = null
     internal var carPrecacheJob: Job? = null
@@ -391,6 +395,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             ListeningGradeManager.onAppForegroundResumed()
             syncPlayer()
+            ensureCurrentSongCommentCountSyncedImpl()
             if (mutableState.value.isPlaying || resolveJob?.isActive == true) {
                 // 切回前台时立即重启进度循环，打破可能正在进行的熄屏/后台长休眠
                 progressJob?.cancel()
@@ -589,10 +594,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setPlayerSheetExpanded(expanded: Boolean) {
         val prev = isPlayerSheetExpanded
         isPlayerSheetExpanded = expanded
-        if (expanded && !prev && isAppInForeground && mutableState.value.isPlaying) {
-            progressJob?.cancel()
-            progressJob = null
-            startProgressUpdates()
+        if (expanded && !prev && isAppInForeground) {
+            ensureCurrentSongCommentCountSyncedImpl()
+            if (mutableState.value.isPlaying) {
+                progressJob?.cancel()
+                progressJob = null
+                startProgressUpdates()
+            }
         }
     }
 
@@ -731,6 +739,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     isPersonalFm = isPersonalFm,
                     sourceKey = carSourceKey
                 )
+                val preCachedCarCount = if (resolvedSong.isLocalSong) {
+                    0
+                } else {
+                    runCatching { VipManager.music.getSongCommentCount(resolvedSong) }.getOrDefault(0)
+                }
+                commentCountConfirmedSongId = null
+                commentCountNeedsRetry = false
                 updatePositionSnapshot(positionMs = 0L, durationMs = resolvedSong.durationMs, bufferedPositionMs = 0L, isPlaying = true)
                 mutableState.update {
                     it.copy(
@@ -754,13 +769,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         commentsLoading = false,
                         commentsPage = 1,
                         commentsHasMore = true,
-                        commentCount = 0
+                        commentCount = preCachedCarCount
                     )
                 }
                 startNewPlaybackSegment(resolvedSong, resolvedSong.id, recordHistory = true)
                 startProgressUpdates()
                 loadLyric(resolvedSong)
-                refreshCurrentSongCommentCountImpl(resolvedSong)
+                refreshCurrentSongCommentCountImpl(resolvedSong, delayMs = if (preCachedCarCount > 0) 200L else 0L)
                 persistPlaybackStateAsync()
                 prefetchNextSong(list, safeIdx)
                 if (isPersonalFm) {
@@ -1208,6 +1223,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         carPrecacheJob?.cancel()
         commentsJob?.cancel()
         commentCountJob?.cancel()
+        commentCountConfirmedSongId = null
+        commentCountNeedsRetry = false
+        val preCachedPlayCommentCount = if (song.isLocalSong) {
+            0
+        } else {
+            runCatching { VipManager.music.getSongCommentCount(song) }.getOrDefault(0)
+        }
         queueReorderCommitJob?.cancel()
         personalFmTailRefillJob?.cancel()
         personalFmTailRefillJob = null
@@ -1289,7 +1311,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 commentsLoading = false,
                 commentsPage = 1,
                 commentsHasMore = true,
-                commentCount = 0
+                commentCount = preCachedPlayCommentCount
             )
         }
         startProgressUpdates()
@@ -1303,7 +1325,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (!isStartupAutoResume) {
             loadLyric(song)
-            refreshCurrentSongCommentCountImpl(song)
+            refreshCurrentSongCommentCountImpl(song, delayMs = if (preCachedPlayCommentCount > 0) 200L else 0L)
             persistPlaybackStateAsync()
             lastWidgetSongId = song.id
             val curAfter = mutableState.value
@@ -1576,14 +1598,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     val targetSongId = resolvedSong.id
                     startupDeferredTasksJob?.cancel()
                     startupDeferredTasksJob = viewModelScope.launch {
-                        delay(2_500L)
+                        delay(600L)
                         if (mutableState.value.currentSong?.id == targetSongId &&
                             !resolvedSong.isLocalSong &&
                             mutableState.value.commentCount <= 0
                         ) {
                             refreshCurrentSongCommentCountImpl(resolvedSong, delayMs = 0L)
                         }
-                        delay(500L)
+                        delay(1_900L)
                         if (mutableState.value.currentSong?.id == targetSongId) {
                             val stNow = mutableState.value
                             prefetchNextSong(stNow.playlistQueue, stNow.currentIndex)
@@ -2239,6 +2261,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 hasTriggeredStartupAutoPlay = true
                 commentsJob?.cancel()
                 commentCountJob?.cancel()
+                commentCountConfirmedSongId = null
+                commentCountNeedsRetry = false
+                val preCachedAlignedCount = if (alignedSong.isLocalSong) {
+                    0
+                } else {
+                    runCatching { VipManager.music.getSongCommentCount(alignedSong) }.getOrDefault(0)
+                }
                 var alignedQueueSnapshot = emptyList<Song>()
                 var alignedIdxSnapshot = 0
                 mutableState.update { cur ->
@@ -2258,12 +2287,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         commentsLoading = false,
                         commentsPage = 1,
                         commentsHasMore = true,
-                        commentCount = 0
+                        commentCount = preCachedAlignedCount
                     )
                 }
                 song = alignedSong
                 loadLyric(alignedSong)
-                refreshCurrentSongCommentCountImpl(alignedSong)
+                refreshCurrentSongCommentCountImpl(alignedSong, delayMs = if (preCachedAlignedCount > 0) 200L else 0L)
                 if ((playerOverride == null || allowPrefetchedFastSwitchForTest) &&
                     player.mediaItemCount <= player.currentMediaItemIndex + 1 &&
                     prefetchedNextSongKey.isBlank() &&
@@ -2658,6 +2687,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         lyricJob?.cancel()
         commentsJob?.cancel()
         commentCountJob?.cancel()
+        commentCountConfirmedSongId = null
+        commentCountNeedsRetry = false
         progressJob?.cancel()
         prefetchJob?.cancel()
         carPrecacheJob?.cancel()
@@ -2726,6 +2757,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun deleteRecentQueue(queueId: String) = deleteRecentQueueImpl(queueId)
     fun playSongInCurrentQueue(song: Song) = playSongInCurrentQueueImpl(song)
     fun playNext(song: Song) = playNextImpl(song)
+    fun playNextBatch(songs: List<Song>): Int = playNextBatchImpl(songs)
+    fun playSongsShuffled(songs: List<Song>, queueSourceKey: String = "") =
+        playSongsShuffledImpl(songs, queueSourceKey)
     fun removeFromQueue(song: Song) = removeFromQueueImpl(song)
     fun clearQueue() = clearQueueImpl()
     fun reorderQueueByMood(mode: String): String = reorderQueueByMoodImpl(mode)

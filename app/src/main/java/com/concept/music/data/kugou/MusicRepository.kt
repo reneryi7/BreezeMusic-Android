@@ -508,6 +508,7 @@ class MusicApiRepository(
         commentResolvedResourceCache.clear()
         synchronized(songCommentCountLock) {
             songCommentCountCache.clear()
+            songCommentCountSavedAtMs.clear()
         }
         commentSpecialChildIdCache.clear()
         commentMixSongIdCache.clear()
@@ -698,12 +699,24 @@ class MusicApiRepository(
     @Volatile
     private var latestCommentSongKey: String? = null
     internal val songCommentCountCache = com.concept.music.util.BoundedLruCache<String, Int>(600)
+    internal val songCommentCountSavedAtMs = com.concept.music.util.BoundedLruCache<String, Long>(600)
+    private val songCommentCountFreshTtlMs = 5 * 60 * 1000L
 
     internal fun songCommentCountKey(song: Song): String =
         "${song.id.trim()}_${song.hash.trim()}".lowercase(java.util.Locale.ROOT)
 
     fun getSongCommentCount(song: Song): Int = synchronized(songCommentCountLock) {
         songCommentCountCache[songCommentCountKey(song)] ?: 0
+    }
+
+    /**
+     * 获取仍在新鲜期（5 分钟内）内的已确认评论计数（可区分“未拉取过/已过期” `null` 与“真实 0 评论” `0`）。
+     */
+    fun getFreshSongCommentCount(song: Song): Int? = synchronized(songCommentCountLock) {
+        val key = songCommentCountKey(song)
+        val savedAt = songCommentCountSavedAtMs[key] ?: return null
+        if (System.currentTimeMillis() - savedAt > songCommentCountFreshTtlMs) return null
+        songCommentCountCache[key]
     }
 
     internal fun markActiveCommentSong(songKey: String) {
@@ -723,6 +736,7 @@ class MusicApiRepository(
                 maxOf(songCommentCountCache[songKey] ?: 0, sanitized)
             }
             songCommentCountCache[songKey] = next
+            songCommentCountSavedAtMs[songKey] = System.currentTimeMillis()
             next
         }
     }
@@ -752,6 +766,7 @@ class MusicApiRepository(
         albumCompanyCache.trimToSize(200)
         albumLanguageCache.trimToSize(200)
         songCommentCountCache.trimToSize(120)
+        songCommentCountSavedAtMs.trimToSize(120)
         commentSpecialChildIdCache.trimToSize(160)
         sceneSubTagCatalogCache.trimToSize(8)
     }
@@ -981,6 +996,13 @@ class MusicApiRepository(
     suspend fun importExternalPlaylist(name: String, rawLines: List<String>): Int = importExternalPlaylistImpl(name, rawLines)
     internal suspend fun resolveCommentMixSongId(song: Song): Long = resolveCommentMixSongIdImpl(song)
     suspend fun fetchSongCommentCount(song: Song, resolvedMixId: Long = 0L): Int = fetchSongCommentCountImpl(song, resolvedMixId)
+
+    /**
+     * 可区分“拉取成功（含真实 0 评论）”与“网络/后台异常 (`null`)”的评论总数查询接口，
+     * 供切歌角标在息屏/弱网失败后回前台自动补拉自愈。
+     */
+    suspend fun fetchSongCommentCountResult(song: Song, resolvedMixId: Long = 0L): Int? =
+        fetchSongCommentCountResultImpl(song, resolvedMixId)
     suspend fun songComments(song: Song, type: String = "hot", page: Int = 1, pageSize: Int = 30): List<SongComment> = songCommentsImpl(song, type, page, pageSize)
     suspend fun songCommentReplies(
     song: Song,

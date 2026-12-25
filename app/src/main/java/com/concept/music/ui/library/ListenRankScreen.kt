@@ -26,6 +26,8 @@ import com.concept.music.data.kugou.sortListenRankItems
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
+import com.concept.music.ui.components.detailAmbientHeaderWash
+import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
@@ -146,8 +148,20 @@ fun ListenRankScreen(
     }
 
     var isListenRankTopBarScrolled by remember { mutableStateOf(false) }
+    val listenRankAmbientState = rememberDetailAmbientAccentColor(
+        coverUrl = sortedSongs.firstOrNull()?.song?.coverUrl,
+        fallbackColor = goldAccent
+    )
 
-    ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
+    ConceptStageBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .detailAmbientHeaderWash(
+                accentColorState = listenRankAmbientState,
+                isDark = isDark,
+                maxHeightDp = 290.dp
+            )
+    ) {
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {

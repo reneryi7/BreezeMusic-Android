@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.concept.music.data.model.Playlist
+import com.concept.music.data.model.Song
 import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
 import com.concept.music.ui.components.ConceptListDragReorderState
 import com.concept.music.ui.components.SongItemRow
@@ -226,6 +227,30 @@ internal fun InlineDraggableSongRow(
     }
 }
 
+/**
+ * 纯本地 O(N) 自建歌单重复歌曲检测：
+ * - 优先按非空音频 hash 判重，其次按规范化后的「歌名 + 歌手」判重；
+ * - 严格保留每组重复歌曲的首条记录，返回可安全清理的多余副本列表。
+ */
+internal fun findDuplicateSongsInPlaylist(songs: List<Song>): List<Song> {
+    if (songs.size < 2) return emptyList()
+    val seenHashes = HashSet<String>(songs.size)
+    val seenTitleArtist = HashSet<String>(songs.size)
+    val duplicates = ArrayList<Song>()
+    for (song in songs) {
+        val cleanHash = song.hash.trim().lowercase(java.util.Locale.ROOT)
+        val normTitle = song.title.trim().lowercase(java.util.Locale.ROOT)
+        val normArtist = song.artist.trim().lowercase(java.util.Locale.ROOT)
+        val taKey = if (normTitle.isNotEmpty()) "$normTitle||$normArtist" else ""
+        val isHashDup = cleanHash.isNotEmpty() && !seenHashes.add(cleanHash)
+        val isTitleArtistDup = taKey.isNotEmpty() && !seenTitleArtist.add(taKey)
+        if (isHashDup || isTitleArtistDup) {
+            duplicates.add(song)
+        }
+    }
+    return duplicates
+}
+
 @Composable
 internal fun PlaylistManageBottomSheet(
     playlist: Playlist,
@@ -233,6 +258,8 @@ internal fun PlaylistManageBottomSheet(
     isPureLocalPlaylist: Boolean = false,
     canShare: Boolean,
     isRefreshing: Boolean,
+    duplicateCount: Int = 0,
+    onCheckDuplicates: (() -> Unit)? = null,
     onShare: () -> Unit,
     onRefresh: () -> Unit,
     onDeletePlaylist: () -> Unit,
@@ -300,6 +327,20 @@ internal fun PlaylistManageBottomSheet(
                 cardBg = cardBg,
                 onClick = onRefresh
             )
+            if (isCustomCreated && onCheckDuplicates != null) {
+                PlaylistManageActionItem(
+                    icon = Icons.Rounded.CleaningServices,
+                    iconTint = if (duplicateCount > 0) ConceptPrimary else textSecondary,
+                    title = if (duplicateCount > 0) "清理重复歌曲（发现 $duplicateCount 首）" else "检查重复歌曲",
+                    subtitle = if (duplicateCount > 0) {
+                        "保留每首歌首次出现记录，一键移除多余重复项"
+                    } else {
+                        "快速扫描当前歌单是否存在相同曲目"
+                    },
+                    cardBg = cardBg,
+                    onClick = onCheckDuplicates
+                )
+            }
             if (isCustomCreated) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 2.dp),
@@ -427,4 +468,148 @@ internal fun EditPlaylistMetaDialog(
             TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
         }
     )
+}
+
+@Composable
+internal fun PlaylistDuplicateCleanSheet(
+    playlistTitle: String,
+    duplicates: List<Song>,
+    isCleaning: Boolean,
+    onConfirmClean: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cardBg = conceptElevatedSurfaceColor()
+    val primaryText = MaterialTheme.colorScheme.onSurface
+    val subText = MaterialTheme.colorScheme.onSurfaceVariant
+
+    ConceptAdaptiveBottomSheetContainer(
+        onDismiss = { if (!isCleaning) onDismiss() },
+        zIndex = 92f,
+        portraitMinHeight = 220.dp,
+        portraitMaxHeight = 520.dp,
+        wrapContentHeight = true
+    ) { _ ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetVerticalDragGesture(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "发现 ${duplicates.size} 首重复歌曲",
+                    fontSize = 17.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryText
+                )
+                Text(
+                    text = "将仅移除下方多余副本，每首歌均会保留第一条记录（$playlistTitle）",
+                    fontSize = 12.sp,
+                    color = subText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = cardBg,
+                modifier = Modifier
+                    .size(36.dp)
+                    .softClickable(enabled = !isCleaning, onClick = requestDismiss)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = subText, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            duplicates.forEachIndexed { idx, song ->
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = cardBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = subText,
+                            modifier = Modifier.width(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = song.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = song.artist,
+                                fontSize = 11.5.sp,
+                                color = subText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = cardBg,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .softCardClickable(shape = RoundedCornerShape(14.dp), enabled = !isCleaning, onClick = requestDismiss)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("暂不清理", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = subText)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ConceptPrimary,
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(44.dp)
+                    .softCardClickable(shape = RoundedCornerShape(14.dp), enabled = !isCleaning, onClick = onConfirmClean)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (isCleaning) "正在清理..." else "一键移除 ${duplicates.size} 首",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+    }
 }

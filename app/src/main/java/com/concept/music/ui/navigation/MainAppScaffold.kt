@@ -1518,6 +1518,15 @@ internal fun MainAppScaffold(
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
+                        onShufflePlay = { list ->
+                            musicPlayerViewModel.playSongsShuffled(list)
+                        },
+                        onPlayNextBatch = { list ->
+                            val added = musicPlayerViewModel.playNextBatch(list)
+                            if (added > 0) {
+                                Toast.makeText(context, "已将 $added 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
@@ -1559,6 +1568,15 @@ internal fun MainAppScaffold(
                         },
                         onSyncActiveQueue = { sourceKey, songs ->
                             musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
+                        },
+                        onShufflePlay = { list, sourceKey ->
+                            musicPlayerViewModel.playSongsShuffled(list, sourceKey)
+                        },
+                        onPlayNextBatch = { list ->
+                            val added = musicPlayerViewModel.playNextBatch(list)
+                            if (added > 0) {
+                                Toast.makeText(context, "已将 $added 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
@@ -1806,6 +1824,15 @@ internal fun MainAppScaffold(
                         onSyncActiveQueue = { sourceKey, songs ->
                             musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
                         },
+                        onShufflePlay = { list, sourceKey ->
+                            musicPlayerViewModel.playSongsShuffled(list, sourceKey)
+                        },
+                        onPlayNextBatch = { list ->
+                            val added = musicPlayerViewModel.playNextBatch(list)
+                            if (added > 0) {
+                                Toast.makeText(context, "已将 $added 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onAddNextPlay = { song ->
                             musicPlayerViewModel.playNext(song)
                         },
@@ -1851,6 +1878,21 @@ internal fun MainAppScaffold(
                         onSongClick = { song, list ->
                             musicPlayerViewModel.playSong(song, list)
                         },
+                        onShufflePlay = { list ->
+                            musicPlayerViewModel.playSongsShuffled(list)
+                        },
+                        onPlayNextBatch = { list ->
+                            val added = musicPlayerViewModel.playNextBatch(list)
+                            if (added > 0) {
+                                Toast.makeText(context, "已将 $added 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onAddNextPlay = { song ->
+                            musicPlayerViewModel.playNext(song)
+                        },
+                        onArtistClick = { anchorSong ->
+                            navigateToSongArtist(anchorSong)
+                        },
                         currentSong = currentSong,
                         onSongMoreClick = { song ->
                             openSongActionSheet(song, null)
@@ -1887,6 +1929,15 @@ internal fun MainAppScaffold(
                         },
                         onSyncActiveQueue = { sourceKey, songs ->
                             musicPlayerViewModel.syncOrAppendSourceQueue(sourceKey, songs)
+                        },
+                        onShufflePlay = { list, sourceKey ->
+                            musicPlayerViewModel.playSongsShuffled(list, sourceKey)
+                        },
+                        onPlayNextBatch = { list ->
+                            val added = musicPlayerViewModel.playNextBatch(list)
+                            if (added > 0) {
+                                Toast.makeText(context, "已将 $added 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onAlbumClick = { albumId ->
                             safeNavigate("album_detail/${com.concept.music.util.SecurityGuards.encodeSafeNavSegment(albumId)}")

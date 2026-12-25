@@ -132,6 +132,8 @@ fun SongItemRow(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
     orderIndex: Int? = null,
+    showAlbumInSubtitle: Boolean = true,
+    showDurationInSubtitle: Boolean = false,
     isReorderMode: Boolean = false,
     isDraggingRow: Boolean = false,
     dragHandleModifier: Modifier = Modifier,
@@ -147,11 +149,29 @@ fun SongItemRow(
     val orderLabel = remember(orderIndex) {
         orderIndex?.toString()?.padStart(2, '0').orEmpty()
     }
-    val subtitleText = remember(song.artist, song.album, song.albumId, song.albumAudioId) {
-        val displayAlbum = song.album.ifBlank {
-            runCatching { com.concept.music.data.vip.VipManager.music.peekCachedAlbumName(song) }.getOrDefault("")
+    val subtitleText = remember(
+        song.artist,
+        song.album,
+        song.albumId,
+        song.albumAudioId,
+        song.durationMs,
+        showAlbumInSubtitle,
+        showDurationInSubtitle
+    ) {
+        val base = if (showAlbumInSubtitle) {
+            val displayAlbum = song.album.ifBlank {
+                runCatching { com.concept.music.data.vip.VipManager.music.peekCachedAlbumName(song) }.getOrDefault("")
+            }
+            if (displayAlbum.isNotBlank() && displayAlbum != "单曲" && displayAlbum != "未知专辑") {
+                "${song.artist} · $displayAlbum"
+            } else {
+                song.artist
+            }
+        } else {
+            song.artist
         }
-        if (displayAlbum.isNotBlank() && displayAlbum != "单曲" && displayAlbum != "未知专辑") "${song.artist} · $displayAlbum" else song.artist
+        val dur = if (showDurationInSubtitle) formatTrackDurationShort(song.durationMs) else ""
+        if (dur.isNotEmpty()) "$base · $dur" else base
     }
     val qualityLabel = remember(song.isLocalSong, song.localFormat, song.isHiRes, song.isLossless, song.quality) {
         when {

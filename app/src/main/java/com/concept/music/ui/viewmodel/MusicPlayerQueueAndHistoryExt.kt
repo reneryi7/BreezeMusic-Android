@@ -381,6 +381,14 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     }
 
     commentsJob?.cancel()
+    commentCountJob?.cancel()
+    commentCountConfirmedSongId = null
+    commentCountNeedsRetry = false
+    val preCachedCommentCount = if (resolvedSong.isLocalSong) {
+        0
+    } else {
+        runCatching { VipManager.music.getSongCommentCount(resolvedSong) }.getOrDefault(0)
+    }
     updatePositionSnapshot(
         positionMs = startPos,
         durationMs = resolvedSong.durationMs,
@@ -419,7 +427,7 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
             commentTargetSong = null,
             comments = emptyList(),
             commentsLoading = false,
-            commentCount = 0,
+            commentCount = preCachedCommentCount,
             commentsPage = 1,
             commentsHasMore = true
         )
@@ -430,7 +438,10 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     }
     persistPlaybackStateAsync()
     loadLyric(resolvedSong)
-    refreshCurrentSongCommentCountImpl(resolvedSong)
+    refreshCurrentSongCommentCountImpl(
+        song = resolvedSong,
+        delayMs = if (preCachedCommentCount > 0) 200L else 0L
+    )
     prefetchNextSong(finalQueue, finalIdx)
     maybeTriggerPersonalFmInfiniteRefill(
         queue = finalQueue,
@@ -1414,6 +1425,105 @@ internal fun MusicPlayerViewModel.playNextImpl(song: Song) {
     prefetchNextSong(updatedQueue, updatedIdx)
 }
 
+/**
+ * 批量将一组歌曲加入「下一首播放」队列（按原顺序紧随当前正播歌曲之后插入，不打断当前正在播放的曲目）：
+ * - 若目标批次包含队列中已存在的非当前正播曲目，会将其前移去重避免重复；
+ * - 若当前播放队列为空，直接以该批次起播首曲。
+ * 返回实际插入/排队的曲目数。
+ */
+internal fun MusicPlayerViewModel.playNextBatchImpl(songs: List<Song>): Int {
+    val distinctBatch = songs.distinctBy { it.id }
+    if (distinctBatch.isEmpty()) return 0
+    val snapshot = mutableState.value
+    if (snapshot.currentSong == null || snapshot.playlistQueue.isEmpty()) {
+        playSong(distinctBatch.first(), distinctBatch)
+        return distinctBatch.size
+    }
+
+    var insertedCount = 0
+    var updatedQueue = emptyList<Song>()
+    var updatedIdx = 0
+    var targetShuffleNextIdx = -1
+    var insertedListSnapshot: List<Song> = emptyList()
+
+    mutableState.update { cur ->
+        val currentId = cur.currentSong?.id
+        val toInsert = distinctBatch.filter { it.id != currentId }
+        if (toInsert.isEmpty()) return@update cur
+        val insertIdSet = toInsert.mapTo(HashSet(toInsert.size)) { it.id }
+        val queue = cur.playlistQueue.toMutableList()
+
+        // 统计移除旧位置时对 currentIndex 的位移补偿
+        var removedBeforeCurrent = 0
+        val iter = queue.listIterator()
+        var origIdx = 0
+        while (iter.hasNext()) {
+            val item = iter.next()
+            if (item.id in insertIdSet && origIdx != cur.currentIndex) {
+                iter.remove()
+                if (origIdx < cur.currentIndex) removedBeforeCurrent++
+            }
+            origIdx++
+        }
+
+        val newCurrentIndex = (cur.currentIndex - removedBeforeCurrent)
+            .coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+        val insertIndex = (newCurrentIndex + 1).coerceAtMost(queue.size)
+        queue.addAll(insertIndex, toInsert)
+
+        val (updatedRecent, activeId) = syncActiveQueueInRecent(
+            queue = queue,
+            currentIndex = newCurrentIndex,
+            currentActiveId = cur.activeQueueId,
+            existingRecent = cur.recentQueues,
+            isPersonalFm = cur.isPersonalFmQueue,
+            sourceKey = cur.activeQueueSourceKey
+        )
+        insertedCount = toInsert.size
+        insertedListSnapshot = toInsert
+        updatedQueue = queue
+        updatedIdx = newCurrentIndex
+        targetShuffleNextIdx = if (cur.playMode == PlayMode.SHUFFLE) insertIndex else -1
+        cur.copy(
+            playlistQueue = queue,
+            currentIndex = newCurrentIndex,
+            recentQueues = updatedRecent,
+            activeQueueId = activeId
+        )
+    }
+
+    if (insertedCount <= 0) return 0
+    nextShuffleIndex = targetShuffleNextIdx
+    insertedListSnapshot.forEach { s -> songsByMediaId[mediaId(s)] = s }
+    persistPlaybackStateAsync()
+    clearPrefetchedPlayerItems()
+    prefetchNextSong(updatedQueue, updatedIdx)
+    return insertedCount
+}
+
+/**
+ * 一键随机播放指定歌单/专辑/榜单曲目：自动切换为随机播放模式并随机挑选一首起播。
+ */
+internal fun MusicPlayerViewModel.playSongsShuffledImpl(
+    songs: List<Song>,
+    queueSourceKey: String = ""
+) {
+    val distinct = songs.distinctBy { it.id }
+    if (distinct.isEmpty()) return
+    if (mutableState.value.playMode != PlayMode.SHUFFLE) {
+        activePlayer?.repeatMode = Player.REPEAT_MODE_OFF
+        mutableState.update { it.copy(playMode = PlayMode.SHUFFLE) }
+        persistPlaybackStateAsync()
+    }
+    nextShuffleIndex = -1
+    val startSong = distinct[kotlin.random.Random.nextInt(distinct.size)]
+    playSong(
+        song = startSong,
+        queue = distinct,
+        queueSourceKey = queueSourceKey
+    )
+}
+
 internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
     val state = mutableState.value
     val queue = state.playlistQueue.toMutableList()
@@ -1476,6 +1586,14 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
                 bufferedPositionMs = 0L,
                 isPlaying = false
             )
+            val preCachedNextCount = if (nextSong.isLocalSong) {
+                0
+            } else {
+                runCatching { VipManager.music.getSongCommentCount(nextSong) }.getOrDefault(0)
+            }
+            commentCountJob?.cancel()
+            commentCountConfirmedSongId = null
+            commentCountNeedsRetry = false
             mutableState.update { cur ->
                 val (updatedRecent, activeId) = syncActiveQueueInRecent(
                     queue = queue,
@@ -1504,11 +1622,11 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
                     commentsLoading = false,
                     commentsPage = 1,
                     commentsHasMore = true,
-                    commentCount = 0
+                    commentCount = preCachedNextCount
                 )
             }
             loadLyric(nextSong)
-            refreshCurrentSongCommentCountImpl(nextSong)
+            refreshCurrentSongCommentCountImpl(nextSong, delayMs = if (preCachedNextCount > 0) 200L else 0L)
             pushWidgetSongSnapshot(
                 song = nextSong,
                 queue = queue,
@@ -1820,17 +1938,23 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                 val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
                     prefQuality
                 } else nextSong.highestQuality
-                // 并发预解析下一首音源 URL 与 KRC 歌词，切歌首响延迟减半
+                // 并发预解析下一首音源 URL、KRC 歌词与评论总数角标，自动切歌零延迟无空白闪烁
                 val nextResult = coroutineScope {
                     val lyricDef = async {
                         runCatching { VipManager.lyric.getLyric(nextSong) }
                     }
+                    val commentCountDef = if (!nextSong.isLocalSong && VipManager.music.getFreshSongCommentCount(nextSong) == null) {
+                        async {
+                            runCatching { VipManager.music.fetchSongCommentCountResult(nextSong) }
+                        }
+                    } else null
                     val playRes = VipManager.music.resolvePlayback(
                         nextSong,
                         nextQuality,
                         useAccompaniment = useAccompany
                     )
                     lyricDef.await()
+                    commentCountDef?.await()
                     playRes
                 }
 

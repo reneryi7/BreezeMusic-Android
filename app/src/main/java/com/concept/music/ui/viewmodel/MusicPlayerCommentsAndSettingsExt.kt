@@ -786,16 +786,20 @@ internal fun MusicPlayerViewModel.closeCommentsForTargetSongImpl() {
 
 /**
  * 切歌时使用独立 `commentCountJob` 经由 sum.comment.service.kugou.com 轻量查询评论总数角标：
- * - 先同步命中内存缓存零延迟回显角标，再异步刷新云端精确总数；
- * - 与完整评论列表 `commentsJob` 彻底解耦，避免打开/关闭评论页或切歌竞态意外取消角标刷新。
+ * - 先同步命中内存缓存零延迟回显角标，再按需异步刷新云端精确总数；
+ * - 严格区分「网络/后台异常 (`null`)」与「服务端确认 0 评论 (`0`)」：失败时标记 `commentCountNeedsRetry`，
+ *   在回到前台或展开播放页时自动静默补拉自愈，杜绝自动切歌后角标永久缺失。
  */
 internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
     song: Song?,
-    delayMs: Long = 180L
+    delayMs: Long = 120L,
+    forceNetworkRefresh: Boolean = false
 ) {
     val target = song ?: return
     if (target.isLocalSong) {
         commentCountJob?.cancel()
+        commentCountConfirmedSongId = target.id
+        commentCountNeedsRetry = false
         mutableState.update { cur ->
             if (cur.commentTargetSong == null && cur.currentSong?.id == target.id && cur.commentCount != 0) {
                 cur.copy(commentCount = 0)
@@ -805,19 +809,29 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
     }
     val targetId = target.id
     val targetHash = target.hash
-    val cachedCount = runCatching { VipManager.music.getSongCommentCount(target) }.getOrDefault(0)
+    val freshCount = runCatching { VipManager.music.getFreshSongCommentCount(target) }.getOrNull()
+    val cachedCount = freshCount ?: runCatching { VipManager.music.getSongCommentCount(target) }.getOrDefault(0)
     if (cachedCount > 0) {
         mutableState.update { cur ->
             val curActive = cur.currentSong
             if (cur.commentTargetSong == null &&
                 curActive != null &&
                 (curActive.id == targetId || (targetHash.isNotBlank() && curActive.hash == targetHash)) &&
+                cur.commentCount != cachedCount &&
                 cur.commentCount < cachedCount
             ) {
                 cur.copy(commentCount = cachedCount)
             } else cur
         }
     }
+    // 若预取/缓存已处于 5 分钟新鲜期内且非强制刷新，无需重复发请求，直接确认同步完成
+    if (!forceNetworkRefresh && freshCount != null && freshCount > 0) {
+        commentCountJob?.cancel()
+        commentCountConfirmedSongId = targetId
+        commentCountNeedsRetry = false
+        return
+    }
+
     commentCountJob?.cancel()
     commentCountJob = viewModelScope.launch(Dispatchers.IO) {
         if (delayMs > 0L) delay(delayMs)
@@ -827,22 +841,53 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
         if (activeSongBefore == null || (activeSongBefore.id != targetId && activeSongBefore.hash != targetHash)) {
             return@launch
         }
-        val count = runCatching { VipManager.music.fetchSongCommentCount(target) }.getOrDefault(0)
-        if (count > 0) {
-            mutableState.update { cur ->
-                val curActive = cur.currentSong
-                if (cur.commentTargetSong != null ||
-                    curActive == null ||
-                    (curActive.id != targetId && curActive.hash != targetHash)
-                ) {
-                    cur
-                } else if (cur.commentCount == maxOf(cur.commentCount, count)) {
-                    cur
-                } else {
-                    cur.copy(commentCount = maxOf(cur.commentCount, count))
-                }
+        val fetched = runCatching { VipManager.music.fetchSongCommentCountResult(target) }.getOrNull()
+        if (fetched == null) {
+            if (mutableState.value.currentSong?.id == targetId) {
+                commentCountNeedsRetry = true
+            }
+            return@launch
+        }
+        val stillActive = mutableState.value
+        if (stillActive.commentTargetSong != null) return@launch
+        val curSongNow = stillActive.currentSong
+        if (curSongNow == null || (curSongNow.id != targetId && curSongNow.hash != targetHash)) {
+            return@launch
+        }
+        commentCountConfirmedSongId = targetId
+        commentCountNeedsRetry = false
+        mutableState.update { cur ->
+            val curActive = cur.currentSong
+            if (cur.commentTargetSong != null ||
+                curActive == null ||
+                (curActive.id != targetId && curActive.hash != targetHash)
+            ) {
+                cur
+            } else {
+                val nextCount = maxOf(cur.commentCount, fetched)
+                if (cur.commentCount == nextCount) cur else cur.copy(commentCount = nextCount)
             }
         }
+    }
+}
+
+/**
+ * 回到前台、展开播放页或状态对齐时调用：若当前歌曲评论数尚未确认拉取成功或上次息屏/弱网失败，自动静默补拉一次。
+ */
+internal fun MusicPlayerViewModel.ensureCurrentSongCommentCountSyncedImpl() {
+    val st = mutableState.value
+    if (st.commentTargetSong != null) return
+    val current = st.currentSong ?: return
+    if (current.isLocalSong) return
+    if (commentCountJob?.isActive == true) return
+    val alreadyConfirmed = commentCountConfirmedSongId == current.id && !commentCountNeedsRetry
+    if (alreadyConfirmed && st.commentCount > 0) return
+    if (!alreadyConfirmed || commentCountNeedsRetry) {
+        refreshCurrentSongCommentCountImpl(
+            song = current,
+            delayMs = 0L,
+            forceNetworkRefresh = commentCountNeedsRetry
+        )
     }
 }
 

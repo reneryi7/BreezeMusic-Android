@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,8 +45,12 @@ import com.concept.music.data.kugou.formatChineseHistoryDisplayTitle
 import com.concept.music.data.model.DailyHistoryEntry
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.ConceptAnchoredPopup
+import com.concept.music.ui.components.DetailPrimaryPlayAllPill
+import com.concept.music.ui.components.DetailSecondaryActionPill
 import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.detailAmbientHeaderWash
+import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.components.rememberProgressiveSongList
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.components.SongItemRow
@@ -71,6 +76,8 @@ fun DailyRecommendScreen(
     viewModel: HomeViewModel,
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onShufflePlay: ((List<Song>) -> Unit)? = null,
+    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {}
 ) {
@@ -130,12 +137,28 @@ fun DailyRecommendScreen(
         }
     }
     val dailyAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val isDarkDaily = com.concept.music.ui.theme.LocalIsDarkTheme.current
+    val dailyAmbientState = rememberDetailAmbientAccentColor(
+        coverUrl = dailySongs.firstOrNull()?.coverUrl,
+        fallbackColor = ConceptCoralAccent
+    )
     val dailyBackdropState = rememberConceptBackdropState()
+    val triggerDailyShuffle: () -> Unit = {
+        if (dailySongs.isNotEmpty()) {
+            if (onShufflePlay != null) onShufflePlay(dailySongs)
+            else onSongClick(dailySongs.random(), dailySongs)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
     ConceptStageBackground(
         modifier = Modifier
             .fillMaxSize()
+            .detailAmbientHeaderWash(
+                accentColorState = dailyAmbientState,
+                isDark = isDarkDaily,
+                maxHeightDp = 310.dp
+            )
             .conceptBackdropSource(
                 state = dailyBackdropState,
                 enabled = showDailyScrollTop || playingDailySongIndex >= 0
@@ -268,19 +291,37 @@ fun DailyRecommendScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             )
-                            Spacer(modifier = Modifier.height(20.dp))
-                            Button(
+                            Spacer(modifier = Modifier.height(18.dp))
+                            DetailPrimaryPlayAllPill(
+                                label = "播放全部",
+                                accentColor = ConceptCoralAccent,
+                                enabled = dailySongs.isNotEmpty(),
                                 onClick = {
                                     if (dailySongs.isNotEmpty()) onSongClick(dailySongs.first(), dailySongs)
                                 },
-                                enabled = dailySongs.isNotEmpty(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ConceptCoralAccent, contentColor = Color.White),
-                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("播放全部", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                DetailSecondaryActionPill(
+                                    icon = Icons.Rounded.Shuffle,
+                                    label = "随机",
+                                    enabled = dailySongs.isNotEmpty(),
+                                    onClick = triggerDailyShuffle,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (onPlayNextBatch != null) {
+                                    DetailSecondaryActionPill(
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        label = "插队",
+                                        enabled = dailySongs.isNotEmpty(),
+                                        onClick = { if (dailySongs.isNotEmpty()) onPlayNextBatch(dailySongs) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -340,81 +381,93 @@ fun DailyRecommendScreen(
                     .fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 100.dp)
             ) {
-                // 开放式日推头部（去除外层圆角卡片盒）
+                // 开放式日推头部 + 全宽轻操作坞（保证「播放全部 / 随机 / 插队」完整呈现零裁切）
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
                     ) {
-                        StaggeredThreeCovers(
-                            songs = dailySongs.take(3),
-                            primarySize = 86.dp,
-                            secondarySize = 74.dp,
-                            tertiarySize = 64.dp
-                        )
-
-                        Spacer(modifier = Modifier.width(18.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    text = dayStr,
-                                    color = ConceptCoralAccent,
-                                    fontSize = 36.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                Text(
-                                    text = " / $monthStr",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(bottom = 5.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (selectedDailyHistory != null) {
-                                    "历史日推 · $activeDateDisplayLabel"
-                                } else {
-                                    "循着你的听歌轨迹 · 每日 0:00 更新"
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StaggeredThreeCovers(
+                                songs = dailySongs.take(3),
+                                primarySize = 86.dp,
+                                secondarySize = 74.dp,
+                                tertiarySize = 64.dp
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .softClickable(enabled = dailySongs.isNotEmpty()) {
-                                        if (dailySongs.isNotEmpty()) onSongClick(dailySongs.first(), dailySongs)
-                                    }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(ConceptCoralAccent),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(19.dp)
+
+                            Spacer(modifier = Modifier.width(18.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Text(
+                                        text = dayStr,
+                                        color = ConceptCoralAccent,
+                                        fontSize = 36.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Text(
+                                        text = " / $monthStr",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(bottom = 5.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "播放全部",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = if (selectedDailyHistory != null) {
+                                        "历史日推 · $activeDateDisplayLabel"
+                                    } else {
+                                        "循着你的听歌轨迹 · 每日 0:00 更新"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 )
-                                if (isBusy) {
-                                    Spacer(modifier = Modifier.width(10.dp))
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        androidx.compose.foundation.lazy.LazyRow(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            item(key = "daily_play") {
+                                DetailPrimaryPlayAllPill(
+                                    label = "播放全部",
+                                    accentColor = ConceptCoralAccent,
+                                    enabled = dailySongs.isNotEmpty(),
+                                    onClick = {
+                                        if (dailySongs.isNotEmpty()) onSongClick(dailySongs.first(), dailySongs)
+                                    }
+                                )
+                            }
+                            item(key = "daily_shuffle") {
+                                DetailSecondaryActionPill(
+                                    icon = Icons.Rounded.Shuffle,
+                                    label = "随机",
+                                    enabled = dailySongs.isNotEmpty(),
+                                    onClick = triggerDailyShuffle
+                                )
+                            }
+                            if (onPlayNextBatch != null) {
+                                item(key = "daily_queue") {
+                                    DetailSecondaryActionPill(
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        label = "插队",
+                                        enabled = dailySongs.isNotEmpty(),
+                                        onClick = { if (dailySongs.isNotEmpty()) onPlayNextBatch(dailySongs) }
+                                    )
+                                }
+                            }
+                            if (isBusy) {
+                                item(key = "daily_busy") {
                                     CircularProgressIndicator(
                                         color = ConceptCoralAccent,
                                         strokeWidth = 2.dp,
@@ -426,7 +479,7 @@ fun DailyRecommendScreen(
                     }
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
                     )

@@ -19,6 +19,21 @@ data class ParsedImpulseResponse(
 }
 
 /**
+ * 后台线程预计算完成的不可变立体声频域脉冲响应分区：
+ * - 供音频渲染线程 O(1) 零阻塞挂载，彻底消除切音效时的音频线程 FFT 卡顿/爆音；
+ * - 双 Deck 交叉淡入淡出期间共享同一份只读频域数组，减少 50% 卷积内存占用。
+ */
+internal class PrecomputedIrSpectra(
+    val irId: String,
+    val sampleRateHz: Int,
+    val partitionCount: Int,
+    val irReL: DoubleArray,
+    val irImL: DoubleArray,
+    val irReR: DoubleArray,
+    val irImR: DoubleArray
+)
+
+/**
  * 64-bit 纯 Kotlin 零依赖均匀分段 FFT 立体声卷积引擎 (Uniformly Partitioned Overlap-Save, UPOLS)：
  * - 分块长度 `B = 512`、FFT 点数 `N = 1024`，运行期音频线程严格零堆分配；
  * - 内部维护 512 帧重叠输入与相位严格对齐的干声延时缓冲，调节「音效浓度 (wetMix)」时干湿零相位差、无梳状滤波；
@@ -30,6 +45,90 @@ internal class PartitionedFftConvolver {
         const val FFT_SIZE = 1024
         const val MAX_IR_DURATION_SEC = 1.0
         const val MAX_PARTITIONS = 96
+
+        /**
+         * 针对高解析 Hi-Res 采样率自适应收紧分区上限，防止 96k/192kHz 下音频线程 CPU 过载发热：
+         * - <= 48kHz：最多 96 分区（完整支持 ≤1.0s 脉冲响应）；
+         * - <= 96kHz：最多 48 分区（~0.256s，CPU/内存减半）；
+         * - > 96kHz（176.4k/192k/384kHz）：最多 32 分区（~0.085s @192kHz，降载 67%）。
+         */
+        internal fun maxPartitionsForSampleRate(sampleRateHz: Int): Int = when {
+            sampleRateHz <= 48_000 -> MAX_PARTITIONS
+            sampleRateHz <= 96_000 -> 48
+            else -> 32
+        }
+
+        /**
+         * 线程安全的离线/后台频域分区预计算（不依赖实例状态，可在 `Dispatchers.Default` 并发执行）。
+         */
+        internal fun precompute(
+            irId: String,
+            ir: ParsedImpulseResponse,
+            targetSampleRateHz: Int
+        ): PrecomputedIrSpectra? {
+            if (irId.isBlank()) return null
+            val sr = targetSampleRateHz.coerceIn(8_000, 384_000)
+            val maxParts = maxPartitionsForSampleRate(sr)
+            val maxFrames = minOf((sr * MAX_IR_DURATION_SEC).toInt(), maxParts * BLOCK_SIZE)
+            val resampledL = resampleLinear(ir.leftTaps, ir.sampleRateHz, sr, maxFrames)
+            val resampledR = resampleLinear(ir.rightTaps, ir.sampleRateHz, sr, maxFrames)
+            val tapCount = minOf(resampledL.size, resampledR.size)
+            if (tapCount <= 0) return null
+
+            val scale = computeAutoGainScale(resampledL, resampledR).toDouble()
+            val pCount = ((tapCount + BLOCK_SIZE - 1) / BLOCK_SIZE).coerceIn(1, maxParts)
+            val totalBins = pCount * FFT_SIZE
+
+            val newIrReL = DoubleArray(totalBins)
+            val newIrImL = DoubleArray(totalBins)
+            val newIrReR = DoubleArray(totalBins)
+            val newIrImR = DoubleArray(totalBins)
+            val workRe = DoubleArray(FFT_SIZE)
+            val workIm = DoubleArray(FFT_SIZE)
+
+            for (p in 0 until pCount) {
+                val startTap = p * BLOCK_SIZE
+                val base = p * FFT_SIZE
+
+                // Left partition FFT
+                workRe.fill(0.0)
+                workIm.fill(0.0)
+                for (i in 0 until BLOCK_SIZE) {
+                    val idx = startTap + i
+                    if (idx < tapCount) {
+                        val v = resampledL[idx].toDouble()
+                        workRe[i] = if (v.isFinite()) v * scale else 0.0
+                    }
+                }
+                fftInPlace(workRe, workIm, inverse = false)
+                System.arraycopy(workRe, 0, newIrReL, base, FFT_SIZE)
+                System.arraycopy(workIm, 0, newIrImL, base, FFT_SIZE)
+
+                // Right partition FFT
+                workRe.fill(0.0)
+                workIm.fill(0.0)
+                for (i in 0 until BLOCK_SIZE) {
+                    val idx = startTap + i
+                    if (idx < tapCount) {
+                        val v = resampledR[idx].toDouble()
+                        workRe[i] = if (v.isFinite()) v * scale else 0.0
+                    }
+                }
+                fftInPlace(workRe, workIm, inverse = false)
+                System.arraycopy(workRe, 0, newIrReR, base, FFT_SIZE)
+                System.arraycopy(workIm, 0, newIrImR, base, FFT_SIZE)
+            }
+
+            return PrecomputedIrSpectra(
+                irId = irId,
+                sampleRateHz = sr,
+                partitionCount = pCount,
+                irReL = newIrReL,
+                irImL = newIrImL,
+                irReR = newIrReR,
+                irImR = newIrImR
+            )
+        }
 
         private val BIT_REV = IntArray(FFT_SIZE).also { table ->
             val bits = 10 // log2(1024)
@@ -190,72 +289,37 @@ internal class PartitionedFftConvolver {
     fun isConfiguredFor(irId: String, sampleRateHz: Int): Boolean =
         partitionCount > 0 && configuredIrId == irId && configuredSampleRate == sampleRateHz
 
-    fun configure(irId: String, ir: ParsedImpulseResponse, targetSampleRateHz: Int): Boolean {
-        val sr = targetSampleRateHz.coerceIn(8_000, 384_000)
-        val maxFrames = minOf((sr * MAX_IR_DURATION_SEC).toInt(), MAX_PARTITIONS * BLOCK_SIZE)
-        val resampledL = resampleLinear(ir.leftTaps, ir.sampleRateHz, sr, maxFrames)
-        val resampledR = resampleLinear(ir.rightTaps, ir.sampleRateHz, sr, maxFrames)
-        val tapCount = minOf(resampledL.size, resampledR.size)
-        if (tapCount <= 0) {
+    fun configureFromPrecomputed(spectra: PrecomputedIrSpectra): Boolean {
+        val pCount = spectra.partitionCount
+        val totalBins = pCount * FFT_SIZE
+        if (pCount <= 0 || spectra.irReL.size < totalBins || spectra.irReR.size < totalBins) {
             release()
             return false
         }
-
-        val scale = computeAutoGainScale(resampledL, resampledR).toDouble()
-        val pCount = ((tapCount + BLOCK_SIZE - 1) / BLOCK_SIZE).coerceIn(1, MAX_PARTITIONS)
-        val totalBins = pCount * FFT_SIZE
-
-        val newIrReL = DoubleArray(totalBins)
-        val newIrImL = DoubleArray(totalBins)
-        val newIrReR = DoubleArray(totalBins)
-        val newIrImR = DoubleArray(totalBins)
-
-        for (p in 0 until pCount) {
-            val startTap = p * BLOCK_SIZE
-            val base = p * FFT_SIZE
-
-            // Left partition FFT
-            fftRe.fill(0.0)
-            fftIm.fill(0.0)
-            for (i in 0 until BLOCK_SIZE) {
-                val idx = startTap + i
-                if (idx < tapCount) {
-                    val v = resampledL[idx].toDouble()
-                    fftRe[i] = if (v.isFinite()) v * scale else 0.0
-                }
-            }
-            fftInPlace(fftRe, fftIm, inverse = false)
-            System.arraycopy(fftRe, 0, newIrReL, base, FFT_SIZE)
-            System.arraycopy(fftIm, 0, newIrImL, base, FFT_SIZE)
-
-            // Right partition FFT
-            fftRe.fill(0.0)
-            fftIm.fill(0.0)
-            for (i in 0 until BLOCK_SIZE) {
-                val idx = startTap + i
-                if (idx < tapCount) {
-                    val v = resampledR[idx].toDouble()
-                    fftRe[i] = if (v.isFinite()) v * scale else 0.0
-                }
-            }
-            fftInPlace(fftRe, fftIm, inverse = false)
-            System.arraycopy(fftRe, 0, newIrReR, base, FFT_SIZE)
-            System.arraycopy(fftIm, 0, newIrImR, base, FFT_SIZE)
+        irReL = spectra.irReL
+        irImL = spectra.irImL
+        irReR = spectra.irReR
+        irImR = spectra.irImR
+        if (fdlReL.size != totalBins) {
+            fdlReL = DoubleArray(totalBins)
+            fdlImL = DoubleArray(totalBins)
+            fdlReR = DoubleArray(totalBins)
+            fdlImR = DoubleArray(totalBins)
         }
-
-        irReL = newIrReL
-        irImL = newIrImL
-        irReR = newIrReR
-        irImR = newIrImR
-        fdlReL = DoubleArray(totalBins)
-        fdlImL = DoubleArray(totalBins)
-        fdlReR = DoubleArray(totalBins)
-        fdlImR = DoubleArray(totalBins)
         partitionCount = pCount
-        configuredIrId = irId
-        configuredSampleRate = sr
+        configuredIrId = spectra.irId
+        configuredSampleRate = spectra.sampleRateHz
         resetState()
         return true
+    }
+
+    fun configure(irId: String, ir: ParsedImpulseResponse, targetSampleRateHz: Int): Boolean {
+        val spectra = precompute(irId, ir, targetSampleRateHz)
+        if (spectra == null) {
+            release()
+            return false
+        }
+        return configureFromPrecomputed(spectra)
     }
 
     fun resetState() {

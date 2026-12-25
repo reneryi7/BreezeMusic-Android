@@ -1,8 +1,15 @@
 package com.concept.music.ui.library
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -12,10 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Comment
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,32 +31,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.concept.music.data.kugou.fetchResourceComments
 import com.concept.music.data.model.AlbumItem
+import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
-import com.concept.music.ui.components.ArtworkDownloadCategory
-import com.concept.music.ui.components.FloatingScrollToTopButton
-import com.concept.music.ui.components.HdArtworkPreviewDialog
-import com.concept.music.ui.components.SongItemRow
-import com.concept.music.ui.components.rememberProgressiveSongList
-import com.concept.music.ui.components.smoothFastScrollToItem
-import com.concept.music.ui.theme.ConceptAmberAccent
-import com.concept.music.ui.theme.ConceptFluidRefreshIcon
-import com.concept.music.ui.theme.ConceptPrimaryDark
-import com.concept.music.ui.theme.ConceptStageBackground
-import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
-import com.concept.music.ui.theme.conceptBackdropSource
-import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.rememberConceptBackdropState
-import com.concept.music.ui.theme.softCardClickable
-import com.concept.music.ui.theme.softClickable
+import com.concept.music.ui.components.*
+import com.concept.music.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -57,27 +55,66 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val albumSessionCache = com.concept.music.util.BoundedLruCache<String, Pair<AlbumItem?, List<Song>>>(30)
+private val albumCommentCountSessionCache = com.concept.music.util.BoundedLruCache<String, Int>(48)
+
+private enum class AlbumSortMode(val label: String) {
+    TRACK_ORDER("默认曲序"),
+    TITLE_AZ("歌名 A-Z"),
+    DURATION_DESC("时长最长")
+}
+
+private fun Song.albumSelectionKey(): String = "${id}_${hash}"
 
 @Composable
 fun AlbumDetailScreen(
     albumId: String,
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
+    onShufflePlay: ((List<Song>) -> Unit)? = null,
+    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
+    onAddNextPlay: ((Song) -> Unit)? = null,
+    onArtistClick: ((Song) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
     onOpenAlbumComments: ((albumId: String, title: String, subtitle: String, coverUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val isDark = LocalIsDarkTheme.current
     val coroutineScope = rememberCoroutineScope()
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+
     val cachedPair = remember(albumId) { albumSessionCache[albumId] }
     var album by remember(albumId) { mutableStateOf<AlbumItem?>(cachedPair?.first) }
     var songs by remember(albumId) { mutableStateOf<List<Song>>(cachedPair?.second ?: emptyList()) }
     var loading by remember(albumId) { mutableStateOf(cachedPair == null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var albumCommentCount by remember(albumId) {
+        mutableIntStateOf(albumCommentCountSessionCache[albumId] ?: 0)
+    }
+
     var isIntroExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(AlbumSortMode.TRACK_ORDER) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedSongKeys by remember { mutableStateOf(setOf<String>()) }
     var showAlbumCoverPreview by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = (isMultiSelectMode || searchExpanded) && !isCoveredByGlobalOverlay) {
+        when {
+            isMultiSelectMode -> {
+                isMultiSelectMode = false
+                selectedSongKeys = emptySet()
+            }
+            searchExpanded -> {
+                searchQuery = ""
+                searchExpanded = false
+            }
+        }
+    }
 
     fun loadData() {
         coroutineScope.launch {
@@ -136,113 +173,486 @@ fun AlbumDetailScreen(
 
     LaunchedEffect(albumId) {
         loadData()
+        if (albumId.isNotBlank() && albumCommentCountSessionCache[albumId] == null) {
+            val fetchedTotal = withContext(Dispatchers.IO) {
+                runCatching {
+                    VipManager.music.fetchResourceComments(
+                        targetType = CommentTargetType.ALBUM,
+                        resourceId = albumId,
+                        type = "hot",
+                        page = 1,
+                        pageSize = 1,
+                        prefetchFloorPreviews = false
+                    ).first
+                }.getOrDefault(0)
+            }
+            if (fetchedTotal > 0) {
+                albumCommentCountSessionCache[albumId] = fetchedTotal
+                albumCommentCount = fetchedTotal
+            }
+        }
     }
 
-    val filteredSongs = remember(songs, searchQuery) {
+    val filteredAndSortedSongs = remember(songs, searchQuery, sortMode) {
         val q = searchQuery.trim()
-        if (q.isBlank()) songs
-        else songs.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true)
+        val base = if (q.isBlank()) {
+            songs
+        } else {
+            songs.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true)
+            }
+        }
+        when (sortMode) {
+            AlbumSortMode.TRACK_ORDER -> base
+            AlbumSortMode.TITLE_AZ -> base.sortedBy { it.title.lowercase() }
+            AlbumSortMode.DURATION_DESC -> base.sortedByDescending { it.durationMs }
         }
     }
 
     val effectiveCoverUrl = remember(album?.coverUrl, songs) {
         album?.coverUrl?.takeIf { it.isNotBlank() } ?: songs.firstOrNull()?.coverUrl.orEmpty()
     }
+    val totalDurationLabel = remember(songs) { formatSongsTotalDurationLabel(songs) }
+    val ambientAccentState = rememberDetailAmbientAccentColor(
+        coverUrl = effectiveCoverUrl,
+        fallbackColor = ConceptAmberAccent
+    )
+    val accentColor = ambientAccentState.value
+
+    val artistAnchorSong = remember(album, songs) {
+        val artistName = album?.artist?.takeIf { it.isNotBlank() && it != "未知歌手" && it != "群星" }
+            ?: songs.firstOrNull()?.artist.orEmpty()
+        if (artistName.isBlank()) null
+        else (songs.firstOrNull()?.copy(artist = artistName) ?: Song(
+            id = "album_artist_$albumId",
+            title = album?.name.orEmpty(),
+            artist = artistName,
+            album = album?.name.orEmpty(),
+            albumId = albumId,
+            coverUrl = effectiveCoverUrl
+        ))
+    }
 
     val listState = rememberLazyListState()
     val isAlbumTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
-    val showScrollToTop by remember(filteredSongs.size) {
+    val showCollapsedPlayInTopBar by remember(adaptiveInfo.useTwoPaneDetailLayout) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 2 ||
-                (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+            !adaptiveInfo.useTwoPaneDetailLayout &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220)
         }
     }
+    val curAlbumPlayingId = currentSong?.id
+    val curAlbumPlayingHash = currentSong?.hash.orEmpty()
+    val playingSongIndex = remember(filteredAndSortedSongs, curAlbumPlayingId, curAlbumPlayingHash) {
+        if (curAlbumPlayingId == null && curAlbumPlayingHash.isBlank()) -1
+        else filteredAndSortedSongs.indexOfFirst { s ->
+            (curAlbumPlayingId != null && s.id == curAlbumPlayingId) ||
+                (curAlbumPlayingHash.isNotEmpty() && curAlbumPlayingHash.equals(s.hash, ignoreCase = true))
+        }
+    }
+    val showScrollToTop by remember(filteredAndSortedSongs.size, isMultiSelectMode) {
+        derivedStateOf {
+            !isMultiSelectMode && (
+                listState.firstVisibleItemIndex > 2 ||
+                    (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+                )
+        }
+    }
+    val showLocateButton = !isMultiSelectMode && playingSongIndex >= 0
     val albumBackdropState = rememberConceptBackdropState()
+
+    val openCommentsAction: (() -> Unit)? = if (onOpenAlbumComments != null && albumId.isNotBlank()) {
+        {
+            onOpenAlbumComments(
+                albumId,
+                album?.name ?: "专辑详情",
+                album?.artist.orEmpty(),
+                effectiveCoverUrl
+            )
+        }
+    } else null
+
+    val commentBadgeText = remember(albumCommentCount) {
+        val compact = formatCompactBadgeCount(albumCommentCount)
+        if (compact.isNotEmpty()) "评论 $compact" else "评论"
+    }
+
+    val triggerShufflePlay: () -> Unit = {
+        if (filteredAndSortedSongs.isNotEmpty()) {
+            if (onShufflePlay != null) {
+                onShufflePlay(filteredAndSortedSongs)
+            } else {
+                val pick = filteredAndSortedSongs.random()
+                onSongClick(pick, filteredAndSortedSongs)
+            }
+        }
+    }
+
+    val triggerQueueNextAll: () -> Unit = {
+        if (filteredAndSortedSongs.isNotEmpty()) {
+            if (onPlayNextBatch != null) {
+                onPlayNextBatch(filteredAndSortedSongs)
+            } else if (onAddNextPlay != null) {
+                filteredAndSortedSongs.asReversed().forEach { onAddNextPlay(it) }
+                Toast.makeText(context, "已将 ${filteredAndSortedSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val cycleSortMode: () -> Unit = {
+        val entries = AlbumSortMode.entries
+        sortMode = entries[(sortMode.ordinal + 1) % entries.size]
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         ConceptStageBackground(
             modifier = Modifier
                 .fillMaxSize()
+                .detailAmbientHeaderWash(
+                    accentColorState = ambientAccentState,
+                    isDark = isDark,
+                    maxHeightDp = 330.dp
+                )
                 .conceptBackdropSource(
                     state = albumBackdropState,
-                    enabled = showScrollToTop
+                    enabled = showScrollToTop || showLocateButton || isMultiSelectMode
                 )
         ) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    ConceptScrollAwareTopBarContainer(
                         isScrolled = isAlbumTopBarScrolled
                     ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回"
-                            )
-                        }
-                        Text(
-                            text = album?.name ?: "专辑详情",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (onOpenAlbumComments != null && albumId.isNotBlank()) {
-                            IconButton(onClick = {
-                                onOpenAlbumComments(
-                                    albumId,
-                                    album?.name ?: "专辑详情",
-                                    album?.artist.orEmpty(),
-                                    effectiveCoverUrl
-                                )
-                            }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (isMultiSelectMode) {
+                                        isMultiSelectMode = false
+                                        selectedSongKeys = emptySet()
+                                    } else {
+                                        onBack()
+                                    }
+                                }
+                            ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Comment,
-                                    contentDescription = "专辑评论",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp)
+                                    imageVector = if (isMultiSelectMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = if (isMultiSelectMode) "退出多选" else "返回"
                                 )
                             }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        isMultiSelectMode -> "已选 ${selectedSongKeys.size} 首"
+                                        showCollapsedPlayInTopBar || adaptiveInfo.useTwoPaneDetailLayout -> album?.name ?: "专辑详情"
+                                        else -> "专辑"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isMultiSelectMode) {
+                                    Text(
+                                        text = "共 ${filteredAndSortedSongs.size} 首 · 点击曲目勾选",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            if (isMultiSelectMode) {
+                                val allSelected = filteredAndSortedSongs.isNotEmpty() && selectedSongKeys.size == filteredAndSortedSongs.size
+                                IconButton(
+                                    onClick = {
+                                        selectedSongKeys = if (allSelected) {
+                                            emptySet()
+                                        } else {
+                                            filteredAndSortedSongs.map { it.albumSelectionKey() }.toSet()
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
+                                        contentDescription = if (allSelected) "取消全选" else "全选",
+                                        tint = accentColor
+                                    )
+                                }
+                            } else {
+                                AnimatedVisibility(
+                                    visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
+                                    enter = fadeIn(tween(180)),
+                                    exit = fadeOut(tween(140))
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = accentColor,
+                                        modifier = Modifier
+                                            .padding(end = 4.dp)
+                                            .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                                if (filteredAndSortedSongs.isNotEmpty()) {
+                                                    onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                                }
+                                            }
+                                    ) {
+                                        val miniPlayInk = resolveContrastInkOnAccent(accentColor)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "播放全部",
+                                                tint = miniPlayInk,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = "播放",
+                                                color = miniPlayInk,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (songs.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            isMultiSelectMode = true
+                                            selectedSongKeys = emptySet()
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Checklist,
+                                            contentDescription = "批量多选",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                var albumRefreshSpin by remember { mutableIntStateOf(0) }
+                                IconButton(onClick = {
+                                    albumRefreshSpin += 1
+                                    loadData()
+                                }) {
+                                    ConceptFluidRefreshIcon(
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        isRefreshing = loading,
+                                        spinTrigger = albumRefreshSpin,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
-                        var albumRefreshSpin by remember { mutableIntStateOf(0) }
-                        IconButton(onClick = {
-                            albumRefreshSpin += 1
-                            loadData()
-                        }) {
-                            ConceptFluidRefreshIcon(
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                isRefreshing = loading,
-                                spinTrigger = albumRefreshSpin,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
                     }
                 }
             ) { innerPadding ->
                 val displayedAlbumSongs by rememberProgressiveSongList(
-                    sourceSongs = filteredSongs,
+                    sourceSongs = filteredAndSortedSongs,
                     listState = listState,
-                    resetKey = "${albumId}_$searchQuery",
+                    resetKey = "${albumId}_${searchQuery}_${sortMode.name}",
                     initialBatchSize = 20,
                     microBatchSize = 15
                 )
-                val latestFilteredAlbumSongs by rememberUpdatedState(filteredSongs)
-                val curAlbumPlayingId = currentSong?.id
-                val curAlbumPlayingHash = currentSong?.hash.orEmpty()
+                val latestFilteredAlbumSongs by rememberUpdatedState(filteredAndSortedSongs)
+
+                @Composable
+                fun AlbumTrackToolbar() {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val summaryText = buildList {
+                                if (searchQuery.isNotBlank()) {
+                                    add("找到 ${filteredAndSortedSongs.size} / ${songs.size} 首")
+                                } else if (songs.isNotEmpty()) {
+                                    add("共 ${songs.size} 首")
+                                }
+                                if (totalDurationLabel.isNotEmpty() && searchQuery.isBlank()) {
+                                    add(totalDurationLabel)
+                                }
+                            }.joinToString(" · ")
+                            Text(
+                                text = summaryText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (songs.size > 3) {
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = if (searchExpanded || searchQuery.isNotBlank()) {
+                                            accentColor.copy(alpha = 0.16f)
+                                        } else {
+                                            conceptFloatingCardColor()
+                                        },
+                                        modifier = Modifier
+                                            .height(31.dp)
+                                            .softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                                                if (searchExpanded) {
+                                                    searchQuery = ""
+                                                    searchExpanded = false
+                                                } else {
+                                                    searchExpanded = true
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Search,
+                                                contentDescription = "搜索专辑曲目",
+                                                tint = if (searchExpanded || searchQuery.isNotBlank()) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.5.dp)
+                                            )
+                                            Text(
+                                                text = "搜索",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (searchExpanded || searchQuery.isNotBlank()) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (songs.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = if (sortMode != AlbumSortMode.TRACK_ORDER) {
+                                            accentColor.copy(alpha = 0.16f)
+                                        } else {
+                                            conceptFloatingCardColor()
+                                        },
+                                        modifier = Modifier
+                                            .height(31.dp)
+                                            .softCardClickable(shape = RoundedCornerShape(11.dp), onClick = cycleSortMode)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                                contentDescription = "切换排序",
+                                                tint = if (sortMode != AlbumSortMode.TRACK_ORDER) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.5.dp)
+                                            )
+                                            Text(
+                                                text = sortMode.label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (sortMode != AlbumSortMode.TRACK_ORDER) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        DetailExpandableInlineSearchBar(
+                            visible = searchExpanded,
+                            query = searchQuery,
+                            placeholder = "搜索专辑内歌曲或合作歌手...",
+                            onQueryChange = { searchQuery = it },
+                            onCollapse = {
+                                searchQuery = ""
+                                searchExpanded = false
+                            }
+                        )
+                    }
+                }
+
+                @Composable
+                fun AlbumTrackRowItem(index: Int, song: Song) {
+                    val isCurrentTrack = curAlbumPlayingId != null && (
+                        curAlbumPlayingId == song.id ||
+                            (curAlbumPlayingHash.isNotEmpty() && curAlbumPlayingHash.equals(song.hash, ignoreCase = true))
+                        )
+                    val songKey = song.albumSelectionKey()
+                    if (isMultiSelectMode) {
+                        val isSelected = selectedSongKeys.contains(songKey)
+                        val toggle = {
+                            selectedSongKeys = if (isSelected) selectedSongKeys - songKey else selectedSongKeys + songKey
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isSelected) accentColor.copy(alpha = 0.12f) else Color.Transparent),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = toggle, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = if (isSelected) "取消选中" else "选中",
+                                    tint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                SongItemRow(
+                                    song = song,
+                                    orderIndex = null,
+                                    showAlbumInSubtitle = false,
+                                    showDurationInSubtitle = true,
+                                    isPlaying = isCurrentTrack,
+                                    onClick = toggle,
+                                    onMoreClick = null
+                                )
+                            }
+                        }
+                    } else {
+                        SongItemRow(
+                            song = song,
+                            orderIndex = index + 1,
+                            showAlbumInSubtitle = false,
+                            showDurationInSubtitle = true,
+                            isPlaying = isCurrentTrack,
+                            onClick = { onSongClick(song, latestFilteredAlbumSongs) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                isMultiSelectMode = true
+                                selectedSongKeys = setOf(songKey)
+                            },
+                            onMoreClick = { onSongMoreClick(song) }
+                        )
+                    }
+                }
 
                 if (adaptiveInfo.useTwoPaneDetailLayout) {
-                    // 平板横屏 / 大屏双栏模式：左栏固定专辑封面与简介看板 + 右栏独立滚动曲目列表
+                    // 平板横屏 / 大屏双栏模式
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -254,7 +664,7 @@ fun AlbumDetailScreen(
                             shape = RoundedCornerShape(28.dp),
                             color = conceptFloatingCardColor(),
                             modifier = Modifier
-                                .width(320.dp)
+                                .width(326.dp)
                                 .fillMaxHeight()
                                 .padding(bottom = 96.dp)
                         ) {
@@ -268,17 +678,17 @@ fun AlbumDetailScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(176.dp)
-                                        .shadow(14.dp, RoundedCornerShape(14.dp))
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Brush.linearGradient(listOf(ConceptAmberAccent, ConceptPrimaryDark)))
+                                        .shadow(12.dp, RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
+                                        .clip(RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
+                                        .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark)))
                                         .softCardClickable(
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(DETAIL_HERO_COVER_CORNER),
                                             enabled = effectiveCoverUrl.isNotBlank(),
                                             onClick = { showAlbumCoverPreview = true }
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val albumCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                    val albumCoverModel = rememberOptimizedAsyncImageModel(
                                         rawUrl = effectiveCoverUrl,
                                         sizePx = 360,
                                         targetCdnSize = "400"
@@ -300,7 +710,7 @@ fun AlbumDetailScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
 
                                 Text(
                                     text = album?.name ?: "精选专辑",
@@ -313,23 +723,52 @@ fun AlbumDetailScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = album?.artist ?: "未知歌手",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = ConceptAmberAccent,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
+
+                                // 可点击歌手直达芯片
+                                val canClickArtist = onArtistClick != null && artistAnchorSong != null
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (canClickArtist) accentColor.copy(alpha = 0.13f) else Color.Transparent,
+                                    modifier = Modifier.softCardClickable(
+                                        shape = RoundedCornerShape(10.dp),
+                                        enabled = canClickArtist
+                                    ) {
+                                        artistAnchorSong?.let { onArtistClick?.invoke(it) }
+                                    }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = album?.artist ?: "未知歌手",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                color = accentColor,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (canClickArtist) {
+                                            Spacer(modifier = Modifier.width(2.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = "查看歌手详情",
+                                                tint = accentColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
                                 val metaLine = buildList {
                                     if (!album?.publishDate.isNullOrBlank()) add(album!!.publishDate)
                                     if (!album?.company.isNullOrBlank()) add(album!!.company)
                                     if (songs.isNotEmpty()) add("共 ${songs.size} 首")
+                                    if (totalDurationLabel.isNotEmpty()) add(totalDurationLabel)
                                 }.joinToString(" · ")
                                 if (metaLine.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = metaLine,
                                         style = MaterialTheme.typography.bodySmall.copy(
@@ -343,79 +782,50 @@ fun AlbumDetailScreen(
 
                                 Spacer(modifier = Modifier.height(16.dp))
 
-                                Surface(
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = ConceptAmberAccent,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .softCardClickable(
-                                            shape = RoundedCornerShape(22.dp),
-                                            enabled = filteredSongs.isNotEmpty()
-                                        ) {
-                                            if (filteredSongs.isNotEmpty()) {
-                                                onSongClick(filteredSongs.first(), filteredSongs)
-                                            }
+                                DetailPrimaryPlayAllPill(
+                                    label = "播放全部",
+                                    accentColor = accentColor,
+                                    enabled = filteredAndSortedSongs.isNotEmpty(),
+                                    onClick = {
+                                        if (filteredAndSortedSongs.isNotEmpty()) {
+                                            onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                         }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "播放全部",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 14.5.sp,
-                                            color = Color.White
-                                        )
-                                    }
+                                    DetailSecondaryActionPill(
+                                        icon = Icons.Rounded.Shuffle,
+                                        label = "随机",
+                                        enabled = filteredAndSortedSongs.isNotEmpty(),
+                                        onClick = triggerShufflePlay,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DetailSecondaryActionPill(
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        label = "插队",
+                                        enabled = filteredAndSortedSongs.isNotEmpty() && (onPlayNextBatch != null || onAddNextPlay != null),
+                                        onClick = triggerQueueNextAll,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
 
-                                if (onOpenAlbumComments != null && albumId.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = ConceptAmberAccent.copy(alpha = 0.14f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(40.dp)
-                                            .softCardClickable(shape = RoundedCornerShape(20.dp)) {
-                                                onOpenAlbumComments(
-                                                    albumId,
-                                                    album?.name ?: "专辑详情",
-                                                    album?.artist.orEmpty(),
-                                                    effectiveCoverUrl
-                                                )
-                                            }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Comment,
-                                                contentDescription = null,
-                                                tint = ConceptAmberAccent,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "查看专辑评论",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.5.sp,
-                                                color = ConceptAmberAccent
-                                            )
-                                        }
-                                    }
+                                if (openCommentsAction != null) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    DetailSecondaryActionPill(
+                                        icon = Icons.AutoMirrored.Rounded.Comment,
+                                        label = commentBadgeText,
+                                        tint = accentColor,
+                                        containerColor = accentColor.copy(alpha = 0.14f),
+                                        onClick = openCommentsAction,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
 
                                 if (!album?.intro.isNullOrBlank()) {
@@ -444,37 +854,10 @@ fun AlbumDetailScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = 112.dp)
+                                contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 172.dp else 116.dp)
                             ) {
-                                if (songs.size > 5) {
-                                    item(key = "album_search_bar", contentType = "album_search_bar") {
-                                        OutlinedTextField(
-                                            value = searchQuery,
-                                            onValueChange = { searchQuery = it },
-                                            singleLine = true,
-                                            placeholder = { Text("搜索专辑曲目...", fontSize = 13.sp) },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.Search, contentDescription = null, tint = ConceptAmberAccent, modifier = Modifier.size(18.dp))
-                                            },
-                                            trailingIcon = {
-                                                if (searchQuery.isNotBlank()) {
-                                                    IconButton(onClick = { searchQuery = "" }) {
-                                                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
-                                                    }
-                                                }
-                                            },
-                                            shape = CircleShape,
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = ConceptAmberAccent,
-                                                unfocusedBorderColor = Color.Transparent,
-                                                focusedContainerColor = conceptFloatingCardColor(),
-                                                unfocusedContainerColor = conceptFloatingCardColor()
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                        )
-                                    }
+                                item(key = "album_toolbar", contentType = "album_toolbar") {
+                                    AlbumTrackToolbar()
                                 }
 
                                 if (loading && songs.isEmpty()) {
@@ -483,7 +866,7 @@ fun AlbumDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 16.dp, vertical = 8.dp),
-                                            color = ConceptAmberAccent
+                                            color = accentColor
                                         )
                                     }
                                 }
@@ -498,7 +881,7 @@ fun AlbumDetailScreen(
                                     }
                                 }
 
-                                if (!loading && error == null && filteredSongs.isEmpty()) {
+                                if (!loading && error == null && filteredAndSortedSongs.isEmpty()) {
                                     item {
                                         Box(
                                             modifier = Modifier
@@ -519,19 +902,13 @@ fun AlbumDetailScreen(
                                     key = { idx, s -> "${s.id}_${s.hash}_$idx" },
                                     contentType = { _, _ -> "song_row" }
                                 ) { index, song ->
-                                    SongItemRow(
-                                        song = song,
-                                        orderIndex = index + 1,
-                                        isPlaying = curAlbumPlayingId != null && (curAlbumPlayingId == song.id || (curAlbumPlayingHash.isNotEmpty() && curAlbumPlayingHash.equals(song.hash, ignoreCase = true))),
-                                        onClick = { onSongClick(song, latestFilteredAlbumSongs) },
-                                        onMoreClick = { onSongMoreClick(song) }
-                                    )
+                                    AlbumTrackRowItem(index, song)
                                 }
                             }
                         }
                     }
                 } else {
-                    // 手机竖屏或平板竖屏/分屏单栏模式（平板竖屏下居中受控宽度）
+                    // 手机竖屏或平板竖屏/分屏单栏模式
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -547,14 +924,14 @@ fun AlbumDetailScreen(
                                     } else Modifier
                                 )
                                 .fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 112.dp)
+                            contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 172.dp else 116.dp)
                         ) {
-                            // 1. 开放式无框专辑头部（点击封面弹出高清预览与保存）
+                            // 1. 精致沉浸氛围专辑头部
                             item(key = "album_header", contentType = "album_header") {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                                        .padding(horizontal = 18.dp, vertical = 10.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -562,18 +939,18 @@ fun AlbumDetailScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(106.dp)
-                                                .shadow(8.dp, RoundedCornerShape(20.dp))
-                                                .clip(RoundedCornerShape(20.dp))
-                                                .background(Brush.linearGradient(listOf(ConceptAmberAccent, ConceptPrimaryDark)))
+                                                .size(104.dp)
+                                                .shadow(8.dp, RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
+                                                .clip(RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
+                                                .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark)))
                                                 .softCardClickable(
-                                                    shape = RoundedCornerShape(20.dp),
+                                                    shape = RoundedCornerShape(DETAIL_HERO_COVER_CORNER),
                                                     enabled = effectiveCoverUrl.isNotBlank(),
                                                     onClick = { showAlbumCoverPreview = true }
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            val phoneAlbumCoverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                            val phoneAlbumCoverModel = rememberOptimizedAsyncImageModel(
                                                 rawUrl = effectiveCoverUrl,
                                                 sizePx = 300,
                                                 targetCdnSize = "240"
@@ -595,34 +972,56 @@ fun AlbumDetailScreen(
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.width(18.dp))
+                                        Spacer(modifier = Modifier.width(16.dp))
 
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = album?.name ?: "精选专辑",
                                                 style = MaterialTheme.typography.titleLarge.copy(
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 20.sp
+                                                    fontSize = 19.5.sp
                                                 ),
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Spacer(modifier = Modifier.height(6.dp))
-                                            Text(
-                                                text = album?.artist ?: "未知歌手",
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    color = ConceptAmberAccent,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+
+                                            // 可点击歌手芯片（支持单歌手直达与多歌手选择浮层）
+                                            val canClickArtist = onArtistClick != null && artistAnchorSong != null
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .softClickable(enabled = canClickArtist) {
+                                                        artistAnchorSong?.let { onArtistClick?.invoke(it) }
+                                                    }
+                                                    .padding(vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = album?.artist ?: "未知歌手",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        color = accentColor,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (canClickArtist) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ChevronRight,
+                                                        contentDescription = "查看歌手详情",
+                                                        tint = accentColor,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+
                                             val metaLine = buildList {
                                                 if (!album?.publishDate.isNullOrBlank()) add(album!!.publishDate)
                                                 if (!album?.company.isNullOrBlank()) add(album!!.company)
                                             }.joinToString(" · ")
                                             if (metaLine.isNotBlank()) {
-                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Spacer(modifier = Modifier.height(3.dp))
                                                 Text(
                                                     text = metaLine,
                                                     style = MaterialTheme.typography.bodySmall.copy(
@@ -635,9 +1034,8 @@ fun AlbumDetailScreen(
                                         }
                                     }
 
-                                    // 开放式专辑简介
                                     if (!album?.intro.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Spacer(modifier = Modifier.height(10.dp))
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -652,52 +1050,70 @@ fun AlbumDetailScreen(
                                                 maxLines = if (isIntroExpanded) Int.MAX_VALUE else 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = if (isIntroExpanded) "收起简介 ▲" else "展开完整专辑介绍 ▼",
-                                                color = ConceptAmberAccent,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(14.dp))
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .softClickable(enabled = filteredSongs.isNotEmpty()) {
-                                                if (filteredSongs.isNotEmpty()) {
-                                                    onSongClick(filteredSongs.first(), filteredSongs)
-                                                }
+                                            if (album!!.intro.length > 42) {
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = if (isIntroExpanded) "收起简介 ▲" else "展开完整专辑介绍 ▼",
+                                                    color = accentColor,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                            .padding(vertical = 4.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(ConceptAmberAccent),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(19.dp)
-                                            )
                                         }
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = "播放全部",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 15.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
                                     }
 
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    // 统一规范操作坞：播放全部 + 随机 + 插队 + 评论（带实时总数）
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        item(key = "act_play") {
+                                            DetailPrimaryPlayAllPill(
+                                                label = "播放全部",
+                                                accentColor = accentColor,
+                                                enabled = filteredAndSortedSongs.isNotEmpty(),
+                                                onClick = {
+                                                    if (filteredAndSortedSongs.isNotEmpty()) {
+                                                        onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        item(key = "act_shuffle") {
+                                            DetailSecondaryActionPill(
+                                                icon = Icons.Rounded.Shuffle,
+                                                label = "随机",
+                                                enabled = filteredAndSortedSongs.isNotEmpty(),
+                                                onClick = triggerShufflePlay
+                                            )
+                                        }
+                                        if (onPlayNextBatch != null || onAddNextPlay != null) {
+                                            item(key = "act_queue") {
+                                                DetailSecondaryActionPill(
+                                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                                    label = "插队",
+                                                    enabled = filteredAndSortedSongs.isNotEmpty(),
+                                                    onClick = triggerQueueNextAll
+                                                )
+                                            }
+                                        }
+                                        if (openCommentsAction != null) {
+                                            item(key = "act_comment") {
+                                                DetailSecondaryActionPill(
+                                                    icon = Icons.AutoMirrored.Rounded.Comment,
+                                                    label = commentBadgeText,
+                                                    tint = accentColor,
+                                                    containerColor = accentColor.copy(alpha = 0.14f),
+                                                    onClick = openCommentsAction
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
                                     HorizontalDivider(
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
@@ -705,36 +1121,9 @@ fun AlbumDetailScreen(
                                 }
                             }
 
-                            // 2. 专辑内歌曲搜索过滤框
-                            if (songs.size > 5) {
-                                item(key = "album_search_bar", contentType = "album_search_bar") {
-                                    OutlinedTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        singleLine = true,
-                                        placeholder = { Text("搜索专辑曲目...", fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            Icon(Icons.Rounded.Search, contentDescription = null, tint = ConceptAmberAccent, modifier = Modifier.size(18.dp))
-                                        },
-                                        trailingIcon = {
-                                            if (searchQuery.isNotBlank()) {
-                                                IconButton(onClick = { searchQuery = "" }) {
-                                                    Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
-                                                }
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = ConceptAmberAccent,
-                                            unfocusedBorderColor = Color.Transparent,
-                                            focusedContainerColor = conceptFloatingCardColor(),
-                                            unfocusedContainerColor = conceptFloatingCardColor()
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    )
-                                }
+                            // 2. 紧凑工具条 + 按需展开搜索
+                            item(key = "album_toolbar", contentType = "album_toolbar") {
+                                AlbumTrackToolbar()
                             }
 
                             // 3. 状态提示
@@ -744,7 +1133,7 @@ fun AlbumDetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        color = ConceptAmberAccent
+                                        color = accentColor
                                     )
                                 }
                             }
@@ -759,7 +1148,7 @@ fun AlbumDetailScreen(
                                 }
                             }
 
-                            if (!loading && error == null && filteredSongs.isEmpty()) {
+                            if (!loading && error == null && filteredAndSortedSongs.isEmpty()) {
                                 item {
                                     Box(
                                         modifier = Modifier
@@ -775,19 +1164,13 @@ fun AlbumDetailScreen(
                                 }
                             }
 
-                            // 4. 歌曲列表
+                            // 4. 歌曲列表（隐藏重复专辑名，展示 歌手 · 时长）
                             itemsIndexed(
                                 items = displayedAlbumSongs,
                                 key = { idx, s -> "${s.id}_${s.hash}_$idx" },
                                 contentType = { _, _ -> "song_row" }
                             ) { index, song ->
-                                SongItemRow(
-                                    song = song,
-                                    orderIndex = index + 1,
-                                    isPlaying = curAlbumPlayingId != null && (curAlbumPlayingId == song.id || (curAlbumPlayingHash.isNotEmpty() && curAlbumPlayingHash.equals(song.hash, ignoreCase = true))),
-                                    onClick = { onSongClick(song, latestFilteredAlbumSongs) },
-                                    onMoreClick = { onSongMoreClick(song) }
-                                )
+                                AlbumTrackRowItem(index, song)
                             }
                         }
                     }
@@ -795,31 +1178,128 @@ fun AlbumDetailScreen(
             }
         }
 
-        FloatingScrollToTopButton(
-            visible = showScrollToTop,
-            accentColor = ConceptAmberAccent,
-            backdropState = albumBackdropState,
-            onClick = {
-                coroutineScope.launch {
-                    listState.smoothFastScrollToItem(0)
-                }
-            },
+        // 右下角悬浮按钮组：回到顶部 + 定位当前播放
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 104.dp)
-        )
+                .padding(end = 18.dp, bottom = 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FloatingScrollToTopButton(
+                visible = showScrollToTop,
+                accentColor = accentColor,
+                backdropState = albumBackdropState,
+                onClick = {
+                    coroutineScope.launch {
+                        listState.smoothFastScrollToItem(0)
+                    }
+                }
+            )
+            FloatingLocateCurrentSongButton(
+                visible = showLocateButton,
+                accentColor = accentColor,
+                backdropState = albumBackdropState,
+                onClick = {
+                    if (playingSongIndex >= 0) {
+                        coroutineScope.launch {
+                            val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
+                            val targetIdx = (headerOffset + playingSongIndex - 2).coerceAtLeast(0)
+                            listState.smoothFastScrollToItem(targetIdx)
+                        }
+                    }
+                }
+            )
+        }
 
-        if (showAlbumCoverPreview && effectiveCoverUrl.isNotBlank()) {
-                HdArtworkPreviewDialog(
-                    artworkUrl = effectiveCoverUrl,
-                    title = album?.name ?: "精选专辑",
-                    subtitle = album?.artist.orEmpty(),
-                    category = ArtworkDownloadCategory.ALBUM_COVER,
-                    iconOnlySaveButton = false,
-                    accentColor = ConceptAmberAccent,
-                    onDismiss = { showAlbumCoverPreview = false }
-                )
+        // 批量多选悬浮操作坞
+        ConceptSoftFloatingVisibility(
+            visible = isMultiSelectMode,
+            slideOffsetYDp = 24.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 90.dp)
+        ) {
+            val chosenSongs = filteredAndSortedSongs.filter { selectedSongKeys.contains(it.albumSelectionKey()) }
+            val hasSelection = chosenSongs.isNotEmpty()
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = conceptFloatingCardColor(),
+                shadowElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MultiSelectDockAction(
+                        icon = Icons.Rounded.PlayArrow,
+                        label = "播放 (${chosenSongs.size})",
+                        tint = accentColor,
+                        enabled = hasSelection,
+                        onClick = {
+                            if (chosenSongs.isNotEmpty()) {
+                                onSongClick(chosenSongs.first(), chosenSongs)
+                                isMultiSelectMode = false
+                                selectedSongKeys = emptySet()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onPlayNextBatch != null || onAddNextPlay != null) {
+                        MultiSelectDockAction(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            label = "下一首",
+                            tint = ConceptPrimary,
+                            enabled = hasSelection,
+                            onClick = {
+                                if (chosenSongs.isNotEmpty()) {
+                                    if (onPlayNextBatch != null) {
+                                        onPlayNextBatch(chosenSongs)
+                                    } else {
+                                        chosenSongs.asReversed().forEach { onAddNextPlay?.invoke(it) }
+                                        Toast.makeText(context, "已将 ${chosenSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isMultiSelectMode = false
+                                    selectedSongKeys = emptySet()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    MultiSelectDockAction(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        label = "单曲操作",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        enabled = chosenSongs.size == 1,
+                        onClick = {
+                            chosenSongs.firstOrNull()?.let { s ->
+                                isMultiSelectMode = false
+                                selectedSongKeys = emptySet()
+                                onSongMoreClick(s)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
+
+        if (showAlbumCoverPreview && effectiveCoverUrl.isNotBlank()) {
+            HdArtworkPreviewDialog(
+                artworkUrl = effectiveCoverUrl,
+                title = album?.name ?: "精选专辑",
+                subtitle = album?.artist.orEmpty(),
+                category = ArtworkDownloadCategory.ALBUM_COVER,
+                iconOnlySaveButton = false,
+                accentColor = accentColor,
+                onDismiss = { showAlbumCoverPreview = false }
+            )
+        }
+    }
 }

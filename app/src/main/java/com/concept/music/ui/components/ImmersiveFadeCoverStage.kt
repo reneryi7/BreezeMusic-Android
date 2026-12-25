@@ -570,6 +570,7 @@ internal fun ImmersivePortraitTopBar(
     onUnlockFullTrack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenCarControl: (() -> Unit)? = null,
+    onOpenUsbControl: (() -> Unit)? = null,
     onShareClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -774,8 +775,12 @@ internal fun ImmersivePortraitTopBar(
                     modifier = Modifier.softCardClickable(
                         shape = capsuleShape,
                         onClick = {
-                            val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                            Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                            if (onOpenUsbControl != null) {
+                                onOpenUsbControl()
+                            } else {
+                                val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
+                                Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                 ) {

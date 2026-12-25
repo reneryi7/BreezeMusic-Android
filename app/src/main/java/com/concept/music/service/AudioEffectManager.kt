@@ -67,7 +67,55 @@ object AudioEffectManager {
     var activeImpulseResponseId: String = ""
         private set
 
+    @Volatile
+    internal var activePrecomputedIrSpectra: PrecomputedIrSpectra? = null
+        private set
+
+    @Volatile
+    private var lastKnownOutputSampleRateHz: Int = 48_000
+
+    @Volatile
+    private var irPrecomputeJob: Job? = null
+
+    @Volatile
+    private var irPrecomputeInFlightKey: String = ""
+
+    private val dspComputeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     val irsAssetVersion = AtomicLong(0L)
+
+    internal fun getPrecomputedIrSpectra(irId: String, sampleRateHz: Int): PrecomputedIrSpectra? {
+        val sr = sampleRateHz.coerceIn(8_000, 384_000)
+        lastKnownOutputSampleRateHz = sr
+        val cur = activePrecomputedIrSpectra ?: return null
+        return if (cur.irId == irId && cur.sampleRateHz == sr) cur else null
+    }
+
+    internal fun requestPrecomputeActiveIrForSampleRate(sampleRateHz: Int) {
+        val sr = sampleRateHz.coerceIn(8_000, 384_000)
+        lastKnownOutputSampleRateHz = sr
+        val ir = activeImpulseResponse ?: return
+        val irId = activeImpulseResponseId
+        if (irId.isBlank()) return
+        val existing = activePrecomputedIrSpectra
+        if (existing != null && existing.irId == irId && existing.sampleRateHz == sr) return
+        val reqKey = "${irId}_$sr"
+        if (irPrecomputeInFlightKey == reqKey && irPrecomputeJob?.isActive == true) return
+        irPrecomputeInFlightKey = reqKey
+        irPrecomputeJob?.cancel()
+        irPrecomputeJob = dspComputeScope.launch {
+            val computed = runCatching {
+                PartitionedFftConvolver.precompute(irId, ir, sr)
+            }.getOrNull()
+            if (computed != null && activeImpulseResponseId == irId && activeImpulseResponse === ir) {
+                activePrecomputedIrSpectra = computed
+                irsAssetVersion.incrementAndGet()
+            }
+            if (irPrecomputeInFlightKey == reqKey) {
+                irPrecomputeInFlightKey = ""
+            }
+        }
+    }
 
     @Volatile
     private var activeOfficialVpfBaseline: ParsedVpfProfile? = null
@@ -303,9 +351,13 @@ object AudioEffectManager {
     }
 
     private fun clearActiveImpulseResponseInternal() {
-        val hadIr = activeImpulseResponse != null || activeImpulseResponseId.isNotEmpty()
+        val hadIr = activeImpulseResponse != null || activeImpulseResponseId.isNotEmpty() || activePrecomputedIrSpectra != null
+        irPrecomputeJob?.cancel()
+        irPrecomputeJob = null
+        irPrecomputeInFlightKey = ""
         activeImpulseResponse = null
         activeImpulseResponseId = ""
+        activePrecomputedIrSpectra = null
         activeOfficialVpfBaseline = null
         if (hadIr) {
             irsAssetVersion.incrementAndGet()
@@ -359,13 +411,23 @@ object AudioEffectManager {
         val ir = asset.impulseResponse
         val vpf = asset.vpfProfile
         if (ir != null) {
+            irPrecomputeJob?.cancel()
+            irPrecomputeJob = null
+            irPrecomputeInFlightKey = ""
             activeImpulseResponse = ir
             activeImpulseResponseId = item.effectId
+            activePrecomputedIrSpectra = runCatching {
+                PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz)
+            }.getOrNull()
             activeOfficialVpfBaseline = null
             irsAssetVersion.incrementAndGet()
         } else {
+            irPrecomputeJob?.cancel()
+            irPrecomputeJob = null
+            irPrecomputeInFlightKey = ""
             activeImpulseResponse = null
             activeImpulseResponseId = ""
+            activePrecomputedIrSpectra = null
             activeOfficialVpfBaseline = vpf
             irsAssetVersion.incrementAndGet()
         }

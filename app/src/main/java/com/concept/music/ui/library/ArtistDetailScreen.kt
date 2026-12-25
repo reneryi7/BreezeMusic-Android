@@ -35,7 +35,11 @@ import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.components.ArtworkDownloadCategory
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.detailAmbientHeaderWash
+import com.concept.music.ui.components.rememberDetailAmbientAccentColor
+import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.HdArtworkPreviewDialog
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.components.rememberProgressiveSongList
@@ -120,6 +124,8 @@ fun ArtistDetailScreen(
     onSongClick: (Song, List<Song>) -> Unit,
     onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
+    onShufflePlay: ((List<Song>, String) -> Unit)? = null,
+    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     onAlbumClick: (String) -> Unit = {},
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
@@ -483,6 +489,19 @@ fun ArtistDetailScreen(
     }
 
     val isArtistTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
+    var artistSearchExpanded by remember(artistId) { mutableStateOf(false) }
+    val isDarkArtist = com.concept.music.ui.theme.LocalIsDarkTheme.current
+    val artistAmbientAccentState = rememberDetailAmbientAccentColor(
+        coverUrl = effectiveAvatarUrl,
+        fallbackColor = ConceptPrimary
+    )
+    val playingArtistSongIndex = remember(filteredSongs, currentSong?.id, currentSong?.hash) {
+        if (currentSong == null) -1
+        else filteredSongs.indexOfFirst { s ->
+            s.id == currentSong.id || (currentSong.hash.isNotBlank() && currentSong.hash.equals(s.hash, ignoreCase = true))
+        }
+    }
+    val showLocateArtistSong = selectedTab == 0 && playingArtistSongIndex >= 0
     val showScrollToTop by remember(selectedTab, filteredSongs.size) {
         derivedStateOf {
             selectedTab == 0 && (
@@ -497,9 +516,14 @@ fun ArtistDetailScreen(
         ConceptStageBackground(
             modifier = Modifier
                 .fillMaxSize()
+                .detailAmbientHeaderWash(
+                    accentColorState = artistAmbientAccentState,
+                    isDark = isDarkArtist,
+                    maxHeightDp = 310.dp
+                )
                 .conceptBackdropSource(
                     state = artistBackdropState,
-                    enabled = showScrollToTop
+                    enabled = showScrollToTop || showLocateArtistSong
                 )
         ) {
             Scaffold(
@@ -818,6 +842,8 @@ fun ArtistDetailScreen(
                                                     selectedTab = selectedTab,
                                                     songSearchQuery = songSearchQuery,
                                                     onSongSearchQueryChange = { songSearchQuery = it },
+                                                    searchExpanded = artistSearchExpanded,
+                                                    onSearchExpandedChange = { artistSearchExpanded = it },
                                                     filteredSongs = filteredSongs,
                                                     sortMethod = sortMethod,
                                                     onPlayAll = {
@@ -825,6 +851,18 @@ fun ArtistDetailScreen(
                                                             playFromArtist(filteredSongs.first(), filteredSongs)
                                                         }
                                                     },
+                                                    onShufflePlay = if (filteredSongs.isNotEmpty()) {
+                                                        {
+                                                            if (onShufflePlay != null) {
+                                                                onShufflePlay(filteredSongs, artistSourceKey)
+                                                            } else {
+                                                                playFromArtist(filteredSongs.random(), filteredSongs)
+                                                            }
+                                                        }
+                                                    } else null,
+                                                    onQueueNextAll = if (filteredSongs.isNotEmpty() && onPlayNextBatch != null) {
+                                                        { onPlayNextBatch(filteredSongs) }
+                                                    } else null,
                                                     onSelectSort = { reloadSongsBySort(it) }
                                                 )
                                             }
@@ -963,8 +1001,13 @@ fun ArtistDetailScreen(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (effectiveAvatarUrl.isNotBlank()) {
+                                                val phoneAvatarModel = rememberOptimizedAsyncImageModel(
+                                                    rawUrl = effectiveAvatarUrl,
+                                                    sizePx = 280,
+                                                    targetCdnSize = "240"
+                                                )
                                                 AsyncImage(
-                                                    model = effectiveAvatarUrl,
+                                                    model = phoneAvatarModel,
                                                     contentDescription = artist?.name,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -1269,19 +1312,38 @@ fun ArtistDetailScreen(
             }
         }
 
-        FloatingScrollToTopButton(
-            visible = showScrollToTop,
-            backdropState = artistBackdropState,
-            onClick = {
-                coroutineScope.launch {
-                    listState.smoothFastScrollToItem(0)
-                }
-            },
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 104.dp)
-        )
+                .padding(end = 18.dp, bottom = 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FloatingScrollToTopButton(
+                visible = showScrollToTop,
+                backdropState = artistBackdropState,
+                onClick = {
+                    coroutineScope.launch {
+                        listState.smoothFastScrollToItem(0)
+                    }
+                }
+            )
+            FloatingLocateCurrentSongButton(
+                visible = showLocateArtistSong,
+                accentColor = ConceptPrimary,
+                backdropState = artistBackdropState,
+                onClick = {
+                    if (playingArtistSongIndex >= 0) {
+                        coroutineScope.launch {
+                            val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
+                            val targetIdx = (headerOffset + playingArtistSongIndex - 2).coerceAtLeast(0)
+                            listState.smoothFastScrollToItem(targetIdx)
+                        }
+                    }
+                }
+            )
+        }
 
         if (showArtistAvatarPreview && effectiveAvatarUrl.isNotBlank()) {
                 HdArtworkPreviewDialog(

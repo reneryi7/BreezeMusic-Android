@@ -2,10 +2,12 @@ package com.concept.music.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +25,9 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.AlbumItem
 import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.Song
+import com.concept.music.ui.components.DetailExpandableInlineSearchBar
+import com.concept.music.ui.components.DetailPrimaryPlayAllPill
+import com.concept.music.ui.components.DetailSecondaryActionPill
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptCategoryTabItem
@@ -30,6 +35,7 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.conceptFloatingCardColor
+import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 
 @Composable
@@ -37,42 +43,21 @@ internal fun ArtistSongsToolbarSection(
     selectedTab: Int,
     songSearchQuery: String,
     onSongSearchQueryChange: (String) -> Unit,
+    searchExpanded: Boolean = false,
+    onSearchExpandedChange: (Boolean) -> Unit = {},
     filteredSongs: List<Song>,
     sortMethod: String,
     onPlayAll: () -> Unit,
+    onShufflePlay: (() -> Unit)? = null,
+    onQueueNextAll: (() -> Unit)? = null,
     onSelectSort: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedTextField(
-            value = songSearchQuery,
-            onValueChange = onSongSearchQueryChange,
-            singleLine = true,
-            placeholder = { Text("搜索单曲或专辑名称...", fontSize = 13.sp) },
-            leadingIcon = {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = ConceptPrimary, modifier = Modifier.size(18.dp))
-            },
-            trailingIcon = {
-                if (songSearchQuery.isNotBlank()) {
-                    IconButton(onClick = { onSongSearchQueryChange("") }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
-                    }
-                }
-            },
-            shape = CircleShape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = ConceptPrimary,
-                unfocusedBorderColor = Color.Transparent,
-                focusedContainerColor = conceptFloatingCardColor(),
-                unfocusedContainerColor = conceptFloatingCardColor()
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -80,51 +65,98 @@ internal fun ArtistSongsToolbarSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .softClickable(enabled = filteredSongs.isNotEmpty(), onClick = onPlayAll)
-                    .padding(vertical = 4.dp)
+            LazyRow(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(ConceptPrimary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                item(key = "art_play") {
+                    DetailPrimaryPlayAllPill(
+                        label = "播放全部",
+                        accentColor = ConceptPrimary,
+                        enabled = filteredSongs.isNotEmpty(),
+                        onClick = onPlayAll
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "播放全部",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                if (onShufflePlay != null) {
+                    item(key = "art_shuffle") {
+                        DetailSecondaryActionPill(
+                            icon = Icons.Rounded.Shuffle,
+                            label = "随机",
+                            enabled = filteredSongs.isNotEmpty(),
+                            onClick = onShufflePlay
+                        )
+                    }
+                }
+                if (onQueueNextAll != null) {
+                    item(key = "art_queue") {
+                        DetailSecondaryActionPill(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            label = "插队",
+                            enabled = filteredSongs.isNotEmpty(),
+                            onClick = onQueueNextAll
+                        )
+                    }
+                }
             }
 
-            val artistSortTabs = remember {
-                listOf(
-                    ConceptCategoryTabItem("hot", "最热", accentColor = ConceptPrimary),
-                    ConceptCategoryTabItem("new", "最新", accentColor = ConceptPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val searchActive = searchExpanded || songSearchQuery.isNotBlank()
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (searchActive) ConceptPrimary.copy(alpha = 0.14f) else conceptFloatingCardColor(),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                            if (searchExpanded) {
+                                onSongSearchQueryChange("")
+                                onSearchExpandedChange(false)
+                            } else {
+                                onSearchExpandedChange(true)
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索单曲",
+                            tint = if (searchActive) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                val artistSortTabs = remember {
+                    listOf(
+                        ConceptCategoryTabItem("hot", "最热", accentColor = ConceptPrimary),
+                        ConceptCategoryTabItem("new", "最新", accentColor = ConceptPrimary)
+                    )
+                }
+                ConceptSlidingCategoryTabs(
+                    tabs = artistSortTabs,
+                    selectedKey = sortMethod,
+                    onSelectTab = onSelectSort,
+                    itemSpacing = 12.dp,
+                    fontSize = 13.sp,
+                    indicatorWidth = 14.dp,
+                    fillWidth = false
                 )
             }
-            ConceptSlidingCategoryTabs(
-                tabs = artistSortTabs,
-                selectedKey = sortMethod,
-                onSelectTab = onSelectSort,
-                itemSpacing = 16.dp,
-                fontSize = 13.sp,
-                indicatorWidth = 16.dp,
-                fillWidth = false
-            )
         }
+
+        DetailExpandableInlineSearchBar(
+            visible = searchExpanded,
+            query = songSearchQuery,
+            placeholder = "搜索单曲或专辑名称...",
+            onQueryChange = onSongSearchQueryChange,
+            onCollapse = {
+                onSongSearchQueryChange("")
+                onSearchExpandedChange(false)
+            }
+        )
     }
 }
 

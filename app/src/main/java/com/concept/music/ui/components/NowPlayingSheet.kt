@@ -410,6 +410,7 @@ fun NowPlayingSheet(
     //    以及内部全屏弹窗遮挡，统一生成 isPlayerRenderActive，确保不在播放页、被遮挡或熄屏时全部 0 FPS 彻底停渲；
     // 2. 横放进横屏仅在封面播放页 (!showLyricView) 且无弹窗遮挡时触发。
     var showCarQuickControlSheet by remember { mutableStateOf(false) }
+    var showUsbQuickControlSheet by remember { mutableStateOf(false) }
     val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
     val lyricPosterEnterCoverDelayMs = if (playerReducedMotion) {
         LYRIC_POSTER_ENTER_OPAQUE_REDUCED_MOTION_DELAY_MS
@@ -446,6 +447,7 @@ fun NowPlayingSheet(
         !showQueueSheet &&
         !showMoreControlSheet &&
         !showCarQuickControlSheet &&
+        !showUsbQuickControlSheet &&
         !showLyricSettingsDialog &&
         !showShareSongSheet &&
         motionOrientationPermissionEnabled
@@ -648,6 +650,7 @@ fun NowPlayingSheet(
     // 并对全量页内子弹窗/抽屉提供退场期二次返回安全兜底，避免误关整个播放页）
     val consumeInnerBackState = rememberUpdatedState<() -> Boolean> {
         when {
+            showUsbQuickControlSheet -> { showUsbQuickControlSheet = false; true }
             showCarQuickControlSheet -> { showCarQuickControlSheet = false; true }
             showArtistPickerDialog -> { showArtistPickerDialog = false; true }
             showCoverPreviewDialog -> { showCoverPreviewDialog = false; true }
@@ -1204,6 +1207,7 @@ fun NowPlayingSheet(
                             },
                             onOpenSleepTimer = { showSleepTimerDialog = true },
                             onOpenCarControl = { showCarQuickControlSheet = true },
+                            onOpenUsbControl = { showUsbQuickControlSheet = true },
                             onShareClick = { showShareSongSheet = true }
                         )
                     } else {
@@ -1237,6 +1241,7 @@ fun NowPlayingSheet(
                             },
                             onOpenSleepTimer = { showSleepTimerDialog = true },
                             onOpenCarControl = { showCarQuickControlSheet = true },
+                            onOpenUsbControl = { showUsbQuickControlSheet = true },
                             onShareClick = { showShareSongSheet = true }
                         )
                     }
@@ -1630,6 +1635,13 @@ fun NowPlayingSheet(
         )
     }
 
+    // USB DAC 硬件独占输出快捷控制面板（由顶部 USB 胶囊呼出）
+    if (showUsbQuickControlSheet && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+        UsbExclusiveQuickControlSheet(
+            onDismiss = { showUsbQuickControlSheet = false }
+        )
+    }
+
     // 音质选择弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
     if (showQualityDialog) {
         NowPlayingAccentColorScope {
@@ -1839,6 +1851,7 @@ private fun RedesignedTopHeaderBar(
     onUnlockFullTrack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenCarControl: (() -> Unit)? = null,
+    onOpenUsbControl: (() -> Unit)? = null,
     onShareClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -2036,8 +2049,12 @@ private fun RedesignedTopHeaderBar(
                         modifier = Modifier.softCardClickable(
                             shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
                             onClick = {
-                                val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                                Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                if (onOpenUsbControl != null) {
+                                    onOpenUsbControl()
+                                } else {
+                                    val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
+                                    Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                     ) {

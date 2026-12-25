@@ -173,28 +173,15 @@ internal object SettingsSearchCatalog {
         // ==================== 4. 音质与音效 ====================
         SettingsSearchEntry(
             id = "viper_effect",
-            title = "音效中心与调音台",
-            subtitle = "酷狗官方社区音效、热门耳机校准、声场微调与自制均衡",
+            title = "音效中心与声场均衡",
+            subtitle = "内置精调、酷狗官方社区音效、耳机适配、零跳转声场微调与 10 段参量均衡",
             breadcrumb = "音质与音效",
             keywords = listOf("音效中心", "蝰蛇", "音效", "调音台", "均衡器", "调音", "声场", "低音", "环绕", "混响", "耳机音效", "eq", "peq", "dsp", "viper", "equalizer", "irs", "sound center"),
             category = SettingsCategory.AUDIO_QUALITY,
             targetSectionIndex = 0,
             icon = Icons.Rounded.GraphicEq,
             accentColor = ConceptMintAccent,
-            englishTitle = "Sound Center & Studio"
-        ),
-        SettingsSearchEntry(
-            id = "usb_exclusive",
-            title = "USB 独占播放（外接 DAC 源码直通）",
-            subtitle = "Android 14+ Bit-Perfect 独占与 USB 高精度直连，自动旁路音效",
-            breadcrumb = "音质与音效",
-            keywords = listOf("usb", "独占", "dac", "小尾巴", "耳放", "bit-perfect", "源码", "直通", "直连", "音频输出", "exclusive", "bitperfect"),
-            category = SettingsCategory.AUDIO_QUALITY,
-            targetSectionIndex = 1,
-            icon = Icons.Rounded.Usb,
-            accentColor = ConceptCyanAccent,
-            hideOnCarFlavor = true,
-            englishTitle = "USB Exclusive Audio (DAC Direct)"
+            englishTitle = "Sound Center & EQ"
         ),
         SettingsSearchEntry(
             id = "loudness_norm",
@@ -271,13 +258,26 @@ internal object SettingsSearchCatalog {
             englishTitle = "Audio Focus"
         ),
         SettingsSearchEntry(
+            id = "usb_exclusive",
+            title = "USB 独占输出（外接 DAC 源码直通）",
+            subtitle = "Android 14+ Bit-Perfect 源码独占与 USB 高精度直连，自动旁路音效",
+            breadcrumb = "播放与外设",
+            keywords = listOf("usb", "独占", "dac", "小尾巴", "耳放", "bit-perfect", "源码", "直通", "直连", "音频输出", "外设", "exclusive", "bitperfect"),
+            category = SettingsCategory.PLAYBACK_CONTROL,
+            targetSectionIndex = 3,
+            icon = Icons.Rounded.Usb,
+            accentColor = ConceptCyanAccent,
+            hideOnCarFlavor = true,
+            englishTitle = "USB Exclusive Audio (DAC Direct)"
+        ),
+        SettingsSearchEntry(
             id = "headset_ctrl",
             title = "耳机插拔自动播停与有线线控",
             subtitle = "拔出暂停、插入/连蓝牙自动播放、有线双击三击切歌",
             breadcrumb = "播放与外设",
             keywords = listOf("耳机", "线控", "有线", "拔出", "插入", "断开", "连接", "双击", "三击", "自动播放", "自动暂停", "headset", "headphones"),
             category = SettingsCategory.PLAYBACK_CONTROL,
-            targetSectionIndex = 3,
+            targetSectionIndex = 4,
             icon = Icons.Rounded.Headphones,
             accentColor = ConceptCoralAccent,
             englishTitle = "Headset Controls"
