@@ -778,9 +778,10 @@ class UiAlignmentRegressionTest {
 
         for (seed in seeds) {
             val palette = seed.toTonalPalette()
-            val seedHue = composeColorToHsv(seed)[0]
+            val seedOklch = com.concept.music.ui.theme.composeColorToOklch(seed)
+            val seedHue = seedOklch[2]
 
-            // 1. 验证 13 级明度色阶 (Tone 0..100) 严格单调递增且色相锁定 (ΔHue < 1.5°)
+            // 1. 验证 13 级明度色阶 (Tone 0..100) 严格单调递增且 OKLCH 感知色相锁定 (ΔH_oklch < 2.0°)
             var prevLum = -1f
             for (tone in CoverTonalPalette.STANDARD_TONES) {
                 val c = palette.tone(tone)
@@ -792,13 +793,14 @@ class UiAlignmentRegressionTest {
                 prevLum = lum
 
                 if (tone in 10..95) {
-                    val toneHue = composeColorToHsv(c)[0]
+                    val toneOklch = com.concept.music.ui.theme.composeColorToOklch(c)
+                    val toneHue = toneOklch[2]
                     val rawDiff = kotlin.math.abs(toneHue - seedHue)
                     val hueDiff = minOf(rawDiff, 360f - rawDiff)
-                    // Tone 95 接近纯白 (S ≈ 0.12)，8-bit sRGB 通道整数量化步长约 3.5°
+                    // Tone 95 接近纯白 (C 极低)，8-bit sRGB 通道量化步长约 3.5°
                     val maxAllowedDiff = if (tone >= 95) 4.0f else 2.0f
                     assertTrue(
-                        "Tone $tone 应保持基酒色相不变: seedHue=$seedHue, toneHue=$toneHue, diff=$hueDiff",
+                        "Tone $tone 应保持 OKLCH 感知色相不变: seedHue=$seedHue, toneHue=$toneHue, diff=$hueDiff",
                         hueDiff < maxAllowedDiff
                     )
                 }
@@ -822,6 +824,20 @@ class UiAlignmentRegressionTest {
             assertTrue("浅色模式副文案与容器对比度应 >= 4.5: $lightSubtleContrast", lightSubtleContrast >= 4.5f)
             assertTrue("浅色模式主强调色与日间弹窗底色对比度应 >= 4.5: $lightPrimaryOnSheetContrast", lightPrimaryOnSheetContrast >= 4.5f)
         }
+
+        // 4. 验证低彩连续保真曲线（无旧版 0.04 -> 0.48 饱和度悬崖）与忠实中性银灰 WCAG 对比度
+        val lowChromaA = com.concept.music.ui.theme.oklchToComposeColor(0.70f, 0.012f, 45f)
+        val lowChromaB = com.concept.music.ui.theme.oklchToComposeColor(0.70f, 0.024f, 45f)
+        val cTone40A = com.concept.music.ui.theme.composeColorToOklch(lowChromaA.toTonalPalette().tone(40))[1]
+        val cTone40B = com.concept.music.ui.theme.composeColorToOklch(lowChromaB.toTonalPalette().tone(40))[1]
+        assertTrue("低彩种子 Tone 40 彩度应平滑连续无悬崖暴冲: A=$cTone40A, B=$cTone40B", (cTone40B - cTone40A) in 0f..0.03f)
+
+        val monoSilver = androidx.compose.ui.graphics.Color(0xFFCFD1D4)
+        val monoDark = monoSilver.toCoverColorRoles(isDark = true)
+        val monoLight = monoSilver.toCoverColorRoles(isDark = false)
+        assertTrue("纯银灰深色主强调色应保持极低中性彩度", com.concept.music.ui.theme.composeColorToOklch(monoDark.primary)[1] < 0.015f)
+        assertTrue("纯银灰深色主文案对比度 >= 4.5", monoDark.onPrimaryContainer.wcagContrastRatio(monoDark.primaryContainer) >= 4.5f)
+        assertTrue("纯银灰浅色主文案对比度 >= 4.5", monoLight.onPrimaryContainer.wcagContrastRatio(monoLight.primaryContainer) >= 4.5f)
     }
 
     @Test

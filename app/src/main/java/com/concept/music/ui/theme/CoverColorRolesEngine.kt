@@ -16,11 +16,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cbrt
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 // 1025 项 sRGB -> Linear LUT + 线性插值：精度误差 < 2e-7（远超 8-bit sRGB 分辨率），完全消除热路径 Math.pow(2.4)
@@ -138,7 +143,7 @@ internal fun oklabToArgb(l: Float, a: Float, b: Float, alpha: Int = 255): Int {
     return alphaBits or (rByte shl 16) or (gByte shl 8) or bByte
 }
 
-private fun oklabToComposeColor(l: Float, a: Float, b: Float, alpha: Float = 1f): Color {
+internal fun oklabToComposeColor(l: Float, a: Float, b: Float, alpha: Float = 1f): Color {
     val cleanAlpha = if (alpha.isNaN()) 1f else alpha.coerceIn(0f, 1f)
     if (l.isNaN() || a.isNaN() || b.isNaN()) return Color(0f, 0f, 0f, cleanAlpha)
 
@@ -174,6 +179,95 @@ private fun oklabToComposeColor(l: Float, a: Float, b: Float, alpha: Float = 1f)
         green = linearToSrgbFast(linG),
         blue = linearToSrgbFast(linB),
         alpha = cleanAlpha
+    )
+}
+
+/**
+ * 零堆分配判定 OKLab `(l, a, b)` 是否完整落在标准 sRGB 色域内。
+ */
+internal fun isOklabInSrgbGamut(l: Float, a: Float, b: Float): Boolean {
+    val l_ = l + 0.3963377774f * a + 0.2158037573f * b
+    val m_ = l - 0.1055613458f * a - 0.0638541728f * b
+    val s_ = l - 0.0894841775f * a - 1.2914855480f * b
+    val lc = l_ * l_ * l_
+    val mc = m_ * m_ * m_
+    val sc = s_ * s_ * s_
+    val linR = 4.0767416621f * lc - 3.3077115913f * mc + 0.2309699292f * sc
+    if (linR < 0f || linR > 1f) return false
+    val linG = -1.2684380046f * lc + 2.6097574011f * mc - 0.3413193965f * sc
+    if (linG < 0f || linG > 1f) return false
+    val linB = -0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc
+    return linB >= 0f && linB <= 1f
+}
+
+/**
+ * 零堆分配求解指定 OKLab 明度 [l] 与色相方向 ([cosH], [sinH]) 下 sRGB 色域允许的最大合法色度 `C_max`（9 步二分，精度 < 0.0007）。
+ */
+internal fun maxSrgbChromaAtOklabL(l: Float, cosH: Float, sinH: Float): Float {
+    if (!(l > 0.001f) || l >= 0.999f) return 0f
+    var lo = 0f
+    var hi = 0.36f
+    repeat(9) {
+        val mid = (lo + hi) * 0.5f
+        if (isOklabInSrgbGamut(l, mid * cosH, mid * sinH)) {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+/**
+ * 零堆分配计算 OKLab `(l, a, b)` 对应的 WCAG 相对感知亮度 Y (0.0 ~ 1.0)。
+ */
+internal fun oklabRelativeLuminanceFast(l: Float, a: Float, b: Float): Float {
+    val l_ = l + 0.3963377774f * a + 0.2158037573f * b
+    val m_ = l - 0.1055613458f * a - 0.0638541728f * b
+    val s_ = l - 0.0894841775f * a - 1.2914855480f * b
+    val lc = l_ * l_ * l_
+    val mc = m_ * m_ * m_
+    val sc = s_ * s_ * s_
+    val linR = (4.0767416621f * lc - 3.3077115913f * mc + 0.2309699292f * sc).coerceIn(0f, 1f)
+    val linG = (-1.2684380046f * lc + 2.6097574011f * mc - 0.3413193965f * sc).coerceIn(0f, 1f)
+    val linB = (-0.0041960863f * lc - 0.7034186147f * mc + 1.7076147010f * sc).coerceIn(0f, 1f)
+    return 0.2126f * linR + 0.7152f * linG + 0.0722f * linB
+}
+
+/**
+ * 将 Compose [Color] 转为 Björn Ottosson OKLCH `[L, C, H_deg]`（`H_deg ∈ [0, 360)`）。
+ */
+internal fun composeColorToOklch(color: Color): FloatArray {
+    val sColor = if (color.colorSpace == ColorSpaces.Srgb) color else color.convert(ColorSpaces.Srgb)
+    val r = srgbChannelToLinearFast(sColor.red)
+    val g = srgbChannelToLinearFast(sColor.green)
+    val b = srgbChannelToLinearFast(sColor.blue)
+    val lc = cbrt((0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b).coerceAtLeast(0f).toDouble()).toFloat()
+    val mc = cbrt((0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b).coerceAtLeast(0f).toDouble()).toFloat()
+    val sc = cbrt((0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b).coerceAtLeast(0f).toDouble()).toFloat()
+    val labL = 0.2104542553f * lc + 0.7936177850f * mc - 0.0040720468f * sc
+    val labA = 1.9779984951f * lc - 2.4285922050f * mc + 0.4505937099f * sc
+    val labB = 0.0259040371f * lc + 0.7827717662f * mc - 0.8086757660f * sc
+    val c = hypot(labA, labB)
+    val hDeg = if (c <= 1e-5f) {
+        0f
+    } else {
+        (((atan2(labB.toDouble(), labA.toDouble()) * (180.0 / PI)) + 360.0) % 360.0).toFloat()
+    }
+    return floatArrayOf(labL, c, hDeg)
+}
+
+/**
+ * 由 OKLCH `(l, c, hueDeg)` 构造 Compose [Color]，越界自动执行保亮度软色域回拉。
+ */
+internal fun oklchToComposeColor(l: Float, c: Float, hueDeg: Float, alpha: Float = 1f): Color {
+    val rad = hueDeg.toDouble() * (PI / 180.0)
+    val safeC = c.coerceAtLeast(0f)
+    return oklabToComposeColor(
+        l = l,
+        a = (safeC * cos(rad)).toFloat(),
+        b = (safeC * sin(rad)).toFloat(),
+        alpha = alpha
     )
 }
 
@@ -230,30 +324,6 @@ internal fun lerpOklabColor(from: Color, to: Color, t: Float): Color {
     val b = labB0 + (labB1 - labB0) * t
     val alpha = sFrom.alpha + (sTo.alpha - sFrom.alpha) * t
     return oklabToComposeColor(l, a, b, alpha)
-}
-
-/**
- * 零堆分配 HSV -> WCAG 相对亮度计算（供 12 步二分查找使用，避免每次迭代构造 Triple 与 Color 对象）。
- */
-private fun hsvPerceptualLuminanceFast(cleanH: Float, cleanS: Float, cleanV: Float): Float {
-    val c = cleanV * cleanS
-    val hDiv60 = cleanH / 60f
-    val x = c * (1f - abs((hDiv60 % 2f) - 1f))
-    val m = cleanV - c
-    val r: Float
-    val g: Float
-    val b: Float
-    when (hDiv60.toInt().coerceIn(0, 5)) {
-        0 -> { r = c + m; g = x + m; b = m }
-        1 -> { r = x + m; g = c + m; b = m }
-        2 -> { r = m; g = c + m; b = x + m }
-        3 -> { r = m; g = x + m; b = c + m }
-        4 -> { r = x + m; g = m; b = c + m }
-        else -> { r = c + m; g = m; b = x + m }
-    }
-    return 0.2126f * srgbChannelToLinearFast(r) +
-        0.7152f * srgbChannelToLinearFast(g) +
-        0.0722f * srgbChannelToLinearFast(b)
 }
 
 private data class CoverRolesCacheKey(
@@ -404,12 +474,13 @@ internal fun hsvToComposeColor(h: Float, s: Float, v: Float, alpha: Float = 1f):
 }
 
 /**
- * 封面种子色（Seed Color）的 13 级明度色阶调色板（Tonal Palette，Tone 0 ~ Tone 100）：
- * - 将封面取色结果视为“基酒（Seed Color）”，完全锁定其色相（Hue, ΔHue = 0°）；
+ * 封面种子色（Seed Color）的 13 级明度色阶调色板（OKLCH 感知恒定色相 Tonal Palette，Tone 0 ~ Tone 100）：
+ * - 在 Björn Ottosson OKLCH 感知空间完全锁定种子色感知色相（ΔH_oklch = 0°），彻底消除 HSV 压暗黄色发绿与提亮蓝色发紫的色偏；
  * - 按 CIE L* 感知明度扩展出从纯黑（Tone 0）到纯白（Tone 100）的 13 级色阶：
  *   [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100]；
- * - 低彩水墨/马卡龙/银灰种子（`0.04 < seedSaturation < 0.42`）采用平滑低彩保真曲线，彻底根除 `0.04` 处的饱和度悬崖暴冲；
- * - 高彩种子（`seedSaturation >= 0.42`）保持醇厚骨干 `[0.48, 0.88]` 与高明度清透稀释上限。
+ * - 黑白/纯银灰（`oklchC <= 0.014f`）保持忠实中性色阶，低彩水墨/马卡龙/奶油种子（`0.014f < oklchC < 0.095f`）
+ *   采用 C1 连续低彩保真曲线，彻底根除旧版 `0.04 -> 0.48` 饱和度悬崖暴冲；
+ * - 常规至高彩种子保持醇厚骨干（上限 `0.195f`）与高明度清透稀释上限，并始终保证深浅双模式 WCAG AA+ 对比度。
  */
 @Immutable
 data class CoverTonalPalette(
@@ -417,6 +488,10 @@ data class CoverTonalPalette(
     val hue: Float,
     val seedSaturation: Float
 ) {
+    private val seedOklch: FloatArray = composeColorToOklch(seed)
+    internal val oklchChroma: Float get() = seedOklch[1]
+    internal val oklchHueDeg: Float get() = seedOklch[2]
+
     val tone20: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(20) }
     val tone30: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(30) }
     val tone40: Color by lazy(LazyThreadSafetyMode.PUBLICATION) { tone(40) }
@@ -427,7 +502,7 @@ data class CoverTonalPalette(
     val tone100: Color = Color.White
 
     /**
-     * 获取指定明度色阶 (0..100) 对应的颜色，严格保持色相 [hue] 不变并对齐目标感知相对亮度。
+     * 获取指定明度色阶 (0..100) 对应的颜色，在 OKLCH 空间严格保持感知色相不变并精确对齐目标相对亮度。
      */
     fun tone(targetTone: Int): Color {
         val clampedTone = targetTone.coerceIn(0, 100)
@@ -435,65 +510,49 @@ data class CoverTonalPalette(
         if (clampedTone >= 100) return Color.White
 
         val targetY = TONE_TO_LUMINANCE_LUT[clampedTone]
-        val cleanH = ((hue % 360f) + 360f) % 360f
-        // 无彩色/极低饱和度封面直接按目标相对亮度生成中性色阶
-        if (seedSaturation <= 0.04f) {
-            val cleanS = seedSaturation.coerceIn(0f, 1f)
-            var lowV = 0f
-            var highV = 1f
-            repeat(12) {
-                val midV = (lowV + highV) * 0.5f
-                if (hsvPerceptualLuminanceFast(cleanH, cleanS, midV) < targetY) {
-                    lowV = midV
-                } else {
-                    highV = midV
-                }
-            }
-            return hsvToComposeColor(cleanH, cleanS, (lowV + highV) * 0.5f)
+        val c0 = seedOklch[1]
+
+        // 纯黑白 / 无彩色直接以 a=b=0 精确反算中性明度，零色偏且零二分开销
+        if (c0 <= 1e-4f) {
+            val neutralL = cbrt(targetY.toDouble()).toFloat().coerceIn(0f, 1f)
+            return oklabToComposeColor(neutralL, 0f, 0f)
         }
 
-        // 基酒色度骨干：高明度色阶（Tone 80+）按比例兑入苏打水适度收敛最高饱和度上限，保证清透不刺眼
-        val baseSat = seedSaturation.coerceIn(0.48f, 0.88f)
-        val maxSatForTone = when {
-            clampedTone >= 99 -> baseSat.coerceAtMost(0.08f)
-            clampedTone >= 95 -> baseSat.coerceAtMost(0.22f)
-            clampedTone >= 90 -> baseSat.coerceAtMost(0.42f)
-            clampedTone >= 80 -> baseSat.coerceAtMost(0.66f)
-            else -> baseSat
-        }
+        val hRad = seedOklch[2].toDouble() * (PI / 180.0)
+        val cosH = cos(hRad).toFloat()
+        val sinH = sin(hRad).toFloat()
 
-        val fullValY = hsvPerceptualLuminanceFast(cleanH, maxSatForTone, 1f)
-
-        return if (targetY <= fullValY) {
-            // 浓缩基酒阶段：保持同色相与醇厚饱和度 maxSatForTone，二分求解明度 V 精确命中 targetY
-            var lowV = 0f
-            var highV = 1f
-            repeat(12) {
-                val midV = (lowV + highV) * 0.5f
-                val y = hsvPerceptualLuminanceFast(cleanH, maxSatForTone, midV)
-                if (y < targetY) {
-                    lowV = midV
-                } else {
-                    highV = midV
-                }
-            }
-            hsvToComposeColor(cleanH, maxSatForTone, (lowV + highV) * 0.5f)
+        val targetChroma = if (c0 <= 0.014f) {
+            // 极低彩银灰/微冷暖黑白封面：保持忠实极低中性彩度
+            c0
         } else {
-            // 苏打水稀释阶段：固定明度 V = 1.0，在同色相下二分稀释饱和度 S 直至精确命中 targetY
-            var lowS = 0f
-            var highS = maxSatForTone
-            repeat(12) {
-                val midS = (lowS + highS) * 0.5f
-                val y = hsvPerceptualLuminanceFast(cleanH, midS, 1f)
-                if (y < targetY) {
-                    // 饱和度越低，混入白光越多，相对亮度越高
-                    highS = midS
-                } else {
-                    lowS = midS
-                }
+            // C1 连续低彩保真曲线：0.014 -> 0.095 平滑过渡，彻底消除旧版 0.04 悬崖暴冲
+            val t = smoothstepFloat(0.014f, 0.095f, c0)
+            val baseC = (c0 * (1.0f + 0.14f * t)).coerceAtMost(0.195f)
+            when {
+                clampedTone >= 99 -> baseC.coerceAtMost(0.018f)
+                clampedTone >= 95 -> baseC.coerceAtMost(0.045f)
+                clampedTone >= 90 -> baseC.coerceAtMost(0.088f)
+                clampedTone >= 80 -> baseC.coerceAtMost(0.145f)
+                else -> baseC
             }
-            hsvToComposeColor(cleanH, (lowS + highS) * 0.5f, 1f)
         }
+
+        var loL = 0f
+        var hiL = 1f
+        repeat(13) {
+            val midL = (loL + hiL) * 0.5f
+            val clampedC = minOf(targetChroma, maxSrgbChromaAtOklabL(midL, cosH, sinH) * 0.96f)
+            val y = oklabRelativeLuminanceFast(midL, clampedC * cosH, clampedC * sinH)
+            if (y < targetY) {
+                loL = midL
+            } else {
+                hiL = midL
+            }
+        }
+        val finalL = (loL + hiL) * 0.5f
+        val finalC = minOf(targetChroma, maxSrgbChromaAtOklabL(finalL, cosH, sinH) * 0.96f)
+        return oklabToComposeColor(finalL, finalC * cosH, finalC * sinH)
     }
 
     companion object {

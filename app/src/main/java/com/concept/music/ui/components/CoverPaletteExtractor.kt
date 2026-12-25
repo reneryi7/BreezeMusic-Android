@@ -10,6 +10,11 @@ import coil.request.SuccessResult
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptVioletAccent
+import com.concept.music.ui.theme.SRGB_BYTE_TO_LINEAR
+import com.concept.music.ui.theme.maxSrgbChromaAtOklabL
+import com.concept.music.ui.theme.oklabRelativeLuminanceFast
+import com.concept.music.ui.theme.oklabToComposeColor
+import com.concept.music.ui.theme.oklchToComposeColor
 import com.concept.music.util.BoundedLruCache
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -19,9 +24,17 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cbrt
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 internal data class CoverExtractedPalette(
     val meshPrimary: Color,
@@ -50,6 +63,178 @@ private val failedCoverPaletteCache = BoundedLruCache<String, Long>(128)
 private val coverPaletteCoalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private val inFlightCoverPalettes = ConcurrentHashMap<String, Deferred<CoverExtractedPalette?>>()
 
+private const val EXTRACTION_SAMPLE_SIZE = 64
+private const val GRID_SLOT_COUNT = 4096 // 4-bit/channel (16x16x16)
+private const val KMEANS_MAX_K = 10
+private const val KMEANS_MAX_ITERS = 10
+private const val CHROMA_HIST_BINS = 64
+private const val DEG_TO_RAD = (PI / 180.0).toFloat()
+private const val RAD_TO_DEG = (180.0 / PI).toFloat()
+
+private class OklabCluster(
+    var l: Float,
+    var a: Float,
+    var b: Float,
+    var c: Float,
+    var h: Float,
+    var area: Float,
+    var weight: Float,
+    var avgY: Float,
+    var score: Float = 0f
+)
+
+private fun oklabHueDistDeg(h1: Float, h2: Float): Float {
+    val d = abs(((h1 - h2) % 360f + 360f) % 360f)
+    return min(d, 360f - d)
+}
+
+private fun oklabHueFromAb(a: Float, b: Float): Float {
+    val c = hypot(a, b)
+    if (c <= 1e-5f) return 0f
+    val deg = atan2(b.toDouble(), a.toDouble()).toFloat() * RAD_TO_DEG
+    return if (deg < 0f) deg + 360f else deg
+}
+
+private fun isSkinToneOklch(l: Float, c: Float, h: Float): Boolean {
+    return h in 36f..68f && c in 0.032f..0.115f && l in 0.46f..0.84f
+}
+
+/**
+ * 极轻量 OKLab 2-簇主导众数聚类（用于全屏沉浸渐变封面上下边缘融色）：
+ * 自动将边缘背景与白色/黑色专辑标题文字或小角标拆分为两个簇，并输出像素权重最大的主导边缘背景色，
+ * 避免简单 RGB 均值受文字干扰发灰产生接缝。
+ */
+private fun resolveDominantEdgeModeOklab(
+    ls: FloatArray,
+    asArr: FloatArray,
+    bs: FloatArray,
+    ws: FloatArray,
+    count: Int,
+    outLab: FloatArray
+) {
+    if (count <= 0) {
+        outLab[0] = 0.22f
+        outLab[1] = 0f
+        outLab[2] = 0f
+        return
+    }
+    var sumL = 0f
+    var sumA = 0f
+    var sumB = 0f
+    var sumW = 0f
+    for (i in 0 until count) {
+        val w = ws[i]
+        sumL += ls[i] * w
+        sumA += asArr[i] * w
+        sumB += bs[i] * w
+        sumW += w
+    }
+    if (sumW <= 1e-6f) {
+        outLab[0] = 0.22f
+        outLab[1] = 0f
+        outLab[2] = 0f
+        return
+    }
+    val meanL = sumL / sumW
+    val meanA = sumA / sumW
+    val meanB = sumB / sumW
+
+    // 寻找距均值最远的极值像素作为分裂探测点；若边缘本身高度均匀则直接返回加权均值
+    var farIdx = 0
+    var maxDistSq = -1f
+    for (i in 0 until count) {
+        val dL = ls[i] - meanL
+        val dA = asArr[i] - meanA
+        val dB = bs[i] - meanB
+        val dSq = dL * dL + dA * dA + dB * dB
+        if (dSq > maxDistSq) {
+            maxDistSq = dSq
+            farIdx = i
+        }
+    }
+    if (maxDistSq < 0.0016f) { // ΔE < 0.04 高度均匀
+        outLab[0] = meanL
+        outLab[1] = meanA
+        outLab[2] = meanB
+        return
+    }
+
+    // 种子 0 取距 farIdx 最远点（通常是与文字相反的主体背景色），种子 1 取 farIdx
+    var oppIdx = 0
+    var maxOppDistSq = -1f
+    val fL = ls[farIdx]
+    val fA = asArr[farIdx]
+    val fB = bs[farIdx]
+    for (i in 0 until count) {
+        val dL = ls[i] - fL
+        val dA = asArr[i] - fA
+        val dB = bs[i] - fB
+        val dSq = dL * dL + dA * dA + dB * dB
+        if (dSq > maxOppDistSq) {
+            maxOppDistSq = dSq
+            oppIdx = i
+        }
+    }
+
+    var c0L = ls[oppIdx]; var c0A = asArr[oppIdx]; var c0B = bs[oppIdx]
+    var c1L = fL; var c1A = fA; var c1B = fB
+    var w0 = 0f
+    var w1 = 0f
+
+    repeat(5) {
+        var s0L = 0f; var s0A = 0f; var s0B = 0f; var tw0 = 0f
+        var s1L = 0f; var s1A = 0f; var s1B = 0f; var tw1 = 0f
+        for (i in 0 until count) {
+            val l = ls[i]; val a = asArr[i]; val b = bs[i]; val w = ws[i]
+            val d0 = (l - c0L) * (l - c0L) + (a - c0A) * (a - c0A) + (b - c0B) * (b - c0B)
+            val d1 = (l - c1L) * (l - c1L) + (a - c1A) * (a - c1A) + (b - c1B) * (b - c1B)
+            if (d0 <= d1) {
+                s0L += l * w; s0A += a * w; s0B += b * w; tw0 += w
+            } else {
+                s1L += l * w; s1A += a * w; s1B += b * w; tw1 += w
+            }
+        }
+        w0 = tw0
+        w1 = tw1
+        if (tw0 > 1e-6f) {
+            c0L = s0L / tw0; c0A = s0A / tw0; c0B = s0B / tw0
+        }
+        if (tw1 > 1e-6f) {
+            c1L = s1L / tw1; c1A = s1A / tw1; c1B = s1B / tw1
+        }
+    }
+
+    if (w0 >= w1) {
+        outLab[0] = c0L; outLab[1] = c0A; outLab[2] = c0B
+    } else {
+        outLab[0] = c1L; outLab[1] = c1A; outLab[2] = c1B
+    }
+}
+
+private fun softenImmersiveEdgeOklab(
+    rawL: Float,
+    rawA: Float,
+    rawB: Float,
+    maxChroma: Float,
+    nudgeMidContrast: Boolean
+): Color {
+    val rawC = hypot(rawA, rawB)
+    val scaleC = if (rawC > maxChroma && rawC > 1e-6f) maxChroma / rawC else 1f
+    val a = rawA * scaleC * 0.94f
+    val b = rawB * scaleC * 0.94f
+    var l = rawL.coerceIn(0.16f, 0.94f)
+    if (nudgeMidContrast) {
+        val lum = oklabRelativeLuminanceFast(l, a, b)
+        // 避开 0.21~0.35 线性相对亮度盲区，确保浅底深字与深底白字均稳定满足 WCAG AA 对比度
+        if (lum in 0.21f..0.28f) {
+            l = (l - 0.085f).coerceAtLeast(0.16f)
+        } else if (lum > 0.28f && lum <= 0.35f) {
+            l = (l + 0.075f).coerceAtMost(0.94f)
+        }
+    }
+    return oklabToComposeColor(l, a, b)
+}
+
 /**
  * 0ms 同步查询封面动态取色内存缓存（同时匹配原始 URL 与归一化 150px 缩略图 URL，绝不抛异常或触发 IO）。
  */
@@ -64,8 +249,12 @@ internal fun resolveCachedCoverPaletteSync(coverUrl: String?): CoverExtractedPal
 }
 
 /**
- * 对角三区 RGB 均值 + 24 桶 HSV 色相直方图封面取色（沿用 4f00e44 实现），
- * 提供 [DEFAULT_STATIC_COVER_PALETTE] 与 [resolveCachedCoverPaletteSync] 供评论页与平滑过渡复用。
+ * 纯 Kotlin 零依赖 OKLab 3D 聚类封面取色引擎：
+ * 1. 4-bit/通道 3D 网格预归并（4096 槽原生数组零装箱），并按 64 桶 O(N) 统计全图 OKLab 色度 90 分位 `p90(C)`；
+ * 2. 确定性加权 K-Means++（`K <= 10`，最多 10 轮）+ 色相感知近簇合并，真实提取封面 1~3 个视觉主簇；
+ * 3. 忠实中性黑白/极低彩封面识别（`p90(C) < 0.028` 且无显著鲜艳点缀簇 -> 高级银灰/炭黑中性色阶，杜绝蓝青误落与噪点爆彩）；
+ * 4. 音乐封面启发式评分器（面积 × 感知色度 × 相对色域饱度 + 温和肤色降权），严禁 `+36°/+288°` 无中生有捏造假色；
+ * 5. 保相对色度提亮（暗红/深蓝提亮不发灰）+ 明黄防发绿反橄榄暗底校准 + 沉浸渐变上下边缘 OKLab 2-簇众数去文字融色。
  */
 internal fun extractCoverMeshColorsFromPixels(
     pixels: IntArray,
@@ -73,260 +262,560 @@ internal fun extractCoverMeshColorsFromPixels(
     height: Int
 ): CoverExtractedPalette? {
     if (width <= 0 || height <= 0 || pixels.size < width * height) return null
+    val totalPixels = width * height
 
-    var r1 = 0L; var g1 = 0L; var b1 = 0L; var count1 = 0L
-    var r2 = 0L; var g2 = 0L; var b2 = 0L; var count2 = 0L
-    var r3 = 0L; var g3 = 0L; var b3 = 0L; var count3 = 0L
+    // 1. 4-bit/通道网格预归并（最多 4096 槽，通常占用 150~350 槽，零 HashMap 装箱）
+    val slotToDense = IntArray(GRID_SLOT_COUNT) { -1 }
+    var denseCap = min(totalPixels, 512).coerceAtLeast(16)
+    var ptsSumL = FloatArray(denseCap)
+    var ptsSumA = FloatArray(denseCap)
+    var ptsSumB = FloatArray(denseCap)
+    var ptsSumW = FloatArray(denseCap)
+    var ptsSumY = FloatArray(denseCap)
+    var ptsCount = IntArray(denseCap)
+    var nPts = 0
 
-    // 全屏沉浸渐变封面边缘自然融色采样（顶带 / 底带 / 底左 / 底右，同一次 48x48 遍历零额外开销）
-    val topBandLimit = max(1, (height * 0.22f).toInt())
-    val bottomBandStart = (height * 0.72f).toInt().coerceIn(0, height - 1)
-    var topR = 0L; var topG = 0L; var topB = 0L; var topCnt = 0L
-    var botR = 0L; var botG = 0L; var botB = 0L; var botCnt = 0L
-    var botLR = 0L; var botLG = 0L; var botLB = 0L; var botLCnt = 0L
-    var botRR = 0L; var botRG = 0L; var botRB = 0L; var botRCnt = 0L
+    // O(N) 64 桶 OKLab 色度分布直方图（覆盖 C ∈ [0, 0.32]，精确求 p90(C) 无需排序）
+    val chromaHist = IntArray(CHROMA_HIST_BINS)
 
-    // 24-bin hue histogram for 3-color vivid accent extraction
-    val hueWeights = FloatArray(24)
-    val hueSatSum = FloatArray(24)
-    val hueValSum = FloatArray(24)
+    // 全屏沉浸渐变封面上下边缘带采样缓冲（顶 18% / 底 22% 边缘加权）
+    val topBandLimit = max(1, (height * 0.18f).toInt())
+    val bottomBandStart = (height * 0.78f).toInt().coerceIn(0, height - 1)
+    val topMaxSamples = topBandLimit * width
+    val botMaxSamples = (height - bottomBandStart) * width
+    val halfW = (width / 2).coerceAtLeast(1)
 
-    fun rgbToHsvPure(r: Int, g: Int, b: Int, out: FloatArray) {
-        val rf = r / 255f
-        val gf = g / 255f
-        val bf = b / 255f
-        val max = maxOf(rf, gf, bf)
-        val minVal = minOf(rf, gf, bf)
-        val delta = max - minVal
-        val hRaw = when {
-            delta <= 1e-5f -> 0f
-            max == rf -> 60f * (((gf - bf) / delta) % 6f)
-            max == gf -> 60f * (((bf - rf) / delta) + 2f)
-            else -> 60f * (((rf - gf) / delta) + 4f)
-        }
-        out[0] = if (hRaw < 0f) hRaw + 360f else hRaw
-        out[1] = if (max <= 1e-5f) 0f else delta / max
-        out[2] = max
-    }
+    val topLs = FloatArray(topMaxSamples)
+    val topAs = FloatArray(topMaxSamples)
+    val topBs = FloatArray(topMaxSamples)
+    val topWs = FloatArray(topMaxSamples)
+    var topN = 0
 
-    fun hsvToComposePure(h: Float, s: Float, v: Float): Color {
-        val cleanH = ((h % 360f) + 360f) % 360f
-        val cleanS = s.coerceIn(0f, 1f)
-        val cleanV = v.coerceIn(0f, 1f)
-        val c = cleanV * cleanS
-        val x = c * (1f - abs(((cleanH / 60f) % 2f) - 1f))
-        val m = cleanV - c
-        val sector = (cleanH / 60f).toInt().coerceIn(0, 5)
-        val (r1f, g1f, b1f) = when (sector) {
-            0 -> Triple(c, x, 0f)
-            1 -> Triple(x, c, 0f)
-            2 -> Triple(0f, c, x)
-            3 -> Triple(0f, x, c)
-            4 -> Triple(x, 0f, c)
-            else -> Triple(c, 0f, x)
-        }
-        return Color(
-            red = (r1f + m).coerceIn(0f, 1f),
-            green = (g1f + m).coerceIn(0f, 1f),
-            blue = (b1f + m).coerceIn(0f, 1f),
-            alpha = 1f
-        )
-    }
+    val botLs = FloatArray(botMaxSamples)
+    val botAs = FloatArray(botMaxSamples)
+    val botBs = FloatArray(botMaxSamples)
+    val botWs = FloatArray(botMaxSamples)
+    var botN = 0
 
-    val hsv = FloatArray(3)
+    val botLLs = FloatArray(botMaxSamples)
+    val botLAs = FloatArray(botMaxSamples)
+    val botLBs = FloatArray(botMaxSamples)
+    val botLWs = FloatArray(botMaxSamples)
+    var botLN = 0
+
+    val botRLs = FloatArray(botMaxSamples)
+    val botRAs = FloatArray(botMaxSamples)
+    val botRBs = FloatArray(botMaxSamples)
+    val botRWs = FloatArray(botMaxSamples)
+    var botRN = 0
+
+    val edgeX = if (width >= 16) max(1, (width * 0.06f).toInt()) else 0
+    val edgeY = if (height >= 16) max(1, (height * 0.06f).toInt()) else 0
+    val invHeightSpan = 1f / (height - 1).coerceAtLeast(1).toFloat()
+    val invTopBand = 1f / topBandLimit.toFloat()
+    val invBotBand = 1f / (height - bottomBandStart).coerceAtLeast(1).toFloat()
+
+    var globalSumA = 0f
+    var globalSumB = 0f
+    var globalSumW = 0f
+
     for (y in 0 until height) {
         val rowOffset = y * width
+        val inInnerY = y >= edgeY && y < height - edgeY
+        val normY = y * invHeightSpan
+        val isTopBand = y < topBandLimit
+        val isBotBand = y >= bottomBandStart
+        // 越靠近真实裁切边界权重越高（顶边 1.6 -> 0.6；底边 0.6 -> 1.6）
+        val topEdgeWeight = if (isTopBand) 1.6f - 1.0f * (y * invTopBand) else 0f
+        val botEdgeWeight = if (isBotBand) 0.6f + 1.0f * ((y - bottomBandStart) * invBotBand) else 0f
+
         for (x in 0 until width) {
             val pixel = pixels[rowOffset + x]
             val r = (pixel ushr 16) and 0xFF
             val g = (pixel ushr 8) and 0xFF
             val b = pixel and 0xFF
-            when {
-                x + y < (width + height) / 3 -> {
-                    r1 += r; g1 += g; b1 += b; count1++
+
+            val lr = SRGB_BYTE_TO_LINEAR[r]
+            val lg = SRGB_BYTE_TO_LINEAR[g]
+            val lb = SRGB_BYTE_TO_LINEAR[b]
+
+            val lc = cbrt((0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb).coerceAtLeast(0f).toDouble()).toFloat()
+            val mc = cbrt((0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb).coerceAtLeast(0f).toDouble()).toFloat()
+            val sc = cbrt((0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb).coerceAtLeast(0f).toDouble()).toFloat()
+
+            val labL = 0.2104542553f * lc + 0.7936177850f * mc - 0.0040720468f * sc
+            val labA = 1.9779984951f * lc - 2.4285922050f * mc + 0.4505937099f * sc
+            val labB = 0.0259040371f * lc + 0.7827717662f * mc - 0.8086757660f * sc
+
+            val chroma = hypot(labA, labB)
+            val cBin = (chroma * 200f).toInt().coerceIn(0, CHROMA_HIST_BINS - 1)
+            chromaHist[cBin]++
+
+            val sw = if (inInnerY && x >= edgeX && x < width - edgeX) 1.0f else 0.72f
+            globalSumA += labA * sw
+            globalSumB += labB * sw
+            globalSumW += sw
+
+            val slot = ((r ushr 4) shl 8) or ((g ushr 4) shl 4) or (b ushr 4)
+            var dIdx = slotToDense[slot]
+            if (dIdx < 0) {
+                if (nPts >= denseCap) {
+                    val newCap = min(GRID_SLOT_COUNT, denseCap * 2)
+                    ptsSumL = ptsSumL.copyOf(newCap)
+                    ptsSumA = ptsSumA.copyOf(newCap)
+                    ptsSumB = ptsSumB.copyOf(newCap)
+                    ptsSumW = ptsSumW.copyOf(newCap)
+                    ptsSumY = ptsSumY.copyOf(newCap)
+                    ptsCount = ptsCount.copyOf(newCap)
+                    denseCap = newCap
                 }
-                x + y < ((width + height) * 2) / 3 -> {
-                    r2 += r; g2 += g; b2 += b; count2++
-                }
-                else -> {
-                    r3 += r; g3 += g; b3 += b; count3++
-                }
+                dIdx = nPts++
+                slotToDense[slot] = dIdx
             }
-            if (y < topBandLimit) {
-                topR += r; topG += g; topB += b; topCnt++
+            ptsSumL[dIdx] += labL * sw
+            ptsSumA[dIdx] += labA * sw
+            ptsSumB[dIdx] += labB * sw
+            ptsSumW[dIdx] += sw
+            ptsSumY[dIdx] += normY * sw
+            ptsCount[dIdx]++
+
+            if (isTopBand && topN < topMaxSamples) {
+                topLs[topN] = labL; topAs[topN] = labA; topBs[topN] = labB; topWs[topN] = topEdgeWeight
+                topN++
             }
-            if (y >= bottomBandStart) {
-                botR += r; botG += g; botB += b; botCnt++
-                if (x < width / 2) {
-                    botLR += r; botLG += g; botLB += b; botLCnt++
+            if (isBotBand && botN < botMaxSamples) {
+                botLs[botN] = labL; botAs[botN] = labA; botBs[botN] = labB; botWs[botN] = botEdgeWeight
+                botN++
+                if (x < halfW) {
+                    botLLs[botLN] = labL; botLAs[botLN] = labA; botLBs[botLN] = labB; botLWs[botLN] = botEdgeWeight
+                    botLN++
                 } else {
-                    botRR += r; botRG += g; botRB += b; botRCnt++
+                    botRLs[botRN] = labL; botRAs[botRN] = labA; botRBs[botRN] = labB; botRWs[botRN] = botEdgeWeight
+                    botRN++
                 }
             }
-
-            rgbToHsvPure(r, g, b, hsv)
-            val hue = hsv[0]
-            val sat = hsv[1]
-            val v = hsv[2]
-            if (sat >= 0.16f && v in 0.18f..0.97f) {
-                val bin = ((hue / 15f).toInt()).coerceIn(0, 23)
-                val centerBias = 1f - 0.28f * (abs(x - width * 0.5f) / (width * 0.5f).coerceAtLeast(1f))
-                val weight = (sat * sat + 0.12f) * (v * 0.85f + 0.15f) * centerBias
-                hueWeights[bin] += weight
-                hueSatSum[bin] += sat * weight
-                hueValSum[bin] += v * weight
-            }
         }
     }
 
-    fun normalizeForDarkMesh(rAvg: Int, gAvg: Int, bAvg: Int, hueShift: Float): Color {
-        val tmpHsv = FloatArray(3)
-        rgbToHsvPure(rAvg, gAvg, bAvg, tmpHsv)
-        val h = (tmpHsv[0] + hueShift + 360f) % 360f
-        val s = tmpHsv[1].coerceIn(0.38f, 0.74f)
-        val v = tmpHsv[2].coerceIn(0.15f, 0.28f)
-        return hsvToComposePure(h, s, v)
-    }
+    if (nPts <= 0) return null
 
-    val c1 = if (count1 > 0) {
-        normalizeForDarkMesh((r1 / count1).toInt(), (g1 / count1).toInt(), (b1 / count1).toInt(), 0f)
-    } else Color(0xFF1A2C38)
-
-    val c2 = if (count2 > 0) {
-        normalizeForDarkMesh((r2 / count2).toInt(), (g2 / count2).toInt(), (b2 / count2).toInt(), 24f)
-    } else Color(0xFF1B1932)
-
-    val c3 = if (count3 > 0) {
-        normalizeForDarkMesh((r3 / count3).toInt(), (g3 / count3).toInt(), (b3 / count3).toInt(), -28f)
-    } else Color(0xFF162238)
-
-    var bestBin = -1
-    var bestWeight = 0f
-    for (i in 0 until 24) {
-        if (hueWeights[i] > bestWeight) {
-            bestWeight = hueWeights[i]
-            bestBin = i
+    // 归一化网格质心坐标
+    val ptsL = FloatArray(nPts)
+    val ptsA = FloatArray(nPts)
+    val ptsB = FloatArray(nPts)
+    val ptsW = FloatArray(nPts)
+    val ptsY = FloatArray(nPts)
+    val ptsC = FloatArray(nPts)
+    var maxWIdx = 0
+    var maxW = -1f
+    for (i in 0 until nPts) {
+        val w = ptsSumW[i].coerceAtLeast(1e-6f)
+        val l = ptsSumL[i] / w
+        val a = ptsSumA[i] / w
+        val b = ptsSumB[i] / w
+        ptsL[i] = l
+        ptsA[i] = a
+        ptsB[i] = b
+        ptsW[i] = w
+        ptsY[i] = ptsSumY[i] / w
+        ptsC[i] = hypot(a, b)
+        if (w > maxW) {
+            maxW = w
+            maxWIdx = i
         }
     }
 
-    val dominantAccent: Color
-    val secondaryAccent: Color
-    val tertiaryAccent: Color
-    if (bestBin != -1) {
-        val domHue = (bestBin * 15f + 7.5f) % 360f
-        val domSat = (hueSatSum[bestBin] / hueWeights[bestBin]).coerceIn(0.58f, 0.88f)
-        val domVal = (hueValSum[bestBin] / hueWeights[bestBin]).coerceIn(0.82f, 0.96f)
-        dominantAccent = hsvToComposePure(domHue, domSat, domVal)
-
-        var secondBin = -1
-        var secondWeight = 0f
-        for (i in 0 until 24) {
-            val dist = min(abs(i - bestBin), 24 - abs(i - bestBin))
-            if (dist >= 2 && hueWeights[i] > secondWeight) {
-                secondWeight = hueWeights[i]
-                secondBin = i
-            }
+    // 计算 p90(C)（O(64) 无排序）
+    val p90Target = (totalPixels * 0.90f).toInt().coerceAtLeast(1)
+    var accHist = 0
+    var p90C = 0f
+    for (bIdx in 0 until CHROMA_HIST_BINS) {
+        accHist += chromaHist[bIdx]
+        if (accHist >= p90Target) {
+            p90C = (bIdx + 0.5f) / 200f
+            break
         }
-        val secHue = if (secondBin != -1 && secondWeight > bestWeight * 0.16f) {
-            (secondBin * 15f + 7.5f) % 360f
+    }
+
+    // 2. 计算沉浸渐变上下边缘主导众数融色（与主聚类解耦，黑白/彩色封面均精准贴合边缘）
+    val topModeLab = FloatArray(3)
+    val botModeLab = FloatArray(3)
+    val botLModeLab = FloatArray(3)
+    val botRModeLab = FloatArray(3)
+    resolveDominantEdgeModeOklab(topLs, topAs, topBs, topWs, topN, topModeLab)
+    resolveDominantEdgeModeOklab(botLs, botAs, botBs, botWs, botN, botModeLab)
+
+    val immersiveTop = softenImmersiveEdgeOklab(
+        rawL = topModeLab[0],
+        rawA = topModeLab[1],
+        rawB = topModeLab[2],
+        maxChroma = 0.155f,
+        nudgeMidContrast = false
+    )
+    val immersiveBot = softenImmersiveEdgeOklab(
+        rawL = botModeLab[0],
+        rawA = botModeLab[1],
+        rawB = botModeLab[2],
+        maxChroma = 0.135f,
+        nudgeMidContrast = true
+    )
+    val immersiveBotDeep = if (botLN > 0 && botRN > 0) {
+        resolveDominantEdgeModeOklab(botLLs, botLAs, botLBs, botLWs, botLN, botLModeLab)
+        resolveDominantEdgeModeOklab(botRLs, botRAs, botRBs, botRWs, botRN, botRModeLab)
+        val leftC = hypot(botLModeLab[1], botLModeLab[2])
+        val rightC = hypot(botRModeLab[1], botRModeLab[2])
+        val altLab = if (leftC >= rightC) botLModeLab else botRModeLab
+        val blendL = botModeLab[0] * 0.45f + altLab[0] * 0.55f
+        val blendA = botModeLab[1] * 0.45f + altLab[1] * 0.55f
+        val blendB = botModeLab[2] * 0.45f + altLab[2] * 0.55f
+        val isLightBot = oklabRelativeLuminanceFast(botModeLab[0], botModeLab[1], botModeLab[2]) >= 0.30f
+        val deepL = if (isLightBot) {
+            (blendL + 0.032f).coerceIn(0.66f, 0.95f)
         } else {
-            (domHue + 36f) % 360f
+            (blendL - 0.048f).coerceIn(0.14f, 0.60f)
         }
-        val secSat = if (secondBin != -1 && hueWeights[secondBin] > 0f) {
-            (hueSatSum[secondBin] / hueWeights[secondBin]).coerceIn(0.55f, 0.90f)
-        } else (domSat * 0.95f).coerceIn(0.55f, 0.90f)
-        secondaryAccent = hsvToComposePure(secHue, secSat, 0.95f)
-
-        var thirdBin = -1
-        var thirdWeight = 0f
-        for (i in 0 until 24) {
-            val dist1 = min(abs(i - bestBin), 24 - abs(i - bestBin))
-            val dist2 = if (secondBin != -1) min(abs(i - secondBin), 24 - abs(i - secondBin)) else 12
-            if (dist1 >= 2 && dist2 >= 2 && hueWeights[i] > thirdWeight) {
-                thirdWeight = hueWeights[i]
-                thirdBin = i
-            }
-        }
-        val terHue = if (thirdBin != -1 && thirdWeight > bestWeight * 0.10f) {
-            (thirdBin * 15f + 7.5f) % 360f
-        } else {
-            (domHue + 288f) % 360f
-        }
-        val terSat = if (thirdBin != -1 && hueWeights[thirdBin] > 0f) {
-            (hueSatSum[thirdBin] / hueWeights[thirdBin]).coerceIn(0.54f, 0.88f)
-        } else (domSat * 0.92f).coerceIn(0.54f, 0.88f)
-        tertiaryAccent = hsvToComposePure(terHue, terSat, 0.94f)
+        softenImmersiveEdgeOklab(
+            rawL = deepL,
+            rawA = blendA * 0.94f,
+            rawB = blendB * 0.94f,
+            maxChroma = 0.128f,
+            nudgeMidContrast = true
+        )
     } else {
-        dominantAccent = ConceptPrimary
-        secondaryAccent = ConceptCyanAccent
-        tertiaryAccent = ConceptVioletAccent
+        immersiveBot
     }
 
-    fun linearChannel(c: Float): Float =
-        if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+    // 3. 确定性加权 K-Means++（OKLab 空间，K <= 10，零随机性）
+    val kCount = min(KMEANS_MAX_K, nPts)
+    val centL = FloatArray(kCount)
+    val centA = FloatArray(kCount)
+    val centB = FloatArray(kCount)
+    centL[0] = ptsL[maxWIdx]
+    centA[0] = ptsA[maxWIdx]
+    centB[0] = ptsB[maxWIdx]
 
-    fun linearLum(c: Color): Float =
-        0.2126f * linearChannel(c.red) + 0.7152f * linearChannel(c.green) + 0.0722f * linearChannel(c.blue)
-
-    fun softenImmersiveEdge(rAvg: Int, gAvg: Int, bAvg: Int, maxSat: Float, nudgeMidContrast: Boolean): Color {
-        val tmpHsv = FloatArray(3)
-        rgbToHsvPure(rAvg, gAvg, bAvg, tmpHsv)
-        val h = tmpHsv[0]
-        val s = (tmpHsv[1] * 0.94f).coerceIn(0f, maxSat)
-        var v = tmpHsv[2].coerceIn(0.10f, 0.95f)
-        if (nudgeMidContrast) {
-            val lum = linearLum(hsvToComposePure(h, s, v))
-            // 避开 0.21~0.34 线性亮度盲区，使浅底深字与深底白字均稳定满足 WCAG AA 对比度
-            if (lum in 0.21f..0.28f) {
-                v = (v - 0.14f).coerceAtLeast(0.12f)
-            } else if (lum > 0.28f && lum <= 0.35f) {
-                v = (v + 0.12f).coerceAtMost(0.95f)
+    val minDistSq = FloatArray(nPts) { Float.MAX_VALUE }
+    for (k in 1 until kCount) {
+        val prevL = centL[k - 1]
+        val prevA = centA[k - 1]
+        val prevB = centB[k - 1]
+        var bestNextIdx = 0
+        var bestSeedScore = -1f
+        for (i in 0 until nPts) {
+            val dL = ptsL[i] - prevL
+            val dA = ptsA[i] - prevA
+            val dB = ptsB[i] - prevB
+            val d2 = dL * dL + 1.65f * (dA * dA + dB * dB)
+            if (d2 < minDistSq[i]) minDistSq[i] = d2
+            val seedScore = minDistSq[i] * sqrt(ptsW[i]) * (0.28f + 3.6f * ptsC[i])
+            if (seedScore > bestSeedScore) {
+                bestSeedScore = seedScore
+                bestNextIdx = i
             }
         }
-        return hsvToComposePure(h, s, v)
+        centL[k] = ptsL[bestNextIdx]
+        centA[k] = ptsA[bestNextIdx]
+        centB[k] = ptsB[bestNextIdx]
     }
 
-    val immersiveTop = if (topCnt > 0) {
-        softenImmersiveEdge((topR / topCnt).toInt(), (topG / topCnt).toInt(), (topB / topCnt).toInt(), 0.70f, false)
-    } else c1
+    val assign = IntArray(nPts)
+    val accL = FloatArray(kCount)
+    val accA = FloatArray(kCount)
+    val accB = FloatArray(kCount)
+    val accW = FloatArray(kCount)
+    val accY = FloatArray(kCount)
+    val accCnt = IntArray(kCount)
 
-    val immersiveBot = if (botCnt > 0) {
-        softenImmersiveEdge((botR / botCnt).toInt(), (botG / botCnt).toInt(), (botB / botCnt).toInt(), 0.58f, true)
-    } else c2
-
-    val immersiveBotDeep = if (botLCnt > 0 && botRCnt > 0) {
-        val leftHsv = FloatArray(3)
-        val rightHsv = FloatArray(3)
-        rgbToHsvPure((botLR / botLCnt).toInt(), (botLG / botLCnt).toInt(), (botLB / botLCnt).toInt(), leftHsv)
-        rgbToHsvPure((botRR / botRCnt).toInt(), (botRG / botRCnt).toInt(), (botRB / botRCnt).toInt(), rightHsv)
-        // 选取更有氛围色彩的一侧与底带主色柔和融合，复刻酷狗官方双色弥散底景
-        val pickLeft = leftHsv[1] >= rightHsv[1]
-        val altR = if (pickLeft) (botLR / botLCnt).toInt() else (botRR / botRCnt).toInt()
-        val altG = if (pickLeft) (botLG / botLCnt).toInt() else (botRG / botRCnt).toInt()
-        val altB = if (pickLeft) (botLB / botLCnt).toInt() else (botRB / botRCnt).toInt()
-        val blendR = (((botR / botCnt).toInt() * 0.45f) + (altR * 0.55f)).toInt()
-        val blendG = (((botG / botCnt).toInt() * 0.45f) + (altG * 0.55f)).toInt()
-        val blendB = (((botB / botCnt).toInt() * 0.45f) + (altB * 0.55f)).toInt()
-        val baseDeep = softenImmersiveEdge(blendR, blendG, blendB, 0.56f, true)
-        val deepHsv = FloatArray(3)
-        rgbToHsvPure((baseDeep.red * 255).toInt(), (baseDeep.green * 255).toInt(), (baseDeep.blue * 255).toInt(), deepHsv)
-        val shiftedH = (deepHsv[0] + if (pickLeft) -10f else 10f + 360f) % 360f
-        val isLightBot = (0.2126f * immersiveBot.red + 0.7152f * immersiveBot.green + 0.0722f * immersiveBot.blue) >= 0.52f
-        val adjustedV = if (isLightBot) {
-            (deepHsv[2] + 0.05f).coerceIn(0.68f, 0.96f)
-        } else {
-            (deepHsv[2] - 0.06f).coerceIn(0.08f, 0.56f)
+    for (iter in 0 until KMEANS_MAX_ITERS) {
+        var changed = false
+        for (k in 0 until kCount) {
+            accL[k] = 0f; accA[k] = 0f; accB[k] = 0f; accW[k] = 0f; accY[k] = 0f; accCnt[k] = 0
         }
-        hsvToComposePure(shiftedH, (deepHsv[1] * 0.92f).coerceIn(0f, 0.55f), adjustedV)
-    } else immersiveBot
+        for (i in 0 until nPts) {
+            val pL = ptsL[i]; val pA = ptsA[i]; val pB = ptsB[i]
+            var bestK = 0
+            var bestD = Float.MAX_VALUE
+            for (k in 0 until kCount) {
+                val dL = pL - centL[k]
+                val dA = pA - centA[k]
+                val dB = pB - centB[k]
+                val d = dL * dL + 1.45f * (dA * dA + dB * dB)
+                if (d < bestD) {
+                    bestD = d
+                    bestK = k
+                }
+            }
+            if (assign[i] != bestK) {
+                assign[i] = bestK
+                changed = true
+            }
+            val w = ptsW[i]
+            accL[bestK] += pL * w
+            accA[bestK] += pA * w
+            accB[bestK] += pB * w
+            accW[bestK] += w
+            accY[bestK] += ptsY[i] * w
+            accCnt[bestK] += ptsCount[i]
+        }
+        for (k in 0 until kCount) {
+            val tw = accW[k]
+            if (tw > 1e-6f) {
+                centL[k] = accL[k] / tw
+                centA[k] = accA[k] / tw
+                centB[k] = accB[k] / tw
+            }
+        }
+        if (!changed && iter > 0) break
+    }
+
+    // 4. 构建簇并执行色相感知近簇合并（防止同色渐变碎裂，同时绝不合并异色高彩主簇）
+    val rawClusters = ArrayList<OklabCluster>(kCount)
+    val invTotalPx = 1f / totalPixels.toFloat()
+    for (k in 0 until kCount) {
+        val cnt = accCnt[k]
+        val tw = accW[k]
+        if (cnt <= 0 || tw <= 1e-6f) continue
+        val clL = accL[k] / tw
+        val clA = accA[k] / tw
+        val clB = accB[k] / tw
+        val clC = hypot(clA, clB)
+        rawClusters.add(
+            OklabCluster(
+                l = clL,
+                a = clA,
+                b = clB,
+                c = clC,
+                h = oklabHueFromAb(clA, clB),
+                area = cnt * invTotalPx,
+                weight = tw,
+                avgY = accY[k] / tw
+            )
+        )
+    }
+    if (rawClusters.isEmpty()) return null
+    rawClusters.sortByDescending { it.area }
+
+    val merged = ArrayList<OklabCluster>(rawClusters.size)
+    for (cl in rawClusters) {
+        var didMerge = false
+        for (m in merged) {
+            val dL = cl.l - m.l
+            val dA = cl.a - m.a
+            val dB = cl.b - m.b
+            val de = sqrt(dL * dL + dA * dA + dB * dB)
+            val bothChromatic = cl.c >= 0.045f && m.c >= 0.045f
+            if (de < 0.045f && (!bothChromatic || oklabHueDistDeg(cl.h, m.h) < 26f)) {
+                val totW = m.weight + cl.weight
+                m.l = (m.l * m.weight + cl.l * cl.weight) / totW
+                m.a = (m.a * m.weight + cl.a * cl.weight) / totW
+                m.b = (m.b * m.weight + cl.b * cl.weight) / totW
+                m.avgY = (m.avgY * m.weight + cl.avgY * cl.weight) / totW
+                m.weight = totW
+                m.area += cl.area
+                m.c = hypot(m.a, m.b)
+                m.h = oklabHueFromAb(m.a, m.b)
+                didMerge = true
+                break
+            }
+        }
+        if (!didMerge) {
+            merged.add(cl)
+        }
+    }
+
+    // 5. 忠实中性黑白 / 极低彩封面通道（高级银灰炭黑，不做蓝青染色、不放大暗部噪点）
+    val hasVividSpot = merged.any { it.c >= 0.075f && it.area >= 0.008f && it.l in 0.16f..0.94f }
+    val isMonochrome = p90C < 0.028f && !hasVividSpot
+    if (isMonochrome) {
+        val meanA = if (globalSumW > 1e-6f) globalSumA / globalSumW else 0f
+        val meanB = if (globalSumW > 1e-6f) globalSumB / globalSumW else 0f
+        val meanC = hypot(meanA, meanB)
+        val ta: Float
+        val tb: Float
+        if (meanC > 0.0035f) {
+            val s = 0.0035f / meanC
+            ta = meanA * s
+            tb = meanB * s
+        } else {
+            ta = meanA * 0.40f
+            tb = meanB * 0.40f
+        }
+        return CoverExtractedPalette(
+            meshPrimary = oklabToComposeColor(0.22f, ta * 0.60f, tb * 0.60f),
+            meshSecondary = oklabToComposeColor(0.17f, ta * 0.50f, tb * 0.50f),
+            meshTertiary = oklabToComposeColor(0.27f, ta * 0.70f, tb * 0.70f),
+            dominantAccent = oklabToComposeColor(0.84f, ta, tb),
+            secondaryAccent = oklabToComposeColor(0.68f, ta * 0.85f, tb * 0.85f),
+            tertiaryAccent = oklabToComposeColor(0.54f, ta * 0.70f, tb * 0.70f),
+            immersiveTopColor = immersiveTop,
+            immersiveBottomColor = immersiveBot,
+            immersiveBottomDeepColor = immersiveBotDeep
+        )
+    }
+
+    // 6. 音乐封面启发式评分器（面积 × 感知色度 × 相对色域饱度 + 温和人像肤色降权）
+    val minCThresh = if (p90C >= 0.035f) 0.024f else 0.018f
+    val candidates = ArrayList<OklabCluster>(merged.size)
+    for (c in merged) {
+        if (c.c >= minCThresh && c.l in 0.14f..0.945f && c.area >= 0.006f) {
+            candidates.add(c)
+        }
+    }
+    if (candidates.isEmpty()) {
+        merged.sortedByDescending { it.c * sqrt(it.area) }.take(3).forEach { candidates.add(it) }
+    }
+
+    val hasStrongNonSkin = candidates.any {
+        !isSkinToneOklch(it.l, it.c, it.h) && it.area >= 0.045f && it.c >= 0.065f
+    }
+
+    for (c in candidates) {
+        val hRad = c.h * DEG_TO_RAD
+        val cMax = max(0.04f, maxSrgbChromaAtOklabL(c.l, cos(hRad), sin(hRad)))
+        val relC = (c.c / cMax).coerceAtMost(1f)
+        val areaTerm = c.area.toDouble().pow(0.46).toFloat()
+        val chromaTerm = c.c / (c.c + 0.070f)
+        val lightTerm = when {
+            c.l in 0.30f..0.86f -> 1.0f
+            c.l < 0.30f -> 0.58f + 0.42f * ((c.l - 0.14f) / 0.16f).coerceIn(0f, 1f)
+            else -> 0.62f + 0.38f * ((0.945f - c.l) / 0.085f).coerceIn(0f, 1f)
+        }
+        val skinMult = if (hasStrongNonSkin && isSkinToneOklch(c.l, c.c, c.h)) 0.56f else 1.0f
+        c.score = areaTerm * (0.12f + 1.55f * chromaTerm + 0.45f * relC) * lightTerm * skinMult
+    }
+    candidates.sortByDescending { it.score }
+
+    val p0 = candidates[0]
+    var p1: OklabCluster? = null
+    for (i in 1 until candidates.size) {
+        val cand = candidates[i]
+        if (oklabHueDistDeg(cand.h, p0.h) >= 34f &&
+            cand.score >= p0.score * 0.24f &&
+            cand.area >= 0.018f
+        ) {
+            p1 = cand
+            break
+        }
+    }
+
+    var p2: OklabCluster? = null
+    if (p1 != null) {
+        for (i in 1 until candidates.size) {
+            val cand = candidates[i]
+            if (cand === p1) continue
+            if (oklabHueDistDeg(cand.h, p0.h) >= 32f &&
+                oklabHueDistDeg(cand.h, p1.h) >= 32f &&
+                cand.score >= p0.score * 0.18f &&
+                cand.area >= 0.016f
+            ) {
+                p2 = cand
+                break
+            }
+        }
+    }
+
+    // 保相对色度提亮：把高质感暗色（如暗猩红/深蓝）提至舞台强调明度时按原色域比例还原色度，同时绝不拉爆淡彩封面
+    fun polishAccent(srcL: Float, srcC: Float, srcH: Float, minL: Float, maxL: Float): FloatArray {
+        val hRad = srcH * DEG_TO_RAD
+        val cosH = cos(hRad)
+        val sinH = sin(hRad)
+        val cMaxSrc = max(0.04f, maxSrgbChromaAtOklabL(srcL, cosH, sinH))
+        val relC = (srcC / cMaxSrc).coerceAtMost(1f)
+        val outL = (srcL * 0.45f + 0.40f).coerceIn(minL, maxL)
+        val cMaxDst = max(0.04f, maxSrgbChromaAtOklabL(outL, cosH, sinH))
+        val baseC = if (srcL < outL - 0.08f && relC >= 0.48f) {
+            val liftedC = relC * cMaxDst * 0.88f
+            max(srcC, min(liftedC, srcC * 1.55f))
+        } else {
+            srcC
+        }
+        val targetC = when {
+            baseC < 0.055f -> min(0.082f, baseC * 1.15f)
+            baseC < 0.120f -> min(0.175f, baseC * 1.10f)
+            else -> min(0.220f, max(0.130f, baseC * 1.03f))
+        }.coerceAtMost(cMaxDst * 0.96f)
+        return floatArrayOf(outL, targetC, srcH)
+    }
+
+    // 深邃暗绒底色生成（含明黄防发绿反橄榄校准：压暗明黄时轻向暖琥珀金微移，绝不发绿发脏）
+    fun makeDarkMesh(srcC: Float, srcH: Float, targetL: Float): Color {
+        var adjH = srcH
+        if (srcH in 86f..118f) {
+            val t = (1f - abs(srcH - 102f) / 16f).coerceIn(0f, 1f)
+            adjH = ((srcH - 13f * t) + 360f) % 360f
+        }
+        val outC = min(0.085f, srcC * 0.56f)
+        return oklchToComposeColor(targetL, outC, adjH)
+    }
+
+    val acc0 = polishAccent(p0.l, p0.c, p0.h, 0.63f, 0.80f)
+    val acc1: FloatArray
+    val acc2: FloatArray
+
+    if (p1 != null) {
+        acc1 = polishAccent(p1.l, p1.c, p1.h, 0.59f, 0.78f)
+        if (p2 != null) {
+            acc2 = polishAccent(p2.l, p2.c, p2.h, 0.54f, 0.74f)
+        } else {
+            // 双色封面：第三色走真实 OKLab 桥接过渡色（互补色则取主色醇厚深阶避免中间发灰，绝不造假色）
+            val r0 = acc0[2] * DEG_TO_RAD
+            val r1 = acc1[2] * DEG_TO_RAD
+            val a0 = acc0[1] * cos(r0); val b0 = acc0[1] * sin(r0)
+            val a1 = acc1[1] * cos(r1); val b1 = acc1[1] * sin(r1)
+            val dot = (a0 * a1 + b0 * b1) / (acc0[1] * acc1[1]).coerceAtLeast(1e-6f)
+            acc2 = if (dot < -0.30f) {
+                floatArrayOf(max(0.46f, acc0[0] - 0.14f), acc0[1] * 0.78f, acc0[2])
+            } else {
+                val mx = a0 * 0.55f + a1 * 0.45f
+                val my = b0 * 0.55f + b1 * 0.45f
+                floatArrayOf(
+                    max(0.50f, (acc0[0] + acc1[0]) * 0.46f),
+                    min(0.16f, hypot(mx, my) * 0.95f),
+                    oklabHueFromAb(mx, my)
+                )
+            }
+        }
+    } else {
+        // 单色封面：严禁 +36°/+288° 捏造假色，在真实同色族内构建优雅深浅层次
+        val h0 = acc0[2]
+        val hSec: Float
+        val hTer: Float
+        when {
+            h0 in 86f..118f -> {
+                // 明黄仅向暖琥珀金方向微移，杜绝偏绿
+                hSec = (h0 - 11f + 360f) % 360f
+                hTer = (h0 - 18f + 360f) % 360f
+            }
+            h0 in 10f..42f -> {
+                hSec = (h0 - 6f + 360f) % 360f
+                hTer = (h0 + 7f) % 360f
+            }
+            else -> {
+                hSec = (h0 - 7f + 360f) % 360f
+                hTer = (h0 + 7f) % 360f
+            }
+        }
+        if (p90C < 0.025f && p0.area < 0.08f) {
+            // 白底/黑底单色小点缀（如素描+红心）：第三色辅以高级微染银灰
+            acc1 = floatArrayOf(max(0.52f, acc0[0] - 0.12f), acc0[1] * 0.74f, hSec)
+            acc2 = floatArrayOf(0.64f, min(0.032f, acc0[1] * 0.20f), hTer)
+        } else {
+            acc1 = floatArrayOf(max(0.51f, acc0[0] - 0.12f), acc0[1] * 0.86f, hSec)
+            acc2 = floatArrayOf(min(0.83f, acc0[0] + 0.09f), acc0[1] * 0.66f, hTer)
+        }
+    }
+
+    // 上下空间构图对齐：若真第二色重心显著在主色上方，让顶区 meshPrimary 对应上色、底区 meshSecondary 对应下色
+    val topMeshSrc = if (p1 != null && p1.avgY < p0.avgY - 0.10f) acc1 else acc0
+    val botMeshSrc = if (p1 != null && p1.avgY < p0.avgY - 0.10f) acc0 else acc1
 
     return CoverExtractedPalette(
-        meshPrimary = c1,
-        meshSecondary = c2,
-        meshTertiary = c3,
-        dominantAccent = dominantAccent,
-        secondaryAccent = secondaryAccent,
-        tertiaryAccent = tertiaryAccent,
+        meshPrimary = makeDarkMesh(topMeshSrc[1], topMeshSrc[2], 0.25f),
+        meshSecondary = makeDarkMesh(botMeshSrc[1], botMeshSrc[2], 0.21f),
+        meshTertiary = makeDarkMesh(acc2[1], acc2[2], 0.23f),
+        dominantAccent = oklchToComposeColor(acc0[0], acc0[1], acc0[2]),
+        secondaryAccent = oklchToComposeColor(acc1[0], acc1[1], acc1[2]),
+        tertiaryAccent = oklchToComposeColor(acc2[0], acc2[1], acc2[2]),
         immersiveTopColor = immersiveTop,
         immersiveBottomColor = immersiveBot,
         immersiveBottomDeepColor = immersiveBotDeep
@@ -349,8 +838,8 @@ internal fun extractCoverMeshColorsFromBitmap(bitmap: Bitmap): CoverExtractedPal
         } else {
             bitmap
         }
-        val sampleBmp = if (srcW > 48 || srcH > 48) {
-            Bitmap.createScaledBitmap(readableBmp, 48, 48, true).also {
+        val sampleBmp = if (srcW > EXTRACTION_SAMPLE_SIZE || srcH > EXTRACTION_SAMPLE_SIZE) {
+            Bitmap.createScaledBitmap(readableBmp, EXTRACTION_SAMPLE_SIZE, EXTRACTION_SAMPLE_SIZE, true).also {
                 if (it !== readableBmp) scaledCopy = it
             }
         } else {
@@ -396,7 +885,7 @@ internal suspend fun extractCoverMeshColors(
                 .resolveVerifiedManagedCoverFile(appCtx, normalizedThumbUrl)
             val request = ImageRequest.Builder(appCtx)
                 .data(managedLocal ?: normalizedThumbUrl)
-                .size(48, 48)
+                .size(EXTRACTION_SAMPLE_SIZE, EXTRACTION_SAMPLE_SIZE)
                 .precision(coil.size.Precision.EXACT)
                 .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
                 .diskCacheKey(normalizedThumbUrl)

@@ -1588,6 +1588,8 @@ internal fun MusicPlayerViewModel.clearQueueImpl() {
     prefetchedNextSongKey = ""
     lastClimaxSkipSongId = ""
     pendingSeekPositionMs = -1L
+    markDispatchedMediaId(null)
+    lastManualSkipDirection = 1
     resetAutoSkipChain()
     playedFmSongIdsInSession.clear()
     settleCurrentPlaybackSegment(

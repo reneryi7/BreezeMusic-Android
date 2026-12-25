@@ -742,6 +742,100 @@ class SongPlaybackSwitchTest {
         assertEquals(0, fakePlayerHolder.setMediaItemCalls)
     }
 
+    @Test
+    fun testPrefetchedFastSkipToNext_UsesExplicitIndexSeekAndNeverDoubleSkipsInRepeatAll() = runTest(testDispatcher) {
+        val queue = listOf(song1, song2, song3)
+        viewModel.allowPrefetchedFastSwitchForTest = true
+        fakePlayerHolder.player.addListener(viewModel.listener)
+        // 模拟 CarLyricForwardingPlayer.seekToNextMediaItem() 拦截并二次回调 skipToNext() 的真机行为
+        fakePlayerHolder.onSeekToNextMediaItemIntercepted = {
+            viewModel.skipToNext()
+        }
+
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        var prefetchWait = 0
+        while (fakePlayerHolder.mediaItems.size < 2 && prefetchWait < 60) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+            prefetchWait++
+        }
+        assertEquals(0, viewModel.uiState.value.currentIndex)
+        assertEquals(song1.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals("预载应已向播放器追加下一首 MediaItem", 2, fakePlayerHolder.mediaItems.size)
+        assertEquals(song2.id, fakePlayerHolder.mediaItems[1].mediaId)
+
+        // 顺序循环下手动下一首：必须走 seekTo(nextMediaIndex, 0L) 而非 seekToNextMediaItem()，严格递增 +1 到 song2，绝不跳到 song3
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        assertEquals("严禁调用会被 CarLyricForwardingPlayer 二次拦截的 seekToNextMediaItem()", 0, fakePlayerHolder.seekToNextMediaItemCalls)
+        assertEquals("应走显式索引 seekTo(1, 0L) 预载快切", 1, fakePlayerHolder.seekToMediaIndexCalls)
+        assertEquals("顺序循环第一次下一首必须落在 song2 而非跳过到 song3", song2.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(1, viewModel.uiState.value.currentIndex)
+
+        // 等待 song3 预载完成后继续第二次手动下一首：严格递增 +1 到 song3
+        var secondPrefetchWait = 0
+        while (viewModel.prefetchedNextSongKey != "${song3.id}_${song3.hash}" && secondPrefetchWait < 60) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+            secondPrefetchWait++
+        }
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, fakePlayerHolder.seekToNextMediaItemCalls)
+        assertEquals("第二次下一首同样应走显式索引 seekTo 预载快切", 2, fakePlayerHolder.seekToMediaIndexCalls)
+        assertEquals("顺序循环第二次下一首必须落在 song3", song3.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(2, viewModel.uiState.value.currentIndex)
+    }
+
+    @Test
+    fun testSkipToPrevious_UnavailableTrackAutoSkipsBackwardsInsteadOfBouncingForward() = runTest(testDispatcher) {
+        val unavailableSong2 = Song(
+            id = "song_2_no_copyright",
+            hash = "hash_2_no_copyright",
+            title = "无版权歌曲",
+            artist = "歌手B",
+            durationMs = 180_000L,
+            copyrightUnavailable = true,
+            availableQualities = listOf(AudioQuality.STANDARD)
+        )
+        val queue = listOf(song1, unavailableSong2, song3)
+        viewModel.playSong(song3, queue)
+        testScheduler.advanceUntilIdle()
+        assertEquals(song3.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(2, viewModel.uiState.value.currentIndex)
+
+        // 从 song3 点上一首，命中无版权 song2 后应沿 -1 方向继续落到 song1，而不是弹回 song3
+        viewModel.skipToPrevious()
+        testScheduler.advanceUntilIdle()
+        var skipWait = 0
+        while (viewModel.uiState.value.currentSong?.id != song1.id && skipWait < 60) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+            skipWait++
+        }
+        assertEquals("上一首命中无版权曲目应继续向后（-1）顺延到 song1", song1.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(0, viewModel.uiState.value.currentIndex)
+    }
+
+    @Test
+    fun testSyncPlayer_IgnoresStaleMediaIdWithinDispatchedGraceWindow() = runTest(testDispatcher) {
+        val queue = listOf(song1, song2, song3)
+        viewModel.playSong(song2, queue)
+        testScheduler.advanceUntilIdle()
+        assertEquals(song2.id, viewModel.uiState.value.currentSong?.id)
+
+        // 模拟刚派发切换 song2 后，在 650ms 确认宽限窗内服务端尚未切完仍上报旧 song1 的 mediaId
+        viewModel.markDispatchedMediaId(song2.id)
+        fakePlayerHolder.mediaItems.clear()
+        fakePlayerHolder.mediaItems.add(MediaItem.Builder().setMediaId(song1.id).build())
+        fakePlayerHolder.currentMediaItemIndex = 0
+
+        viewModel.syncPlayer()
+        assertEquals("宽限窗内过期 mediaId 不应将 currentSong 倒回旧曲", song2.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(1, viewModel.uiState.value.currentIndex)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"
@@ -776,6 +870,9 @@ class SongPlaybackSwitchTest {
         var bufferedPosition = 0L
         var repeatMode = Player.REPEAT_MODE_OFF
         var setMediaItemCalls = 0
+        var seekToMediaIndexCalls = 0
+        var seekToNextMediaItemCalls = 0
+        var onSeekToNextMediaItemIntercepted: (() -> Unit)? = null
         val listeners = mutableListOf<Player.Listener>()
 
         val currentMediaItem: MediaItem?
@@ -819,13 +916,49 @@ class SongPlaybackSwitchTest {
                 }
                 "prepare" -> null
                 "seekTo" -> {
-                    if (args != null && args.isNotEmpty()) {
+                    if (args != null && args.size == 2 && args[0] is Int && args[1] is Long) {
+                        val targetIdx = args[0] as Int
+                        val targetPos = args[1] as Long
+                        seekToMediaIndexCalls += 1
+                        if (targetIdx in mediaItems.indices) {
+                            val oldIdx = currentMediaItemIndex
+                            val oldItem = mediaItems.getOrNull(oldIdx)
+                            val oldPos = currentPosition
+                            currentMediaItemIndex = targetIdx
+                            currentPosition = targetPos
+                            val newItem = mediaItems[targetIdx]
+                            val oldPosInfo = Player.PositionInfo(
+                                null, oldIdx, oldItem, null, oldIdx, oldPos, oldPos, -1, -1
+                            )
+                            val newPosInfo = Player.PositionInfo(
+                                null, targetIdx, newItem, null, targetIdx, targetPos, targetPos, -1, -1
+                            )
+                            listeners.toList().forEach {
+                                // 与真实 Media3 / DualDeckCrossfadePlayer 保持严格一致：先发 onPositionDiscontinuity，再发 onMediaItemTransition
+                                it.onPositionDiscontinuity(oldPosInfo, newPosInfo, Player.DISCONTINUITY_REASON_SEEK)
+                                it.onMediaItemTransition(newItem, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                            }
+                        }
+                    } else if (args != null && args.isNotEmpty() && args[0] is Long) {
                         currentPosition = lagPositionOnSeek ?: (args[0] as Long)
                         if (simulateBufferingOnSeek) {
                             playbackState = Player.STATE_BUFFERING
                             isPlaying = false
                         }
                     }
+                    null
+                }
+                "seekToNextMediaItem" -> {
+                    seekToNextMediaItemCalls += 1
+                    val nextIdx = currentMediaItemIndex + 1
+                    if (nextIdx in mediaItems.indices) {
+                        currentMediaItemIndex = nextIdx
+                        currentPosition = 0L
+                        listeners.toList().forEach {
+                            it.onMediaItemTransition(mediaItems[nextIdx], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                        }
+                    }
+                    onSeekToNextMediaItemIntercepted?.invoke()
                     null
                 }
                 "setMediaItem" -> {

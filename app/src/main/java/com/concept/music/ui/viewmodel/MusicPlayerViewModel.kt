@@ -251,11 +251,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return true
         }
 
-        // 优先查找下一首未在本轮跳过链中失败的曲目（即便处于单曲循环或随机模式也绝不原地死循环）
+        // 优先查找下一首未在本轮跳过链中失败的曲目（沿最近一次手动切歌方向顺延，单曲循环或随机模式也绝不原地死循环）
         val startIdx = st.currentIndex.coerceIn(0, queue.lastIndex)
+        val skipDir = if (lastManualSkipDirection < 0) -1 else 1
         var nextCandidateIdx = -1
         for (step in 1 until queue.size) {
-            val idx = (startIdx + step) % queue.size
+            val idx = ((startIdx + step * skipDir) % queue.size + queue.size) % queue.size
             if (queue[idx].id !in autoSkippedSongIdsInChain) {
                 nextCandidateIdx = idx
                 break
@@ -300,6 +301,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var prefetchedNextSongKey: String = ""
     internal var pendingSeekPositionMs: Long = -1L
     internal var pendingSeekElapsedMs: Long = 0L
+    internal var pendingDispatchedMediaId: String? = null
+    internal var pendingDispatchedAtElapsedMs: Long = 0L
+    internal var lastManualSkipDirection: Int = 1
+    private var pendingManualSkipDirection: Int = 0
+    internal var allowPrefetchedFastSwitchForTest: Boolean = false
+
+    internal fun markDispatchedMediaId(targetMediaId: String?) {
+        pendingDispatchedMediaId = targetMediaId
+        pendingDispatchedAtElapsedMs = if (targetMediaId != null) safeElapsedRealtime() else 0L
+    }
     @Volatile
     internal var lastSerializedQueueRef: List<Song>? = null
     @Volatile
@@ -422,7 +433,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
-                syncPlayer()
+                val oldMediaId = oldPosition.mediaItem?.mediaId
+                val newMediaId = newPosition.mediaItem?.mediaId
+                val isCrossMediaItemSeek = oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
+                    (oldMediaId != null && newMediaId != null && oldMediaId != newMediaId)
+                // 跨曲目 seek 时，Media3/DualDeckCrossfadePlayer 紧接着在同一批次派发 onMediaItemTransition；
+                // 此处跳过 syncPlayer() 避免提前改写 currentSong 导致 handleSongTransition 提前返回并漏掉下一首预载。
+                if (!isCrossMediaItemSeek) {
+                    syncPlayer()
+                }
             }
         }
 
@@ -683,6 +702,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 nextShuffleIndex = -1
                 lastClimaxSkipSongId = ""
                 pendingSeekPositionMs = -1L
+                markDispatchedMediaId(null)
+                lastManualSkipDirection = 1
 
                 val list = queue.ifEmpty { listOf(resolvedSong) }
                 val safeIdx = idx.coerceIn(0, list.lastIndex)
@@ -908,6 +929,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         isPendingStartupAutoPlay = false
                         isPausingWithFade = false
                         nextShuffleIndex = -1
+                        markDispatchedMediaId(null)
+                        lastManualSkipDirection = 1
                         resetAutoSkipChain()
                         playedFmSongIdsInSession.clear()
                         activePlayer?.pause()
@@ -1126,9 +1149,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     ) {
         val isAutoSkipCall = pendingAutoSkipChain
         val autoSkipNotice = pendingAutoSkipNotice
+        val requestedSkipDir = pendingManualSkipDirection
         pendingAutoSkipChain = false
         pendingAutoSkipNotice = null
+        pendingManualSkipDirection = 0
         if (!isAutoSkipCall) {
+            lastManualSkipDirection = if (requestedSkipDir < 0) -1 else 1
             resetAutoSkipChain()
         }
         if (!isStartupAutoResume) {
@@ -1452,6 +1478,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         startPositionMs = targetSeekMs,
                         climaxModeEnabled = mutableState.value.climaxModeEnabled
                     )
+                markDispatchedMediaId(item.mediaId)
                 if (targetSeekMs > 0L) {
                     player.setMediaItem(item, targetSeekMs)
                 } else {
@@ -2052,16 +2079,19 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val queue = state.playlistQueue
         if (queue.isEmpty()) return
 
+        lastManualSkipDirection = 1
         val nextIndex = getNextIndex(queue, state.currentIndex)
         nextShuffleIndex = -1
         val expectedNextSong = queue.getOrNull(nextIndex) ?: return
 
-        // 零等待无缝快切：若 ExoPlayer 已预挂载匹配的下一首 MediaItem（且已有缓存流头与预载歌词），直接 seekToNextMediaItem 秒出声
+        // 零等待无缝快切：若 ExoPlayer 已预挂载匹配的下一首 MediaItem（且已有缓存流头与预载歌词），直接按显式索引 seekTo 秒出声。
+        // 严禁调用 player.seekToNextMediaItem()：MediaController 会先同步乐观递增 currentIndex，同时 Binder 抵达
+        // CarLyricForwardingPlayer.seekToNextMediaItem() 后再次拦截回调 skipToNext()，导致顺序循环稳定跳曲 (+2)。
         val player = activePlayer
         val nextMediaIndex = if (player != null) player.currentMediaItemIndex + 1 else -1
         val expectedMediaId = mediaId(expectedNextSong)
         if (allowPrefetchedFastSwitch &&
-            playerOverride == null &&
+            (playerOverride == null || allowPrefetchedFastSwitchForTest) &&
             player != null &&
             state.playMode != PlayMode.REPEAT_ONE &&
             nextMediaIndex in 0 until player.mediaItemCount &&
@@ -2076,16 +2106,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             resetAutoSkipChain()
             prefetchedNextQueueIndex = -1
             prefetchedNextSongKey = ""
+            markDispatchedMediaId(expectedMediaId)
             if (state.smoothPlayPauseFade && !state.climaxModeEnabled && !state.manualSkipCrossfadeEnabled) {
                 AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
             }
-            player.seekToNextMediaItem()
+            player.seekTo(nextMediaIndex, 0L)
             if (!player.playWhenReady) {
                 player.play()
             }
             return
         }
 
+        pendingManualSkipDirection = 1
         playSong(
             song = expectedNextSong,
             queue = queue,
@@ -2117,6 +2149,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         nextShuffleIndex = -1
         val expectedPrevSong = queue.getOrNull(prevIndex) ?: return
 
+        pendingManualSkipDirection = -1
         playSong(
             song = expectedPrevSong,
             queue = queue,
@@ -2182,9 +2215,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val isResolving = resolveJob?.isActive == true
         val hasMedia = player.mediaItemCount > 0
 
+        // 若刚向服务端派发 setMediaItem / seekTo(nextMediaIndex, 0L)，在 650ms 确认宽限窗内忽略在途旧 mediaId 的回弹对齐
+        val pendingTargetId = pendingDispatchedMediaId
+        if (pendingTargetId != null) {
+            val ageMs = safeElapsedRealtime() - pendingDispatchedAtElapsedMs
+            if (mediaId == pendingTargetId || ageMs < 0L || ageMs > 650L) {
+                pendingDispatchedMediaId = null
+                pendingDispatchedAtElapsedMs = 0L
+            }
+        }
+        val awaitingDispatchedTarget = pendingDispatchedMediaId != null &&
+            pendingDispatchedMediaId == song?.id &&
+            mediaId != pendingDispatchedMediaId
+
         // 当后台存活服务已装载/播放与当前 UI 不同的曲目（例如 Activity 重建复用后台 PlaybackService），
         // 优先按 mediaId 对齐 currentSong 与 currentIndex，并取消过时的冷启动乐观续播覆盖。
-        if (!isResolving && hasMedia && !mediaId.isNullOrBlank() && song?.id != mediaId) {
+        if (!isResolving && !awaitingDispatchedTarget && hasMedia && !mediaId.isNullOrBlank() && song?.id != mediaId) {
             val alignedSong = songsByMediaId[mediaId]
                 ?: mutableState.value.playlistQueue.firstOrNull { it.id == mediaId }
             if (alignedSong != null) {
@@ -2193,10 +2239,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 hasTriggeredStartupAutoPlay = true
                 commentsJob?.cancel()
                 commentCountJob?.cancel()
+                var alignedQueueSnapshot = emptyList<Song>()
+                var alignedIdxSnapshot = 0
                 mutableState.update { cur ->
                     val existingIdx = cur.playlistQueue.indexOfFirst { it.id == alignedSong.id }
                     val alignedQueue = if (existingIdx >= 0) cur.playlistQueue else listOf(alignedSong) + cur.playlistQueue
                     val alignedIdx = if (existingIdx >= 0) existingIdx else 0
+                    alignedQueueSnapshot = alignedQueue
+                    alignedIdxSnapshot = alignedIdx
                     cur.copy(
                         currentSong = alignedSong,
                         playlistQueue = alignedQueue,
@@ -2214,6 +2264,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 song = alignedSong
                 loadLyric(alignedSong)
                 refreshCurrentSongCommentCountImpl(alignedSong)
+                if ((playerOverride == null || allowPrefetchedFastSwitchForTest) &&
+                    player.mediaItemCount <= player.currentMediaItemIndex + 1 &&
+                    prefetchedNextSongKey.isBlank() &&
+                    alignedQueueSnapshot.size > 1
+                ) {
+                    prefetchNextSong(alignedQueueSnapshot, alignedIdxSnapshot)
+                }
             } else if (player.isPlaying || player.playWhenReady) {
                 startupAutoPlayJob?.cancel()
                 isPendingStartupAutoPlay = false

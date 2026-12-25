@@ -11,6 +11,7 @@ import com.concept.music.data.model.Song
 import com.concept.music.service.CarAvrcpLyricFormatter
 import com.concept.music.ui.lyric.LyricMotionEngine
 import com.concept.music.ui.lyric.LyricMotionSpec
+import com.concept.music.ui.theme.perceptualLuminance
 import com.concept.music.ui.theme.wcagContrastRatio
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -702,5 +703,73 @@ class Wave1And2OptimizationTest {
         assertTrue(curationSrc.contains("fun DiscoverSceneSubTagPickerSheet("))
         assertTrue(curationSrc.contains("fun DiscoverCurationLoadMoreFooter("))
         assertFalse("灵感歌单抽屉严禁残留 shadowElevation = 24.dp 硬件阴影", curationSrc.contains("shadowElevation = 24.dp"))
+    }
+
+    @Test
+    fun `testOklab3dCoverPaletteExtractorAccuracyMonochromeSingleMultiAndEdgeMode`() {
+        fun hueDist(h1: Float, h2: Float): Float {
+            val d = kotlin.math.abs(((h1 - h2) % 360f + 360f) % 360f)
+            return minOf(d, 360f - d)
+        }
+
+        val w = 32
+        val h = 32
+
+        // 1. 纯黑白线稿封面：必须走忠实中性银灰炭黑通道，严禁回退品牌电光蓝
+        val bwPixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if ((x + y) % 7 == 0) 0xFF141414.toInt() else 0xFFF7F7F7.toInt()
+        }
+        val bwPal = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(bwPixels, w, h)!!
+        assertTrue("纯黑白主强调色应保持极低中性彩度", com.concept.music.ui.theme.composeColorToOklch(bwPal.dominantAccent)[1] < 0.01f)
+        assertTrue("纯黑白暗底应保持极低中性彩度", com.concept.music.ui.theme.composeColorToOklch(bwPal.meshPrimary)[1] < 0.01f)
+
+        // 2. 低彩灰暗雪景/微偏色噪点封面（模拟《最后的温柔》《VACUUM》）：不得被放大为荧光黄绿/橘红
+        val noisySnow = IntArray(w * h) { idx ->
+            val y = idx / w
+            if (y < h / 2) 0xFF302E26.toInt() else 0xFFDCE0E4.toInt()
+        }
+        val snowPal = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(noisySnow, w, h)!!
+        assertTrue("低彩黑白雪景不应爆彩", com.concept.music.ui.theme.composeColorToOklch(snowPal.dominantAccent)[1] < 0.015f)
+        assertTrue("低彩黑白雪景副色不应爆彩", com.concept.music.ui.theme.composeColorToOklch(snowPal.secondaryAccent)[1] < 0.015f)
+
+        // 3. 单色猩红黑底封面（模拟《某时某刻》）：主/副/三色均忠实保持红系，严禁捏造 +36° 土黄或 +288° 亮紫
+        val crimsonPixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x in 8..23 && y in 8..23) 0xFFC81E2B.toInt() else 0xFF0D0D0F.toInt()
+        }
+        val crimsonPal = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(crimsonPixels, w, h)!!
+        val h0Red = com.concept.music.ui.theme.composeColorToOklch(crimsonPal.dominantAccent)[2]
+        val h1Red = com.concept.music.ui.theme.composeColorToOklch(crimsonPal.secondaryAccent)[2]
+        val h2Red = com.concept.music.ui.theme.composeColorToOklch(crimsonPal.tertiaryAccent)[2]
+        assertTrue("单色红封面主副色相不应偏离超过 15°: h0=$h0Red, h1=$h1Red", hueDist(h0Red, h1Red) <= 15f)
+        assertTrue("单色红封面主三色相不应偏离超过 15°: h0=$h0Red, h2=$h2Red", hueDist(h0Red, h2Red) <= 15f)
+
+        // 4. 双色撞色封面（模拟《You belong to me》翠绿外框 + 珊瑚橘粉内底）：双主色必须完整保留
+        val dualPixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            val isBorder = x < 5 || x >= w - 5 || y < 5 || y >= h - 5
+            if (isBorder) 0xFF1F9D6B.toInt() else 0xFFE89B82.toInt()
+        }
+        val dualPal = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(dualPixels, w, h)!!
+        val h0Dual = com.concept.music.ui.theme.composeColorToOklch(dualPal.dominantAccent)[2]
+        val h1Dual = com.concept.music.ui.theme.composeColorToOklch(dualPal.secondaryAccent)[2]
+        assertTrue("双色撞色封面主副色相距应 >= 60°（翠绿+珊瑚粉）: h0=$h0Dual, h1=$h1Dual", hueDist(h0Dual, h1Dual) >= 60f)
+
+        // 5. 沉浸渐变顶边缘含白色标题文字干扰（约 20% 纯白像素 + 80% 深海蓝底）：众数聚类应剔除白字污染
+        val edgeTextPixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (y < 6 && x in 10..15) 0xFFFFFFFF.toInt() else 0xFF143A66.toInt()
+        }
+        val edgePal = com.concept.music.ui.components.extractCoverMeshColorsFromPixels(edgeTextPixels, w, h)!!
+        assertTrue(
+            "沉浸顶边缘 2-簇众数应剔除白字干扰，保持深海蓝本色而非发白发灰: top=${edgePal.immersiveTopColor}",
+            edgePal.immersiveTopColor.blue > edgePal.immersiveTopColor.red * 1.6f &&
+                edgePal.immersiveTopColor.perceptualLuminance() < 0.15f
+        )
     }
 }
