@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -17,9 +19,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,11 +32,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +47,8 @@ import com.concept.music.BuildConfig
 import com.concept.music.service.*
 import com.concept.music.ui.theme.*
 import com.concept.music.util.LocalIsEnglishUi
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun AudioEffectDialog(
@@ -62,36 +65,39 @@ fun AudioEffectDialog(
     }
 }
 
-private enum class SoundCenterFlatTab(
+private enum class SoundEffectMainTab(
+    val index: Int,
+    val key: String,
+    val labelZh: String,
+    val labelEn: String,
+    val icon: ImageVector
+) {
+    EFFECT_LIBRARY(0, "library", "音效库", "Effects", Icons.Rounded.GraphicEq),
+    ACOUSTIC_TUNING(1, "acoustic", "声场调音", "Spatial", Icons.Rounded.SurroundSound),
+    PARAMETRIC_EQ(2, "eq", "参量均衡", "EQ", Icons.Rounded.Equalizer)
+}
+
+private enum class EffectLibrarySubTab(
     val key: String,
     val labelZh: String,
     val labelEn: String,
     val accent: Color
 ) {
-    RECOMMENDED("recommended", "推荐音效", "Effects", ConceptPrimary),
-    EARPHONES("earphones", "耳机适配", "Earphones", ConceptCyanAccent),
-    TUNING("tuning", "声场与均衡", "Sound & EQ", ConceptMintAccent)
-}
-
-private enum class RecommendedSubFilter(
-    val key: String,
-    val labelZh: String,
-    val labelEn: String
-) {
-    FEATURED("featured", "精选", "Featured"),
-    COMMUNITY("community", "社区热门", "Community"),
-    STYLES("styles", "风格特调", "Styles"),
-    MINE("mine", "我的", "Mine")
+    FEATURED("featured", "精选", "Featured", VipGold),
+    STYLES("styles", "内置风格", "Styles", ConceptCyanAccent),
+    COMMUNITY("community", "社区广场", "Community", ConceptVioletAccent),
+    EARPHONES("earphones", "耳机适配", "Earphones", ConceptMintAccent),
+    MINE("mine", "我的", "Mine", ConceptCoralAccent)
 }
 
 private val COMMUNITY_TAG_FILTERS = listOf("全部", "重低音", "环绕", "人声", "设备模拟", "趣味", "其他")
 
 /**
- * 扁平轻中心「音效中心」(`ViperSoundEffectScreen` E1 重构版)：
- * - 取消强迫二级跳转的割裂调音台，所有高频操作收敛为「推荐音效 / 耳机适配 / 声场与均衡」扁平三栏；
- * - 顶部精简状态控制卡直接提供「一键 A/B 原声试听对比 + 总开关 + USB 独占旁路提示横幅」；
- * - 修复“再次点击已选卡片误跳二级页”的反直觉行为；
- * - 严格按需懒加载在线社区/耳机库并隔离局部状态订阅，拖动声场/均衡滑块零外层重组。
+ * 蝰蛇音效与调音台 (`ViperSoundEffectScreen`)：
+ * - 回退并精修最初版（`d4c1feb`）高质感控制台骨架：简洁状态顶栏 + 精薄版四维声学实时指标条 +
+ *   心流舱同源三栏弹性滑动胶囊（音效库 / 声场调音 / 参量均衡），声场与均衡回归一级直达；
+ * - 完整保留全部新增生态能力：精选 / 内置风格 / 官方社区 `.irs/.vpf` / 耳机品牌型号适配 / 我的收藏与自制均衡 /
+ *   全局按需搜索 / 一键原声对比 / USB 独占自动旁路提示，采用统一流派色块图标卡语言呈现。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,26 +108,18 @@ fun ViperSoundEffectScreen(
     val isEn = LocalIsEnglishUi.current
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
 
-    var selectedTabKey by rememberSaveable { mutableStateOf(SoundCenterFlatTab.RECOMMENDED.key) }
-    val selectedTab = remember(selectedTabKey) {
-        SoundCenterFlatTab.entries.firstOrNull { it.key == selectedTabKey }
-            ?: SoundCenterFlatTab.RECOMMENDED
+    var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedLibrarySubKey by rememberSaveable { mutableStateOf(EffectLibrarySubTab.FEATURED.key) }
+    val selectedLibrarySub = remember(selectedLibrarySubKey) {
+        EffectLibrarySubTab.entries.firstOrNull { it.key == selectedLibrarySubKey }
+            ?: EffectLibrarySubTab.FEATURED
     }
-    var selectedRecSubKey by rememberSaveable { mutableStateOf(RecommendedSubFilter.FEATURED.key) }
-    val selectedRecSub = remember(selectedRecSubKey) {
-        RecommendedSubFilter.entries.firstOrNull { it.key == selectedRecSubKey }
-            ?: RecommendedSubFilter.FEATURED
-    }
-    // Tab 3 内部清晰二段：0 = 声场微调（叠加当前音效），1 = 10 段参量均衡（独立自制音效）
-    var tuningSubMode by rememberSaveable { mutableIntStateOf(0) }
 
-    var searchExpanded by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCommunityTag by rememberSaveable { mutableStateOf("全部") }
-    var selectedStyleFilterKey by rememberSaveable { mutableStateOf(ViperEffectCategory.ALL.key) }
-    var selectedEarphoneBrandId by rememberSaveable { mutableIntStateOf(0) }
+    // -1 表示首位「热门耳机」官方综合热榜，>0 表示具体品牌 brandId
+    var selectedEarphoneBrandId by rememberSaveable { mutableIntStateOf(-1) }
 
-    // 退出音效中心时自动复位临时 A/B 原声对比旁路，避免用户忘记关回原声试听
+    // 退出时自动还原临时原声对比，避免忘记关闭旁路
     DisposableEffect(Unit) {
         onDispose {
             if (AudioEffectManager.state.value.isAbBypassActive) {
@@ -130,49 +128,34 @@ fun ViperSoundEffectScreen(
         }
     }
 
-    BackHandler(enabled = isBackHandlerEnabled && !isCoveredByGlobalOverlay) {
-        if (searchExpanded) {
-            searchQuery = ""
-            searchExpanded = false
-        } else {
-            onBack()
-        }
+    BackHandler(enabled = isBackHandlerEnabled && !isCoveredByGlobalOverlay, onBack = onBack)
+
+    LaunchedEffect(Unit) {
+        AudioEffectManager.refreshOnlineViperEffects()
     }
 
-    // 严格按需懒加载：仅切到对应分类或展开搜索时才发起网络拉取，避免打开即发 3 路请求
-    LaunchedEffect(selectedTab, selectedRecSub, searchExpanded) {
+    // 严格按需懒加载在线社区与官方热门耳机目录
+    LaunchedEffect(selectedMainTab, selectedLibrarySub) {
         val st = AudioEffectManager.state.value
-        val needCommunity = searchExpanded ||
-            (selectedTab == SoundCenterFlatTab.RECOMMENDED &&
-                (selectedRecSub == RecommendedSubFilter.FEATURED || selectedRecSub == RecommendedSubFilter.COMMUNITY))
+        val needCommunity = selectedMainTab == SoundEffectMainTab.EFFECT_LIBRARY.index &&
+            (selectedLibrarySub == EffectLibrarySubTab.FEATURED || selectedLibrarySub == EffectLibrarySubTab.COMMUNITY)
         if (needCommunity && st.communityEffects.isEmpty() && !st.loadingCommunityEffects) {
             AudioEffectManager.loadCommunityEffects(sort = st.communitySort, reset = false)
         }
-        val needEarphone = searchExpanded || selectedTab == SoundCenterFlatTab.EARPHONES
-        if (needEarphone && st.hotEarphoneBrands.isEmpty() && !st.loadingEarphoneCatalog) {
+        val needEarphone = selectedMainTab == SoundEffectMainTab.EFFECT_LIBRARY.index &&
+            selectedLibrarySub == EffectLibrarySubTab.EARPHONES
+        if (needEarphone && (st.hotEarphoneEffects.isEmpty() || st.hotEarphoneBrands.isEmpty()) && !st.loadingEarphoneCatalog) {
             AudioEffectManager.loadEarphoneCatalog(force = false)
         }
     }
 
+    val state by AudioEffectManager.state.collectAsState()
     val primaryText = MaterialTheme.colorScheme.onSurface
     val adaptive = LocalConceptAdaptiveInfo.current
     val gridColumns = if (adaptive.isLargeScreenDevice) 3 else 2
 
-    val mainTabs = remember(isEn) {
-        SoundCenterFlatTab.entries.map { tab ->
-            ConceptCategoryTabItem(
-                key = tab.key,
-                label = if (isEn) tab.labelEn else tab.labelZh,
-                accentColor = tab.accent
-            )
-        }
-    }
-
-    val jumpToTuningTab: (Int) -> Unit = { subMode ->
-        tuningSubMode = subMode.coerceIn(0, 1)
-        searchQuery = ""
-        searchExpanded = false
-        selectedTabKey = SoundCenterFlatTab.TUNING.key
+    val jumpToTab: (Int) -> Unit = { idx ->
+        selectedMainTab = idx.coerceIn(0, SoundEffectMainTab.entries.lastIndex)
     }
 
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
@@ -181,25 +164,13 @@ fun ViperSoundEffectScreen(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    SoundCenterTopBarAndStatus(
+                    SoundCenterConsoleTopBar(
+                        state = state,
                         isEn = isEn,
                         isLargeScreen = adaptive.isLargeScreenDevice,
-                        selectedTab = selectedTab,
-                        mainTabs = mainTabs,
-                        searchExpanded = searchExpanded,
-                        searchQuery = searchQuery,
+                        selectedMainTab = selectedMainTab,
                         onBack = onBack,
-                        onToggleSearch = {
-                            if (searchExpanded) {
-                                searchQuery = ""
-                                searchExpanded = false
-                            } else {
-                                searchExpanded = true
-                            }
-                        },
-                        onSearchQueryChange = { searchQuery = it },
-                        onSelectTab = { selectedTabKey = it },
-                        onOpenTuningTab = { jumpToTuningTab(0) }
+                        onSelectMainTab = { selectedMainTab = it }
                     )
                 }
             ) { innerPadding ->
@@ -207,72 +178,46 @@ fun ViperSoundEffectScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .clipToBounds(),
+                        .clipToBounds()
+                        .horizontalCategorySwipe(
+                            currentIndex = selectedMainTab,
+                            itemCount = SoundEffectMainTab.entries.size,
+                            onSelectIndex = { selectedMainTab = it },
+                            onSwipeRightAtStart = onBack
+                        ),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    val trimmedQuery = searchQuery.trim()
-                    if (searchExpanded && trimmedQuery.isNotEmpty()) {
-                        SoundCenterSearchHost(
-                            query = trimmedQuery,
-                            columns = gridColumns,
-                            onOpenTuningTab = jumpToTuningTab,
-                            modifier = Modifier
-                                .then(if (adaptive.isLargeScreenDevice) Modifier.widthIn(max = 960.dp) else Modifier)
-                                .fillMaxSize()
-                        )
-                    } else {
-                        val currentIdx = selectedTab.ordinal
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clipToBounds()
-                                .horizontalCategorySwipe(
-                                    currentIndex = currentIdx,
-                                    itemCount = SoundCenterFlatTab.entries.size,
-                                    onSelectIndex = { idx ->
-                                        selectedTabKey = SoundCenterFlatTab.entries[idx].key
-                                    },
-                                    onSwipeRightAtStart = onBack
-                                ),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                modifier = Modifier
-                                    .then(
-                                        if (adaptive.isLargeScreenDevice) Modifier.widthIn(max = 960.dp) else Modifier
-                                    )
-                                    .fillMaxSize(),
-                                transitionSpec = {
-                                    conceptCategoryContentTransition(if (targetState.ordinal >= initialState.ordinal) 1 else -1)
-                                },
-                                label = "soundCenterFlatTabL2"
-                            ) { tab ->
-                                when (tab) {
-                                    SoundCenterFlatTab.RECOMMENDED -> RecommendedEffectsHost(
-                                        columns = gridColumns,
-                                        selectedSub = selectedRecSub,
-                                        onSelectSub = { selectedRecSubKey = it.key },
-                                        selectedCommunityTag = selectedCommunityTag,
-                                        onSelectCommunityTag = { selectedCommunityTag = it },
-                                        selectedStyleFilterKey = selectedStyleFilterKey,
-                                        onSelectStyleFilter = { selectedStyleFilterKey = it },
-                                        onOpenEarphonesTab = { selectedTabKey = SoundCenterFlatTab.EARPHONES.key },
-                                        onCreateCustomEffect = { jumpToTuningTab(1) },
-                                        onOpenTuningTab = jumpToTuningTab
-                                    )
-                                    SoundCenterFlatTab.EARPHONES -> EarphoneEffectsHost(
-                                        columns = gridColumns,
-                                        selectedBrandId = selectedEarphoneBrandId,
-                                        onSelectBrandId = { selectedEarphoneBrandId = it },
-                                        onOpenTuningTab = jumpToTuningTab
-                                    )
-                                    SoundCenterFlatTab.TUNING -> InlineSoundAndEqTuningHost(
-                                        tuningSubMode = tuningSubMode,
-                                        onSelectSubMode = { tuningSubMode = it }
-                                    )
-                                }
-                            }
+                    AnimatedContent(
+                        targetState = selectedMainTab,
+                        modifier = Modifier
+                            .then(
+                                if (adaptive.isLargeScreenDevice) Modifier.widthIn(max = 960.dp) else Modifier
+                            )
+                            .fillMaxSize(),
+                        transitionSpec = {
+                            conceptCategoryContentTransition(if (targetState >= initialState) 1 else -1)
+                        },
+                        label = "viperThreeTabSwitch"
+                    ) { page ->
+                        when (page) {
+                            SoundEffectMainTab.EFFECT_LIBRARY.index -> EffectLibraryHost(
+                                state = state,
+                                columns = gridColumns,
+                                selectedSub = selectedLibrarySub,
+                                onSelectSub = { selectedLibrarySubKey = it.key },
+                                selectedCommunityTag = selectedCommunityTag,
+                                onSelectCommunityTag = { selectedCommunityTag = it },
+                                selectedEarphoneBrandId = selectedEarphoneBrandId,
+                                onSelectEarphoneBrandId = { selectedEarphoneBrandId = it },
+                                onJumpToAcoustic = { jumpToTab(SoundEffectMainTab.ACOUSTIC_TUNING.index) },
+                                onJumpToEq = { jumpToTab(SoundEffectMainTab.PARAMETRIC_EQ.index) }
+                            )
+                            SoundEffectMainTab.ACOUSTIC_TUNING.index -> AcousticFieldTuningTab(
+                                state = state
+                            )
+                            else -> ProfessionalEqualizerPage(
+                                state = state
+                            )
                         }
                     }
                 }
@@ -282,37 +227,61 @@ fun ViperSoundEffectScreen(
 }
 
 /**
- * 独立顶栏与状态控制区（仅订阅顶部所需状态，避免调音滑块引起外层页面整体重组）
+ * 原版调音台顶栏精修版（已移除冗余搜索，极致清爽）：
+ * 1. 顶部标题 + 实时当前音效副标 + 轻量 A/B 原声对比 + 总开关；
+ * 2. 精薄版四维声学实时指标条（低频 / 声场 / 人声 / 谐波，常驻联动反馈当前听感分布）；
+ * 3. 心流舱同源三栏弹性滑动胶囊（音效库 / 声场调音 / 参量均衡）。
  */
 @Composable
-private fun SoundCenterTopBarAndStatus(
+private fun SoundCenterConsoleTopBar(
+    state: AudioEffectState,
     isEn: Boolean,
     isLargeScreen: Boolean,
-    selectedTab: SoundCenterFlatTab,
-    mainTabs: List<ConceptCategoryTabItem>,
-    searchExpanded: Boolean,
-    searchQuery: String,
+    selectedMainTab: Int,
     onBack: () -> Unit,
-    onToggleSearch: () -> Unit,
-    onSearchQueryChange: (String) -> Unit,
-    onSelectTab: (String) -> Unit,
-    onOpenTuningTab: () -> Unit
+    onSelectMainTab: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val elevatedBg = conceptElevatedSurfaceColor()
 
-    val state by AudioEffectManager.state.collectAsState()
     val usbState by UsbExclusiveAudioManager.state.collectAsState()
 
-    // 官方音效资产下载失败提示
     LaunchedEffect(state.officialAssetError) {
         val err = state.officialAssetError ?: return@LaunchedEffect
         Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
         AudioEffectManager.clearOfficialAssetError()
     }
+
+    val statusText = when {
+        !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive ->
+            if (isEn) "USB exclusive active · bypassed" else "USB 独占输出中 · 已自动旁路"
+        state.loadingOfficialAssetId != null ->
+            if (isEn) "Loading effect…" else "正在加载官方音效…"
+        state.isAbBypassActive ->
+            if (isEn) "A/B original preview" else "原声对比中 · 临时旁路"
+        !state.isEnabled ->
+            if (isEn) "Bypass · Original sound" else "直通模式 · 未开启音效"
+        else -> buildString {
+            append(if (isEn) "Active: " else "当前音效：")
+            append(state.activeDisplayName)
+            if (state.isSoundFieldModified) append(if (isEn) " · Tuned" else " · 已微调")
+        }
+    }
+    val statusColor = when {
+        !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive -> ConceptCyanAccent
+        state.isAbBypassActive -> ConceptAmberAccent
+        state.isEnabled -> ConceptPrimary
+        else -> subText
+    }
+
+    val isLiveEffectActive = state.isEnabled &&
+        !state.isAbBypassActive &&
+        (BuildConfig.IS_CAR_FLAVOR || !usbState.isExclusiveActive) &&
+        (state.activeSourceType != SoundEffectSourceType.BUILTIN_PRESET || state.currentPreset != EffectPreset.OFF)
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -323,36 +292,45 @@ private fun SoundCenterTopBarAndStatus(
                 .then(if (isLargeScreen) Modifier.widthIn(max = 960.dp) else Modifier)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
-            // L0 顶栏：返回 + 音效中心 + 按需搜索图标 + 总开关
+            // 1. 顶部标题栏 + A/B 对比 + 搜索 + DSP 总开关
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = primaryText
+                    )
+                }
+
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 8.dp)
+                        .padding(start = 2.dp, end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = primaryText
-                        )
-                    }
                     Text(
-                        text = if (isEn) "Sound Center" else "音效中心",
+                        text = if (isEn) "EQ & Effects" else "蝰蛇音效与调音台",
                         color = primaryText,
-                        fontSize = 18.5.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -360,20 +338,45 @@ private fun SoundCenterTopBarAndStatus(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (searchExpanded) ConceptPrimary.copy(alpha = 0.16f) else elevatedBg,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .softClickable(onClick = onToggleSearch)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (searchExpanded) "收起搜索" else "搜索音效",
-                                tint = if (searchExpanded) ConceptPrimary else subText,
-                                modifier = Modifier.size(19.dp)
-                            )
+                    if (state.isEnabled && (BuildConfig.IS_CAR_FLAVOR || !usbState.isExclusiveActive)) {
+                        val abActive = state.isAbBypassActive
+                        Surface(
+                            shape = CircleShape,
+                            color = if (abActive) {
+                                ConceptAmberAccent.copy(alpha = if (isDark) 0.24f else 0.18f)
+                            } else {
+                                elevatedBg
+                            },
+                            modifier = Modifier
+                                .height(32.dp)
+                                .softCardClickable(shape = CircleShape) {
+                                    AudioEffectManager.setAbBypassActive(!abActive)
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
+                                    contentDescription = "原声对比",
+                                    tint = if (abActive) ConceptAmberAccent else primaryText.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(14.5.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = if (abActive) {
+                                        if (isEn) "Restore" else "还原"
+                                    } else {
+                                        if (isEn) "A/B" else "原声"
+                                    },
+                                    color = if (abActive) ConceptAmberAccent else primaryText,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = false,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
@@ -388,559 +391,331 @@ private fun SoundCenterTopBarAndStatus(
                 }
             }
 
-            // 按需展开的轻搜索栏
+            // 仅在 USB DAC 独占真实生效时展示单行旁路提示与快捷暂停
             AnimatedVisibility(
-                visible = searchExpanded,
-                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                visible = !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive,
+                enter = expandVertically(tween(if (reducedMotion) 90 else 180)) + fadeIn(tween(140)),
+                exit = shrinkVertically(tween(if (reducedMotion) 80 else 150)) + fadeOut(tween(110))
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = elevatedBg,
+                    color = ConceptCyanAccent.copy(alpha = if (isDark) 0.16f else 0.11f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 4.dp)
+                        .padding(top = 6.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = subText,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (searchQuery.isEmpty()) {
-                                Text(
-                                    text = if (isEn) "Search effects, earphones, or custom EQ..." else "搜索内置预设、社区音效、耳机型号或自制均衡",
-                                    color = subText.copy(alpha = 0.72f),
-                                    fontSize = 12.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = onSearchQueryChange,
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = primaryText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                cursorBrush = SolidColor(ConceptPrimary),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onSearchQueryChange("") },
-                                modifier = Modifier.size(26.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "清除搜索",
-                                    tint = subText,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 顶部紧凑状态控制条：当前音效 + 一键 A/B 原声对比 + 快捷微调入口
-            if (!searchExpanded) {
-                Spacer(modifier = Modifier.height(6.dp))
-                val isEffectRunning = state.isEnabled && !state.isAbBypassActive
-                val statusAccent = when {
-                    usbState.isExclusiveActive -> ConceptCyanAccent
-                    state.isAbBypassActive -> ConceptAmberAccent
-                    state.isEnabled -> ConceptPrimary
-                    else -> subText
-                }
-                val sourceHint = when {
-                    usbState.isExclusiveActive -> if (isEn) "USB Exclusive Bypass" else "USB 独占已自动旁路"
-                    state.loadingOfficialAssetId != null -> if (isEn) "Loading official asset..." else "正在加载官方音效..."
-                    state.isAbBypassActive -> if (isEn) "A/B Original Preview" else "A/B 原声对比中（松开还原）"
-                    !state.isEnabled -> if (isEn) "Original Sound · Bypass" else "原声直通 · 未开启音效"
-                    state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE ->
-                        if (state.isSoundFieldModified) "官方音效 · 已叠加声场微调" else "官方音效"
-                    state.activeSourceType == SoundEffectSourceType.CUSTOM_EQ ->
-                        if (state.isSoundFieldModified) "10 段自制均衡 · 已叠加声场" else "10 段自制均衡"
-                    else ->
-                        if (state.isSoundFieldModified) "内置精调 · 已叠加声场微调" else "内置精调"
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = conceptFloatingCardColor(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         ) {
-                            Text(
-                                text = if (state.isEnabled) state.activeDisplayName else if (isEn) "Original Audio" else "原声直通",
-                                color = primaryText,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.Rounded.Usb,
+                                contentDescription = null,
+                                tint = ConceptCyanAccent,
+                                modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = sourceHint,
-                                color = statusAccent,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = if (isEn) "USB exclusive active · effects paused" else "USB 独占输出中，软件音效已自动暂停",
+                                color = primaryText.copy(alpha = 0.88f),
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = ConceptCyanAccent.copy(alpha = 0.22f),
+                            modifier = Modifier.softCardClickable(shape = CircleShape) {
+                                UsbExclusiveAudioManager.setPreferenceEnabled(context, false)
+                                Toast.makeText(context, "已暂停 USB 独占并恢复音效", Toast.LENGTH_SHORT).show()
+                            }
                         ) {
-                            // 一键 A/B 原声对比（非破坏性，主界面直达）
-                            if (state.isEnabled && !usbState.isExclusiveActive) {
-                                val abActive = state.isAbBypassActive
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = if (abActive) {
-                                        ConceptAmberAccent.copy(alpha = if (isDark) 0.24f else 0.18f)
-                                    } else {
-                                        elevatedBg
-                                    },
-                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
-                                        val nextBypass = !abActive
-                                        AudioEffectManager.setAbBypassActive(nextBypass)
-                                        Toast.makeText(
-                                            context,
-                                            if (nextBypass) "A/B 对比：当前为原声直通" else "A/B 对比：已恢复「${state.activeDisplayName}」",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CompareArrows,
-                                            contentDescription = "A/B 对比",
-                                            tint = if (abActive) ConceptAmberAccent else primaryText.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (abActive) "还原音效" else "A/B 对比",
-                                            color = if (abActive) ConceptAmberAccent else primaryText,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            softWrap = false,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 处于前两栏时提供一步直达「声场与均衡」微调按钮
-                            if (selectedTab != SoundCenterFlatTab.TUNING && isEffectRunning && !usbState.isExclusiveActive) {
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.13f),
-                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp), onClick = onOpenTuningTab)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Tune,
-                                            contentDescription = "声场微调",
-                                            tint = ConceptPrimary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (isEn) "Tune" else "微调",
-                                            color = ConceptPrimary,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            softWrap = false,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = if (isEn) "Pause" else "暂停独占",
+                                color = ConceptCyanAccent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }
+            }
 
-                // USB 独占硬件旁路明确告知横幅（避免用户点击预设却听不出声音变化）
-                AnimatedVisibility(
-                    visible = !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 2. 精薄版四维声学实时指标条（常驻于顶栏与胶囊之间，约 40dp 轻量高度）
+            CompactAcousticSummaryStrip(
+                state = state,
+                isLiveActive = isLiveEffectActive
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 3. 心流舱同源三栏弹性滑动胶囊导航栏（音效库 / 声场调音 / 参量均衡）
+            val pillFraction by animateFloatAsState(
+                targetValue = selectedMainTab.toFloat(),
+                animationSpec = ConceptMotion.expressiveSpring(),
+                label = "viperTabSlidingPill"
+            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = elevatedBg,
+                contentColor = primaryText,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp)
                 ) {
-                    val usbTint = if (usbState.activeMode == UsbExclusiveActiveMode.BIT_PERFECT_API34) {
-                        ConceptMintAccent
+                    val tabCount = SoundEffectMainTab.entries.size.coerceAtLeast(1)
+                    val tabGap = 6.dp
+                    val singleTabWidth = (maxWidth - tabGap * (tabCount - 1)) / tabCount
+                    val fractionalPart = abs(pillFraction - pillFraction.roundToInt().toFloat())
+                    val stretchScaleX = if (reducedMotion) {
+                        1f
                     } else {
-                        ConceptCyanAccent
+                        1f + 0.08f * kotlin.math.sin(fractionalPart * Math.PI.toFloat())
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = usbTint.copy(alpha = if (isDark) 0.18f else 0.12f),
+
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
+                            .width(singleTabWidth)
+                            .height(36.dp)
+                            .graphicsLayer {
+                                translationX = pillFraction * (singleTabWidth.toPx() + tabGap.toPx())
+                                scaleX = stretchScaleX
+                            }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ConceptPrimary)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(tabGap)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        SoundEffectMainTab.entries.forEach { tab ->
+                            val selected = selectedMainTab == tab.index
+                            val tabTextColor by animateColorAsState(
+                                targetValue = if (selected) Color.White else subText,
+                                animationSpec = tween(200),
+                                label = "soundMainTabTxt_${tab.index}"
+                            )
+                            val tabScale by animateFloatAsState(
+                                targetValue = if (selected && !reducedMotion) 1.03f else 1f,
+                                animationSpec = ConceptMotion.expressiveSpring(),
+                                label = "soundMainTabScale_${tab.index}"
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 8.dp)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .softClickable { onSelectMainTab(tab.index) }
+                                    .graphicsLayer {
+                                        scaleX = tabScale
+                                        scaleY = tabScale
+                                    }
+                                    .padding(horizontal = 6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Usb,
+                                    imageVector = tab.icon,
                                     contentDescription = null,
-                                    tint = usbTint,
-                                    modifier = Modifier.size(17.dp)
+                                    tint = tabTextColor,
+                                    modifier = Modifier.size(15.5.dp)
                                 )
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (isEn) {
-                                        "USB DAC exclusive active · software effects auto-bypassed"
-                                    } else {
-                                        "USB 独占输出生效中，软件音效已自动旁路（关闭后立即恢复生效）"
-                                    },
-                                    color = primaryText.copy(alpha = 0.90f),
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(9.dp),
-                                color = usbTint.copy(alpha = 0.22f),
-                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(9.dp)) {
-                                    UsbExclusiveAudioManager.setPreferenceEnabled(context, false)
-                                    Toast.makeText(context, "已暂停 USB 独占并恢复软件音效", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
-                                Text(
-                                    text = if (isEn) "Disable" else "暂停独占",
-                                    color = usbTint,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    softWrap = false,
+                                    text = if (isEn) tab.labelEn else tab.labelZh,
+                                    color = tabTextColor,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    softWrap = false
                                 )
                             }
                         }
                     }
                 }
             }
-
-            // 扁平 3 栏主导航（无搜索词时展示）
-            if (!searchExpanded || searchQuery.isBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                ConceptSlidingCategoryTabs(
-                    tabs = mainTabs,
-                    selectedKey = selectedTab.key,
-                    onSelectTab = onSelectTab,
-                    itemSpacing = 22.dp,
-                    fontSize = 14.sp,
-                    indicatorWidth = 24.dp,
-                    fillWidth = true,
-                    scrollable = false,
-                    modifier = Modifier.padding(vertical = 2.dp)
-                )
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = primaryText.copy(alpha = 0.08f)
-                )
-            }
+            Spacer(modifier = Modifier.height(2.dp))
         }
     }
-}
-
-@Composable
-private fun RecommendedEffectsHost(
-    columns: Int,
-    selectedSub: RecommendedSubFilter,
-    onSelectSub: (RecommendedSubFilter) -> Unit,
-    selectedCommunityTag: String,
-    onSelectCommunityTag: (String) -> Unit,
-    selectedStyleFilterKey: String,
-    onSelectStyleFilter: (String) -> Unit,
-    onOpenEarphonesTab: () -> Unit,
-    onCreateCustomEffect: () -> Unit,
-    onOpenTuningTab: (Int) -> Unit
-) {
-    val isEn = LocalIsEnglishUi.current
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val subText = MaterialTheme.colorScheme.onSurfaceVariant
-    val state by AudioEffectManager.state.collectAsState()
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 轻量子分区胶囊条：精选 / 社区热门 / 风格特调 / 我的
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(RecommendedSubFilter.entries, key = { it.key }) { sub ->
-                val sel = selectedSub == sub
-                Surface(
-                    shape = RoundedCornerShape(11.dp),
-                    color = if (sel) ConceptPrimary else elevatedBg,
-                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
-                        onSelectSub(sub)
-                    }
-                ) {
-                    Text(
-                        text = if (isEn) sub.labelEn else sub.labelZh,
-                        color = if (sel) Color.White else subText,
-                        fontSize = 12.sp,
-                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        softWrap = false,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.5.dp)
-                    )
-                }
-            }
-        }
-
-        when (selectedSub) {
-            RecommendedSubFilter.FEATURED -> FeaturedEffectsTab(
-                state = state,
-                columns = columns,
-                onSeeAllCommunity = { onSelectSub(RecommendedSubFilter.COMMUNITY) },
-                onSeeAllEarphones = onOpenEarphonesTab
-            )
-            RecommendedSubFilter.COMMUNITY -> CommunityEffectsTab(
-                state = state,
-                columns = columns,
-                selectedTag = selectedCommunityTag,
-                onSelectTag = onSelectCommunityTag
-            )
-            RecommendedSubFilter.STYLES -> BuiltinStylesTab(
-                state = state,
-                columns = columns,
-                selectedFilterKey = selectedStyleFilterKey,
-                onSelectFilter = onSelectStyleFilter
-            )
-            RecommendedSubFilter.MINE -> MyEffectsTab(
-                state = state,
-                columns = columns,
-                onCreateCustomEffect = onCreateCustomEffect,
-                onEditCustomEffect = { onOpenTuningTab(1) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun EarphoneEffectsHost(
-    columns: Int,
-    selectedBrandId: Int,
-    onSelectBrandId: (Int) -> Unit,
-    onOpenTuningTab: (Int) -> Unit
-) {
-    val state by AudioEffectManager.state.collectAsState()
-    LaunchedEffect(state.hotEarphoneBrands) {
-        if (selectedBrandId == 0 && state.hotEarphoneBrands.isNotEmpty()) {
-            val first = state.hotEarphoneBrands.first()
-            onSelectBrandId(first.brandId)
-            AudioEffectManager.loadEarphoneBrandModels(first)
-        }
-    }
-    EarphoneEffectsTab(
-        state = state,
-        columns = columns,
-        selectedBrandId = selectedBrandId,
-        onSelectBrand = { brand ->
-            onSelectBrandId(brand.brandId)
-            AudioEffectManager.loadEarphoneBrandModels(brand)
-        }
-    )
 }
 
 /**
- * Tab 3「声场与均衡」：零跳转直接调节，顶部明确区分「声场微调（叠加）」与「10 段参量均衡（独立自制）」
+ * 精薄版四维声学实时指标条（低频 · 声场 · 人声 · 谐波）：
+ * 在紧凑的 ~40dp 卡片高度内呈现四色实时声学反馈，官方 IRS 生效时同样支持实时联动显示。
  */
 @Composable
-private fun InlineSoundAndEqTuningHost(
-    tuningSubMode: Int,
-    onSelectSubMode: (Int) -> Unit
+private fun CompactAcousticSummaryStrip(
+    state: AudioEffectState,
+    isLiveActive: Boolean
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val isEn = LocalIsEnglishUi.current
-    val state by AudioEffectManager.state.collectAsState()
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val primaryText = MaterialTheme.colorScheme.onSurface
-    val subText = MaterialTheme.colorScheme.onSurfaceVariant
+    val bassPct = if (isLiveActive) (state.bassBoostStrength / 10).coerceIn(0, 100) else 0
+    val spacePct = if (isLiveActive) {
+        val v = (state.virtualizerStrength / 10).coerceIn(0, 100)
+        if (v == 0 && state.isOfficialIrsActive) (state.irsWetMix / 10).coerceIn(0, 100) else v
+    } else 0
+    val vocalPct = if (isLiveActive) (state.vocalClarityStrength / 10).coerceIn(0, 100) else 0
+    val warmthPct = if (isLiveActive) (state.analogWarmthStrength / 10).coerceIn(0, 100) else 0
+    val spaceLabel = if (state.isOfficialIrsActive && state.virtualizerStrength == 0) "浓度" else "声场"
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 职责边界清晰的双段切换卡
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = conceptFloatingCardColor(),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val fieldSelected = tuningSubMode == 0
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (fieldSelected) {
-                    ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.14f)
-                } else {
-                    elevatedBg
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .softCardClickable(shape = RoundedCornerShape(14.dp)) { onSelectSubMode(0) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SurroundSound,
-                        contentDescription = null,
-                        tint = if (fieldSelected) ConceptPrimary else subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isEn) "Soundstage" else "声场微调",
-                            color = if (fieldSelected) ConceptPrimary else primaryText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = if (isEn) "Overlays active effect" else "叠加当前音效 · 不改名",
-                            color = subText,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            val peqSelected = tuningSubMode == 1
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (peqSelected) {
-                    ConceptMintAccent.copy(alpha = if (isDark) 0.22f else 0.14f)
-                } else {
-                    elevatedBg
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .softCardClickable(shape = RoundedCornerShape(14.dp)) { onSelectSubMode(1) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = null,
-                        tint = if (peqSelected) ConceptMintAccent else subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isEn) "10-Band EQ" else "10 段参量均衡",
-                            color = if (peqSelected) ConceptMintAccent else primaryText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = if (isEn) "Standalone custom EQ" else "独立自制 · 替代预设",
-                            color = subText,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            AcousticMetricMiniBar(
+                label = "低频",
+                percent = bassPct,
+                color = ConceptCoralAccent,
+                modifier = Modifier.weight(1f)
+            )
+            AcousticMetricMiniBar(
+                label = spaceLabel,
+                percent = spacePct,
+                color = ConceptCyanAccent,
+                modifier = Modifier.weight(1f)
+            )
+            AcousticMetricMiniBar(
+                label = "人声",
+                percent = vocalPct,
+                color = ConceptPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            AcousticMetricMiniBar(
+                label = "谐波",
+                percent = warmthPct,
+                color = VipGold,
+                modifier = Modifier.weight(1f)
+            )
         }
+    }
+}
 
+/**
+ * 专区一：音效库（L1 灵动滑动子分类条：精选 / 内置风格 / 社区广场 / 耳机适配 / 我的 + L2 严格隔离内容区）
+ */
+@Composable
+private fun EffectLibraryHost(
+    state: AudioEffectState,
+    columns: Int,
+    selectedSub: EffectLibrarySubTab,
+    onSelectSub: (EffectLibrarySubTab) -> Unit,
+    selectedCommunityTag: String,
+    onSelectCommunityTag: (String) -> Unit,
+    selectedEarphoneBrandId: Int,
+    onSelectEarphoneBrandId: (Int) -> Unit,
+    onJumpToAcoustic: () -> Unit,
+    onJumpToEq: () -> Unit
+) {
+    val isEn = LocalIsEnglishUi.current
+    val subTabs = remember(isEn) {
+        EffectLibrarySubTab.entries.map { tab ->
+            ConceptCategoryTabItem(
+                key = tab.key,
+                label = if (isEn) tab.labelEn else tab.labelZh,
+                accentColor = tab.accent
+            )
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // L1 固定子分类滑动条（复刻原版 d4c1feb 边缘淡出与流派点缀色）
+        ConceptSlidingCategoryTabs(
+            tabs = subTabs,
+            selectedKey = selectedSub.key,
+            onSelectTab = { key ->
+                EffectLibrarySubTab.entries.firstOrNull { it.key == key }?.let(onSelectSub)
+            },
+            itemSpacing = 18.dp,
+            fontSize = 13.sp,
+            indicatorWidth = 18.dp,
+            fillWidth = true,
+            scrollable = true,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+
+        // L2 子分类内容区（严格 clipToBounds 隔离，切换顺滑无双位移）
         AnimatedContent(
-            targetState = tuningSubMode,
+            targetState = selectedSub,
+            transitionSpec = {
+                conceptCategoryContentTransition(if (targetState.ordinal >= initialState.ordinal) 1 else -1)
+            },
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            transitionSpec = {
-                conceptCategoryContentTransition(if (targetState >= initialState) 1 else -1)
-            },
-            label = "soundCenterTuningSubMode"
-        ) { mode ->
-            if (mode == 0) {
-                AcousticFieldTuningTab(state = state)
-            } else {
-                ProfessionalEqualizerPage(state = state)
+                .fillMaxWidth()
+                .clipToBounds(),
+            label = "soundLibrarySubCategoryTransition"
+        ) { activeSub ->
+            when (activeSub) {
+                EffectLibrarySubTab.FEATURED -> FeaturedEffectsList(
+                    state = state,
+                    columns = columns,
+                    onJumpToAcoustic = onJumpToAcoustic,
+                    onSeeAllCommunity = { onSelectSub(EffectLibrarySubTab.COMMUNITY) }
+                )
+                EffectLibrarySubTab.STYLES -> BuiltinStylesList(
+                    state = state,
+                    columns = columns,
+                    onJumpToAcoustic = onJumpToAcoustic
+                )
+                EffectLibrarySubTab.COMMUNITY -> CommunityEffectsList(
+                    state = state,
+                    columns = columns,
+                    selectedTag = selectedCommunityTag,
+                    onSelectTag = onSelectCommunityTag,
+                    onJumpToAcoustic = onJumpToAcoustic
+                )
+                EffectLibrarySubTab.EARPHONES -> EarphoneEffectsHost(
+                    state = state,
+                    columns = columns,
+                    selectedBrandId = selectedEarphoneBrandId,
+                    onSelectBrandId = onSelectEarphoneBrandId,
+                    onJumpToAcoustic = onJumpToAcoustic
+                )
+                EffectLibrarySubTab.MINE -> MyEffectsList(
+                    state = state,
+                    columns = columns,
+                    onCreateCustomEffect = onJumpToEq,
+                    onEditCustomEffect = onJumpToEq,
+                    onJumpToAcoustic = onJumpToAcoustic
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SoundCenterSearchHost(
-    query: String,
-    columns: Int,
-    onOpenTuningTab: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val state by AudioEffectManager.state.collectAsState()
-    SoundCenterSearchResultList(
-        query = query,
-        state = state,
-        columns = columns,
-        onEditCustomEffect = { onOpenTuningTab(1) },
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun FeaturedEffectsTab(
+private fun FeaturedEffectsList(
     state: AudioEffectState,
     columns: Int,
-    onSeeAllCommunity: () -> Unit,
-    onSeeAllEarphones: () -> Unit
+    onJumpToAcoustic: () -> Unit,
+    onSeeAllCommunity: () -> Unit
 ) {
     val context = LocalContext.current
     val flagshipPresets = remember {
@@ -955,16 +730,52 @@ private fun FeaturedEffectsTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. 离线旗舰王牌前置：打开即可 0ms 零延迟一键试听
-        item(key = "featured_flagship_header") {
-            SectionMiniHeader(
-                title = "旗舰精选 · 离线即享",
-                actionLabel = "去耳机适配",
-                onAction = onSeeAllEarphones
-            )
+        if (state.savedCustomEffects.isNotEmpty() || state.favoriteOfficialEffects.isNotEmpty()) {
+            item(key = "feat_quick_saved") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ConsoleSectionHeader(title = "我的常用", accentColor = ConceptCoralAccent)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(state.savedCustomEffects, key = { "qc_${it.id}" }) { custom ->
+                            val active = state.isEnabled &&
+                                state.activeSourceType == SoundEffectSourceType.CUSTOM_EQ &&
+                                state.activeCustomEffectId == custom.id
+                            QuickEffectChip(
+                                label = custom.name,
+                                icon = Icons.Rounded.Equalizer,
+                                accentColor = ConceptCyanAccent,
+                                selected = active,
+                                onClick = {
+                                    if (!active) AudioEffectManager.loadSavedCustomEffect(custom.id)
+                                }
+                            )
+                        }
+                        items(state.favoriteOfficialEffects.take(6), key = { "qf_${it.effectId}" }) { fav ->
+                            val active = state.isEnabled &&
+                                state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
+                                state.activeOfficialEffect?.effectId == fav.effectId
+                            QuickEffectChip(
+                                label = fav.name,
+                                icon = Icons.Rounded.Favorite,
+                                accentColor = ConceptCoralAccent,
+                                selected = active,
+                                onClick = {
+                                    if (!active) AudioEffectManager.selectOfficialEffect(context, fav)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "feat_flagship_hdr") {
+            ConsoleSectionHeader(title = "旗舰精选", accentColor = VipGold)
         }
         val presetRows = flagshipPresets.chunked(columns)
         items(presetRows, key = { row -> "feat_pre_" + row.joinToString("_") { it.name } }) { row ->
@@ -982,7 +793,7 @@ private fun FeaturedEffectsTab(
                         isSelected = isSelected,
                         onClick = {
                             if (isSelected) {
-                                Toast.makeText(context, "正在使用「${preset.label}」，可切至「声场与均衡」微调", Toast.LENGTH_SHORT).show()
+                                onJumpToAcoustic()
                             } else {
                                 AudioEffectManager.setPreset(preset)
                                 Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
@@ -995,18 +806,19 @@ private fun FeaturedEffectsTab(
             }
         }
 
-        // 2. 官方社区热门精选
         if (topCommunity.isNotEmpty() || state.loadingCommunityEffects) {
-            item(key = "featured_community_header") {
-                SectionMiniHeader(
-                    title = "酷狗社区热门",
-                    actionLabel = "全部 ${if (state.communityTotalCount > 0) "${state.communityTotalCount}+" else ""}",
+            item(key = "feat_comm_hdr") {
+                Spacer(modifier = Modifier.height(4.dp))
+                ConsoleSectionHeader(
+                    title = "社区热门",
+                    accentColor = ConceptVioletAccent,
+                    actionLabel = "全部",
                     onAction = onSeeAllCommunity
                 )
             }
             if (topCommunity.isEmpty() && state.loadingCommunityEffects) {
-                item(key = "featured_community_loading") {
-                    LoadingInlineCard(text = "正在拉取酷狗官方社区音效...")
+                item(key = "feat_comm_loading") {
+                    LoadingInlineCard(text = "正在加载社区音效…")
                 }
             } else {
                 val rows = topCommunity.chunked(columns)
@@ -1019,17 +831,14 @@ private fun FeaturedEffectsTab(
                             val isSelected = state.isEnabled &&
                                 state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
                                 state.activeOfficialEffect?.effectId == item.effectId
-                            OfficialEffectCard(
+                            OfficialViperEffectCard(
                                 item = item,
                                 isSelected = isSelected,
                                 isLoading = state.loadingOfficialAssetId == item.effectId,
                                 isFavorite = favIds.contains(item.effectId),
                                 onClick = {
-                                    if (isSelected) {
-                                        Toast.makeText(context, "正在使用「${item.name}」，可切至「声场与均衡」调节浓度", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        AudioEffectManager.selectOfficialEffect(context, item)
-                                    }
+                                    if (isSelected) onJumpToAcoustic()
+                                    else AudioEffectManager.selectOfficialEffect(context, item)
                                 },
                                 onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
                                 modifier = Modifier.weight(1f)
@@ -1044,11 +853,79 @@ private fun FeaturedEffectsTab(
 }
 
 @Composable
-private fun CommunityEffectsTab(
+private fun BuiltinStylesList(
+    state: AudioEffectState,
+    columns: Int,
+    onJumpToAcoustic: () -> Unit
+) {
+    val context = LocalContext.current
+    val groupedSections = remember {
+        val groups = listOf(
+            Triple(ViperEffectCategory.SPATIAL_3D, "3D 全息空间", ConceptCyanAccent),
+            Triple(ViperEffectCategory.GENRE_VOCAL, "曲风与人声", ConceptVioletAccent),
+            Triple(ViperEffectCategory.RETRO_ANALOG, "复古模拟介质", ConceptAmberAccent),
+            Triple(ViperEffectCategory.DEVICE_CAR, "设备与车载声学", ConceptMintAccent),
+            Triple(ViperEffectCategory.FLAGSHIP, "旗舰母带", VipGold)
+        )
+        groups.mapNotNull { (cat, title, accent) ->
+            val list = EffectPreset.entries.filter {
+                it != EffectPreset.OFF && it != EffectPreset.CUSTOM && it != EffectPreset.FLAT && it.category == cat
+            }
+            if (list.isEmpty()) null else Triple(title, accent, list)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        groupedSections.forEach { (sectionTitle, sectionAccent, presets) ->
+            item(key = "style_hdr_$sectionTitle") {
+                ConsoleSectionHeader(title = sectionTitle, accentColor = sectionAccent)
+            }
+            val rows = presets.chunked(columns)
+            items(rows, key = { row -> "sty_${sectionTitle}_" + row.joinToString("_") { it.name } }) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    row.forEach { preset ->
+                        val isSelected = state.isEnabled &&
+                            state.activeSourceType == SoundEffectSourceType.BUILTIN_PRESET &&
+                            state.currentPreset == preset
+                        ViperEffectPresetCard(
+                            preset = preset,
+                            onlineDesc = state.onlineEffectMeta[preset.modeId]?.description,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelected) {
+                                    onJumpToAcoustic()
+                                } else {
+                                    AudioEffectManager.setPreset(preset)
+                                    Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                }
+            }
+            item(key = "style_sp_$sectionTitle") {
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityEffectsList(
     state: AudioEffectState,
     columns: Int,
     selectedTag: String,
-    onSelectTag: (String) -> Unit
+    onSelectTag: (String) -> Unit,
+    onJumpToAcoustic: () -> Unit
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -1082,7 +959,7 @@ private fun CommunityEffectsTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1092,42 +969,43 @@ private fun CommunityEffectsTab(
             ) {
                 items(COMMUNITY_TAG_FILTERS) { tag ->
                     val sel = selectedTag == tag
+                    val tagAccent = communityTagAccentColor(tag)
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (sel) VipGold.copy(alpha = 0.22f) else elevatedBg,
-                        modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                        shape = CircleShape,
+                        color = if (sel) tagAccent.copy(alpha = 0.18f) else elevatedBg,
+                        modifier = Modifier.softCardClickable(shape = CircleShape) {
                             onSelectTag(tag)
                         }
                     ) {
                         Text(
                             text = tag,
-                            color = if (sel) VipGold else subText,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (sel) tagAccent else subText,
+                            fontSize = 12.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                             softWrap = false,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.5.dp)
                         )
                     }
                 }
             }
 
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = CircleShape,
                 color = elevatedBg,
-                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                modifier = Modifier.softCardClickable(shape = CircleShape) {
                     val nextSort = if (state.communitySort == 3) 4 else 3
                     AudioEffectManager.loadCommunityEffects(sort = nextSort, reset = true)
                 }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.5.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SwapVert,
                         contentDescription = null,
-                        tint = ConceptPrimary,
+                        tint = ConceptVioletAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(3.dp))
@@ -1146,18 +1024,18 @@ private fun CommunityEffectsTab(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (rows.isEmpty() && state.loadingCommunityEffects) {
                 item(key = "comm_loading_init") {
-                    LoadingInlineCard(text = "正在加载酷狗社区热门音效...")
+                    LoadingInlineCard(text = "正在加载社区音效…")
                 }
             } else if (rows.isEmpty()) {
                 item(key = "comm_empty") {
                     EmptyRetryCard(
-                        title = if (selectedTag == "全部") "暂未获取到社区音效" else "当前已加载列表中暂无「$selectedTag」分类",
-                        actionText = if (state.communityHasMore) "加载更多" else "重新加载",
+                        title = if (selectedTag == "全部") "暂未获取到社区音效" else "当前暂无「$selectedTag」分类音效",
+                        actionText = if (state.communityHasMore) "加载更多" else "重试",
                         onAction = {
                             AudioEffectManager.loadCommunityEffects(
                                 sort = state.communitySort,
@@ -1176,17 +1054,14 @@ private fun CommunityEffectsTab(
                             val isSelected = state.isEnabled &&
                                 state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
                                 state.activeOfficialEffect?.effectId == item.effectId
-                            OfficialEffectCard(
+                            OfficialViperEffectCard(
                                 item = item,
                                 isSelected = isSelected,
                                 isLoading = state.loadingOfficialAssetId == item.effectId,
                                 isFavorite = favIds.contains(item.effectId),
                                 onClick = {
-                                    if (isSelected) {
-                                        Toast.makeText(context, "正在使用「${item.name}」，可切至「声场与均衡」调节浓度", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        AudioEffectManager.selectOfficialEffect(context, item)
-                                    }
+                                    if (isSelected) onJumpToAcoustic()
+                                    else AudioEffectManager.selectOfficialEffect(context, item)
                                 },
                                 onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
                                 modifier = Modifier.weight(1f)
@@ -1197,16 +1072,16 @@ private fun CommunityEffectsTab(
                 }
                 if (state.loadingCommunityEffects) {
                     item(key = "comm_loading_more") {
-                        LoadingInlineCard(text = "正在加载更多官方社区音效...")
+                        LoadingInlineCard(text = "正在加载更多…")
                     }
                 } else if (state.communityHasMore) {
                     item(key = "comm_load_more_btn") {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = CircleShape,
                             color = elevatedBg,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .softCardClickable(shape = RoundedCornerShape(14.dp)) {
+                                .softCardClickable(shape = CircleShape) {
                                     AudioEffectManager.loadCommunityEffects(sort = state.communitySort, reset = false)
                                 }
                         ) {
@@ -1215,7 +1090,7 @@ private fun CommunityEffectsTab(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "加载更多社区音效",
+                                    text = "加载更多",
                                     color = ConceptPrimary,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold
@@ -1230,22 +1105,24 @@ private fun CommunityEffectsTab(
 }
 
 @Composable
-private fun EarphoneEffectsTab(
+private fun EarphoneEffectsHost(
     state: AudioEffectState,
     columns: Int,
     selectedBrandId: Int,
-    onSelectBrand: (OfficialEarphoneBrand) -> Unit
+    onSelectBrandId: (Int) -> Unit,
+    onJumpToAcoustic: () -> Unit
 ) {
     val context = LocalContext.current
     val elevatedBg = conceptElevatedSurfaceColor()
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
 
+    val isHotSelected = selectedBrandId <= 0
     val favIds = remember(state.favoriteOfficialEffects) {
         state.favoriteOfficialEffects.mapTo(HashSet()) { it.effectId }
     }
     val selectedBrand = remember(state.hotEarphoneBrands, selectedBrandId) {
-        state.hotEarphoneBrands.firstOrNull { it.brandId == selectedBrandId }
-            ?: state.hotEarphoneBrands.firstOrNull()
+        if (selectedBrandId <= 0) null
+        else state.hotEarphoneBrands.firstOrNull { it.brandId == selectedBrandId }
     }
     val brandModels = remember(state.earphoneModelsByBrand, selectedBrand) {
         selectedBrand?.let { state.earphoneModelsByBrand[it.brandId] }.orEmpty()
@@ -1255,31 +1132,62 @@ private fun EarphoneEffectsTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (state.hotEarphoneBrands.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(state.hotEarphoneBrands, key = { it.brandId }) { brand ->
-                    val sel = selectedBrand?.brandId == brand.brandId
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (sel) ConceptCyanAccent else elevatedBg,
-                        modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
-                            onSelectBrand(brand)
-                        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // 首位：官方热门耳机（AirPods / AirPods Pro / FreeBuds / Xiaomi Buds / vivo TWS / OPPO Enco 等）
+            item(key = "ear_brand_hot") {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isHotSelected) ConceptMintAccent else elevatedBg,
+                    modifier = Modifier.softCardClickable(shape = CircleShape) {
+                        onSelectBrandId(-1)
+                    }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = if (isHotSelected) Color(0xFF0A1216) else ConceptCoralAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = brand.brandName,
-                            color = if (sel) Color(0xFF06131C) else subText,
+                            text = "热门耳机",
+                            color = if (isHotSelected) Color(0xFF0A1216) else subText,
                             fontSize = 12.sp,
-                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontWeight = if (isHotSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                             softWrap = false,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.5.dp)
+                            maxLines = 1
                         )
                     }
+                }
+            }
+
+            items(state.hotEarphoneBrands, key = { it.brandId }) { brand ->
+                val sel = selectedBrand?.brandId == brand.brandId
+                Surface(
+                    shape = CircleShape,
+                    color = if (sel) ConceptMintAccent else elevatedBg,
+                    modifier = Modifier.softCardClickable(shape = CircleShape) {
+                        onSelectBrandId(brand.brandId)
+                        AudioEffectManager.loadEarphoneBrandModels(brand)
+                    }
+                ) {
+                    Text(
+                        text = brand.brandName,
+                        color = if (sel) Color(0xFF0A1216) else subText,
+                        fontSize = 12.sp,
+                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.Medium,
+                        softWrap = false,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
@@ -1289,45 +1197,86 @@ private fun EarphoneEffectsTab(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            state.commonEarphoneEffect?.let { common ->
-                item(key = "earphone_common_card") {
-                    val isSelected = state.isEnabled &&
-                        state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
-                        state.activeOfficialEffect?.effectId == common.effectId
-                    OfficialEffectCard(
-                        item = common,
-                        isSelected = isSelected,
-                        isLoading = state.loadingOfficialAssetId == common.effectId,
-                        isFavorite = favIds.contains(common.effectId),
-                        onClick = {
-                            if (isSelected) {
-                                Toast.makeText(context, "正在使用「${common.name}」", Toast.LENGTH_SHORT).show()
-                            } else {
-                                AudioEffectManager.selectOfficialEffect(context, common)
-                            }
-                        },
-                        onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(common) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            if (isHotSelected) {
+                item(key = "earphone_hot_hdr") {
+                    ConsoleSectionHeader(title = "官方热门耳机", accentColor = ConceptMintAccent)
                 }
-            }
+                if (state.hotEarphoneEffects.isEmpty() && state.loadingEarphoneCatalog) {
+                    item(key = "earphone_hot_loading") {
+                        LoadingInlineCard(text = "正在加载官方热门耳机音效…")
+                    }
+                } else if (state.hotEarphoneEffects.isEmpty()) {
+                    item(key = "earphone_hot_empty") {
+                        EmptyRetryCard(
+                            title = "暂未获取到官方热门耳机列表",
+                            actionText = "重试",
+                            onAction = { AudioEffectManager.loadEarphoneCatalog(force = true) }
+                        )
+                    }
+                } else {
+                    val hotRows = state.hotEarphoneEffects.chunked(columns)
+                    items(hotRows, key = { row -> "hot_ear_" + row.joinToString("_") { it.effectId } }) { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            row.forEach { item ->
+                                val isSelected = state.isEnabled &&
+                                    state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
+                                    state.activeOfficialEffect?.effectId == item.effectId
+                                OfficialViperEffectCard(
+                                    item = item,
+                                    isSelected = isSelected,
+                                    isLoading = state.loadingOfficialAssetId == item.effectId,
+                                    isFavorite = favIds.contains(item.effectId),
+                                    onClick = {
+                                        if (isSelected) onJumpToAcoustic()
+                                        else AudioEffectManager.selectOfficialEffect(context, item)
+                                    },
+                                    onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
+                    }
+                }
 
-            if (selectedBrand != null) {
-                item(key = "earphone_brand_title_${selectedBrand.brandId}") {
-                    SectionMiniHeader(
-                        title = "${selectedBrand.brandName} 官方型号校准",
-                        actionLabel = null,
-                        onAction = null
-                    )
+                state.commonEarphoneEffect?.let { common ->
+                    item(key = "earphone_common_hdr") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        ConsoleSectionHeader(title = "官方通用校准", accentColor = ConceptCyanAccent)
+                    }
+                    item(key = "earphone_common_card") {
+                        val isSelected = state.isEnabled &&
+                            state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
+                            state.activeOfficialEffect?.effectId == common.effectId
+                        OfficialViperEffectCard(
+                            item = common,
+                            isSelected = isSelected,
+                            isLoading = state.loadingOfficialAssetId == common.effectId,
+                            isFavorite = favIds.contains(common.effectId),
+                            onClick = {
+                                if (isSelected) onJumpToAcoustic()
+                                else AudioEffectManager.selectOfficialEffect(context, common)
+                            },
+                            onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(common) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            } else if (selectedBrand != null) {
+                item(key = "earphone_brand_hdr_${selectedBrand.brandId}") {
+                    ConsoleSectionHeader(title = "${selectedBrand.brandName} 型号适配", accentColor = ConceptMintAccent)
                 }
                 if (brandModels.isEmpty() && (state.loadingEarphoneBrandId == selectedBrand.brandId || state.loadingEarphoneCatalog)) {
                     item(key = "earphone_models_loading") {
-                        LoadingInlineCard(text = "正在获取 ${selectedBrand.brandName} 型号专属调音...")
+                        LoadingInlineCard(text = "正在加载 ${selectedBrand.brandName} 耳机型号…")
                     }
                 } else if (brandModels.isEmpty()) {
                     item(key = "earphone_models_empty") {
                         EmptyRetryCard(
-                            title = "未获取到 ${selectedBrand.brandName} 型号列表",
+                            title = "暂未获取到 ${selectedBrand.brandName} 型号列表",
                             actionText = "重试",
                             onAction = { AudioEffectManager.loadEarphoneBrandModels(selectedBrand, force = true) }
                         )
@@ -1343,17 +1292,14 @@ private fun EarphoneEffectsTab(
                                 val isSelected = state.isEnabled &&
                                     state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
                                     state.activeOfficialEffect?.effectId == item.effectId
-                                OfficialEffectCard(
+                                OfficialViperEffectCard(
                                     item = item,
                                     isSelected = isSelected,
                                     isLoading = state.loadingOfficialAssetId == item.effectId,
                                     isFavorite = favIds.contains(item.effectId),
                                     onClick = {
-                                        if (isSelected) {
-                                            Toast.makeText(context, "正在使用「${item.name}」", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            AudioEffectManager.selectOfficialEffect(context, item)
-                                        }
+                                        if (isSelected) onJumpToAcoustic()
+                                        else AudioEffectManager.selectOfficialEffect(context, item)
                                     },
                                     onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
                                     modifier = Modifier.weight(1f)
@@ -1363,14 +1309,11 @@ private fun EarphoneEffectsTab(
                         }
                     }
                 }
-            } else if (state.loadingEarphoneCatalog) {
-                item(key = "earphone_catalog_loading") {
-                    LoadingInlineCard(text = "正在加载热门耳机品牌目录...")
-                }
             }
 
-            item(key = "earphone_local_header") {
-                SectionMiniHeader(title = "通用耳机类型特调 · 离线可用", actionLabel = null, onAction = null)
+            item(key = "earphone_local_hdr") {
+                Spacer(modifier = Modifier.height(4.dp))
+                ConsoleSectionHeader(title = "离线通用耳机", accentColor = ConceptMintAccent)
             }
             val localRows = localEarphonePresets.chunked(columns)
             items(localRows, key = { row -> "ear_loc_" + row.joinToString("_") { it.name } }) { row ->
@@ -1387,12 +1330,8 @@ private fun EarphoneEffectsTab(
                             onlineDesc = null,
                             isSelected = isSelected,
                             onClick = {
-                                if (isSelected) {
-                                    Toast.makeText(context, "正在使用「${preset.label}」", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    AudioEffectManager.setPreset(preset)
-                                    Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
-                                }
+                                if (isSelected) onJumpToAcoustic()
+                                else AudioEffectManager.setPreset(preset)
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -1405,106 +1344,12 @@ private fun EarphoneEffectsTab(
 }
 
 @Composable
-private fun BuiltinStylesTab(
-    state: AudioEffectState,
-    columns: Int,
-    selectedFilterKey: String,
-    onSelectFilter: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val elevatedBg = conceptElevatedSurfaceColor()
-    val subText = MaterialTheme.colorScheme.onSurfaceVariant
-
-    val styleSubFilters = remember {
-        listOf(
-            ViperEffectCategory.ALL to "全部风格",
-            ViperEffectCategory.SPATIAL_3D to "3D 空间",
-            ViperEffectCategory.RETRO_ANALOG to "复古介质",
-            ViperEffectCategory.GENRE_VOCAL to "曲风人声",
-            ViperEffectCategory.DEVICE_CAR to "车载声学"
-        )
-    }
-    val allStyles = remember {
-        EffectPreset.entries.filter {
-            it != EffectPreset.OFF && it != EffectPreset.CUSTOM && it != EffectPreset.FLAT
-        }
-    }
-    val activePresets = remember(selectedFilterKey, allStyles) {
-        if (selectedFilterKey == ViperEffectCategory.ALL.key) allStyles
-        else allStyles.filter { it.category.key == selectedFilterKey }
-    }
-    val rows = remember(activePresets, columns) { activePresets.chunked(columns) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(styleSubFilters) { (cat, label) ->
-                val sel = selectedFilterKey == cat.key
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sel) ConceptVioletAccent.copy(alpha = 0.22f) else elevatedBg,
-                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
-                        onSelectFilter(cat.key)
-                    }
-                ) {
-                    Text(
-                        text = label,
-                        color = if (sel) ConceptVioletAccent else subText,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        softWrap = false,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.5.dp)
-                    )
-                }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(rows, key = { row -> "sty_" + row.joinToString("_") { it.name } }) { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    row.forEach { preset ->
-                        val isSelected = state.isEnabled &&
-                            state.activeSourceType == SoundEffectSourceType.BUILTIN_PRESET &&
-                            state.currentPreset == preset
-                        ViperEffectPresetCard(
-                            preset = preset,
-                            onlineDesc = state.onlineEffectMeta[preset.modeId]?.description,
-                            isSelected = isSelected,
-                            onClick = {
-                                if (isSelected) {
-                                    Toast.makeText(context, "正在使用「${preset.label}」，可切至「声场与均衡」微调", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    AudioEffectManager.setPreset(preset)
-                                    Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MyEffectsTab(
+private fun MyEffectsList(
     state: AudioEffectState,
     columns: Int,
     onCreateCustomEffect: () -> Unit,
-    onEditCustomEffect: () -> Unit
+    onEditCustomEffect: () -> Unit,
+    onJumpToAcoustic: () -> Unit
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -1514,13 +1359,14 @@ private fun MyEffectsTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "mine_custom_header") {
-            SectionMiniHeader(
-                title = "我的自制均衡",
-                actionLabel = "+ 去均衡器新建",
+        item(key = "mine_custom_hdr") {
+            ConsoleSectionHeader(
+                title = "自制均衡方案",
+                accentColor = ConceptCyanAccent,
+                actionLabel = "+ 新建",
                 onAction = onCreateCustomEffect
             )
         }
@@ -1528,51 +1374,53 @@ private fun MyEffectsTab(
         if (state.savedCustomEffects.isEmpty()) {
             item(key = "mine_custom_empty") {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .softCardClickable(shape = RoundedCornerShape(20.dp), onClick = onCreateCustomEffect)
+                        .softCardClickable(shape = RoundedCornerShape(18.dp), onClick = onCreateCustomEffect)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ConceptMintAccent.copy(alpha = 0.16f)),
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(ConceptCyanAccent.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                imageVector = Icons.Rounded.Equalizer,
                                 contentDescription = null,
-                                tint = ConceptMintAccent,
-                                modifier = Modifier.size(22.dp)
+                                tint = ConceptCyanAccent,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "调一套属于自己的专属均衡",
+                                text = "创建我的专属均衡",
                                 color = primaryText,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = "切至「声场与均衡 → 10 段参量均衡」拖动曲线并命名保存，即可在这里一键启用",
+                                text = "前往「参量均衡」精调并保存，一键随心切换",
                                 color = subText,
                                 fontSize = 11.5.sp,
-                                lineHeight = 16.sp
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = subText
+                            tint = subText,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1590,19 +1438,22 @@ private fun MyEffectsTab(
                             state.activeCustomEffectId == custom.id
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = if (isSelected) ConceptMintAccent.copy(alpha = if (isDark) 0.22f else 0.15f) else cardBg,
+                            color = if (isSelected) ConceptCyanAccent.copy(alpha = if (isDark) 0.22f else 0.14f) else cardBg,
                             contentColor = primaryText,
                             modifier = Modifier
                                 .weight(1f)
                                 .softCardClickable(shape = RoundedCornerShape(18.dp)) {
-                                    if (!isSelected) {
+                                    if (isSelected) {
+                                        onEditCustomEffect()
+                                    } else {
                                         AudioEffectManager.loadSavedCustomEffect(custom.id)
-                                        Toast.makeText(context, "已启用：${custom.name}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                         ) {
                             Column(
-                                modifier = Modifier.padding(13.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(13.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
@@ -1612,36 +1463,35 @@ private fun MyEffectsTab(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(34.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(ConceptMintAccent.copy(alpha = 0.16f)),
+                                            .background(ConceptCyanAccent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Equalizer,
                                             contentDescription = null,
-                                            tint = ConceptMintAccent,
-                                            modifier = Modifier.size(17.dp)
+                                            tint = ConceptCyanAccent,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (isSelected) {
                                             Surface(
-                                                shape = RoundedCornerShape(7.dp),
-                                                color = ConceptMintAccent,
-                                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(7.dp), onClick = onEditCustomEffect)
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = ConceptCyanAccent
                                             ) {
                                                 Text(
-                                                    text = "去编辑",
-                                                    color = Color(0xFF061510),
+                                                    text = "使用中",
+                                                    color = Color(0xFF0A1018),
                                                     fontSize = 9.5.sp,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    softWrap = false,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                                 )
                                             }
+                                            Spacer(modifier = Modifier.width(4.dp))
                                         }
                                         IconButton(
                                             onClick = {
@@ -1653,7 +1503,7 @@ private fun MyEffectsTab(
                                             Icon(
                                                 imageVector = Icons.Rounded.DeleteOutline,
                                                 contentDescription = "删除 ${custom.name}",
-                                                tint = subText,
+                                                tint = subText.copy(alpha = 0.72f),
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
@@ -1661,17 +1511,19 @@ private fun MyEffectsTab(
                                 }
                                 Text(
                                     text = custom.name,
-                                    color = if (isSelected) ConceptMintAccent else primaryText,
+                                    color = if (isSelected) ConceptCyanAccent else primaryText,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isSelected) "使用中 · 10 段自制曲线" else "10 段自制参量均衡曲线",
+                                    text = if (isSelected) "已生效 · 再次点击编辑曲线" else "10 段参量均衡自定义存档",
                                     color = subText,
                                     fontSize = 11.sp,
-                                    maxLines = 1,
+                                    lineHeight = 15.sp,
+                                    maxLines = 2,
+                                    minLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1682,11 +1534,12 @@ private fun MyEffectsTab(
             }
         }
 
-        item(key = "mine_fav_header") {
-            SectionMiniHeader(
+        item(key = "mine_fav_hdr") {
+            Spacer(modifier = Modifier.height(4.dp))
+            ConsoleSectionHeader(
                 title = "收藏的官方音效",
-                actionLabel = if (state.favoriteOfficialEffects.isNotEmpty()) "${state.favoriteOfficialEffects.size} 个" else null,
-                onAction = null
+                accentColor = ConceptCoralAccent,
+                actionLabel = if (state.favoriteOfficialEffects.isNotEmpty()) "${state.favoriteOfficialEffects.size} 项" else null
             )
         }
         if (state.favoriteOfficialEffects.isEmpty()) {
@@ -1697,11 +1550,10 @@ private fun MyEffectsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "在「社区热门」或「耳机适配」点击卡片右上角红心，即可将喜欢的官方音效收藏到这里",
+                        text = "点击社区广场或耳机适配卡片右上角红心，即可收藏到此处",
                         color = subText,
                         fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(16.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     )
                 }
             }
@@ -1716,17 +1568,14 @@ private fun MyEffectsTab(
                         val isSelected = state.isEnabled &&
                             state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
                             state.activeOfficialEffect?.effectId == item.effectId
-                        OfficialEffectCard(
+                        OfficialViperEffectCard(
                             item = item,
                             isSelected = isSelected,
                             isLoading = state.loadingOfficialAssetId == item.effectId,
                             isFavorite = true,
                             onClick = {
-                                if (isSelected) {
-                                    Toast.makeText(context, "正在使用「${item.name}」", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    AudioEffectManager.selectOfficialEffect(context, item)
-                                }
+                                if (isSelected) onJumpToAcoustic()
+                                else AudioEffectManager.selectOfficialEffect(context, item)
                             },
                             onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
                             modifier = Modifier.weight(1f)
@@ -1739,199 +1588,108 @@ private fun MyEffectsTab(
     }
 }
 
+private fun communityTagAccentColor(tag: String): Color = when (tag) {
+    "重低音" -> ConceptCoralAccent
+    "环绕" -> ConceptCyanAccent
+    "人声" -> ConceptVioletAccent
+    "设备模拟" -> ConceptAmberAccent
+    "趣味" -> VipGold
+    else -> ConceptPrimary
+}
+
+private fun officialEffectAccentColor(item: OfficialSoundEffectItem): Color = when {
+    item.sourceCategory == OfficialEffectSourceCategory.EARPHONE_COMMON ||
+        item.sourceCategory == OfficialEffectSourceCategory.EARPHONE_BRAND -> ConceptMintAccent
+    item.tagName.contains("低音") -> ConceptCoralAccent
+    item.tagName.contains("环绕") -> ConceptCyanAccent
+    item.tagName.contains("人声") -> ConceptVioletAccent
+    item.tagName.contains("设备") -> ConceptAmberAccent
+    item.tagName.contains("趣味") -> VipGold
+    else -> ConceptPrimary
+}
+
 @Composable
-private fun SoundCenterSearchResultList(
-    query: String,
-    state: AudioEffectState,
-    columns: Int,
-    onEditCustomEffect: () -> Unit,
-    modifier: Modifier = Modifier
+private fun QuickEffectChip(
+    label: String,
+    icon: ImageVector,
+    accentColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val favIds = remember(state.favoriteOfficialEffects) {
-        state.favoriteOfficialEffects.mapTo(HashSet()) { it.effectId }
-    }
-    val allOfficialPool = remember(
-        state.communityEffects,
-        state.commonEarphoneEffect,
-        state.earphoneModelsByBrand,
-        state.favoriteOfficialEffects
+    val isDark = LocalIsDarkTheme.current
+    Surface(
+        shape = CircleShape,
+        color = if (selected) {
+            accentColor.copy(alpha = if (isDark) 0.24f else 0.16f)
+        } else {
+            conceptFloatingCardColor()
+        },
+        modifier = Modifier.softCardClickable(shape = CircleShape, onClick = onClick)
     ) {
-        val map = LinkedHashMap<String, OfficialSoundEffectItem>()
-        state.commonEarphoneEffect?.let { map[it.effectId] = it }
-        state.communityEffects.forEach { map[it.effectId] = it }
-        state.earphoneModelsByBrand.values.flatten().forEach { map[it.effectId] = it }
-        state.favoriteOfficialEffects.forEach { map[it.effectId] = it }
-        map.values.toList()
-    }
-    val matchedOfficial = remember(query, allOfficialPool) {
-        allOfficialPool.filter {
-            it.name.contains(query, ignoreCase = true) ||
-                it.description.contains(query, ignoreCase = true) ||
-                it.tagName.contains(query, ignoreCase = true) ||
-                it.brandName.contains(query, ignoreCase = true) ||
-                it.authorName.contains(query, ignoreCase = true)
-        }
-    }
-    val matchedPresets = remember(query) {
-        EffectPreset.entries.filter {
-            it != EffectPreset.OFF && it != EffectPreset.CUSTOM && (
-                it.label.contains(query, ignoreCase = true) ||
-                    it.desc.contains(query, ignoreCase = true) ||
-                    it.acousticTags.any { t -> t.contains(query, ignoreCase = true) }
-                )
-        }
-    }
-    val matchedCustom = remember(query, state.savedCustomEffects) {
-        state.savedCustomEffects.filter { it.name.contains(query, ignoreCase = true) }
-    }
-
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (matchedOfficial.isEmpty() && matchedPresets.isEmpty() && matchedCustom.isEmpty()) {
-            item(key = "search_empty") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = conceptFloatingCardColor(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "未找到与「$query」匹配的音效，可切换至「耳机适配」或「社区热门」加载更多分类后再试",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
-        }
-        if (matchedCustom.isNotEmpty()) {
-            item(key = "search_custom_hdr") {
-                SectionMiniHeader(title = "我的自制均衡 (${matchedCustom.size})", actionLabel = null, onAction = null)
-            }
-            items(matchedCustom, key = { "sc_${it.id}" }) { custom ->
-                val isSelected = state.isEnabled &&
-                    state.activeSourceType == SoundEffectSourceType.CUSTOM_EQ &&
-                    state.activeCustomEffectId == custom.id
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) ConceptMintAccent.copy(alpha = 0.16f) else conceptFloatingCardColor(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .softRowClickable {
-                            if (isSelected) {
-                                onEditCustomEffect()
-                            } else {
-                                AudioEffectManager.loadSavedCustomEffect(custom.id)
-                                Toast.makeText(context, "已启用：${custom.name}", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(custom.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(if (isSelected) "使用中 · 点此编辑" else "自制均衡", color = ConceptMintAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-        if (matchedOfficial.isNotEmpty()) {
-            item(key = "search_off_hdr") {
-                SectionMiniHeader(title = "官方社区与耳机 (${matchedOfficial.size})", actionLabel = null, onAction = null)
-            }
-            val rows = matchedOfficial.chunked(columns)
-            items(rows, key = { row -> "so_" + row.joinToString("_") { it.effectId } }) { row ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { item ->
-                        val isSelected = state.isEnabled &&
-                            state.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
-                            state.activeOfficialEffect?.effectId == item.effectId
-                        OfficialEffectCard(
-                            item = item,
-                            isSelected = isSelected,
-                            isLoading = state.loadingOfficialAssetId == item.effectId,
-                            isFavorite = favIds.contains(item.effectId),
-                            onClick = {
-                                if (!isSelected) {
-                                    AudioEffectManager.selectOfficialEffect(context, item)
-                                }
-                            },
-                            onToggleFavorite = { AudioEffectManager.toggleFavoriteOfficialEffect(item) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                }
-            }
-        }
-        if (matchedPresets.isNotEmpty()) {
-            item(key = "search_pre_hdr") {
-                SectionMiniHeader(title = "离线精调预设 (${matchedPresets.size})", actionLabel = null, onAction = null)
-            }
-            val rows = matchedPresets.chunked(columns)
-            items(rows, key = { row -> "sp_" + row.joinToString("_") { it.name } }) { row ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { preset ->
-                        val isSelected = state.isEnabled &&
-                            state.activeSourceType == SoundEffectSourceType.BUILTIN_PRESET &&
-                            state.currentPreset == preset
-                        ViperEffectPresetCard(
-                            preset = preset,
-                            onlineDesc = null,
-                            isSelected = isSelected,
-                            onClick = {
-                                if (!isSelected) {
-                                    AudioEffectManager.setPreset(preset)
-                                    Toast.makeText(context, "已启用：${preset.label}", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(columns - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                }
-            }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accentColor else accentColor.copy(alpha = 0.78f),
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
 
 @Composable
-private fun SectionMiniHeader(
+private fun ConsoleSectionHeader(
     title: String,
-    actionLabel: String?,
-    onAction: (() -> Unit)?
+    accentColor: Color,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 2.dp),
+            .padding(top = 2.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(width = 3.dp, height = 13.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+            )
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+        }
         if (!actionLabel.isNullOrBlank()) {
             Text(
                 text = actionLabel,
-                color = if (onAction != null) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (onAction != null) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 softWrap = false,
                 maxLines = 1,
                 modifier = if (onAction != null) {
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .softClickable(onClick = onAction)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 } else Modifier
@@ -1940,259 +1698,10 @@ private fun SectionMiniHeader(
     }
 }
 
-@Composable
-private fun LoadingInlineCard(text: String) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = conceptFloatingCardColor(),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = ConceptPrimary
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = text,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.5.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun EmptyRetryCard(
-    title: String,
-    actionText: String,
-    onAction: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = conceptFloatingCardColor(),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.5.sp
-            )
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = ConceptPrimary.copy(alpha = 0.14f),
-                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp), onClick = onAction)
-            ) {
-                Text(
-                    text = actionText,
-                    color = ConceptPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OfficialEffectCard(
-    item: OfficialSoundEffectItem,
-    isSelected: Boolean,
-    isLoading: Boolean,
-    isFavorite: Boolean,
-    onClick: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isDark = LocalIsDarkTheme.current
-    val cardBg = conceptFloatingCardColor()
-    val primaryText = MaterialTheme.colorScheme.onSurface
-    val subText = MaterialTheme.colorScheme.onSurfaceVariant
-
-    val accent = when (item.sourceCategory) {
-        OfficialEffectSourceCategory.EARPHONE_COMMON,
-        OfficialEffectSourceCategory.EARPHONE_BRAND -> ConceptCyanAccent
-        OfficialEffectSourceCategory.COMMUNITY -> when (item.tagName) {
-            "重低音" -> ConceptCoralAccent
-            "环绕" -> ConceptCyanAccent
-            "人声" -> ConceptVioletAccent
-            "设备模拟" -> VipGold
-            else -> ConceptPrimary
-        }
-    }
-    val fallbackIcon = when (item.sourceCategory) {
-        OfficialEffectSourceCategory.EARPHONE_COMMON,
-        OfficialEffectSourceCategory.EARPHONE_BRAND -> Icons.Rounded.Headphones
-        OfficialEffectSourceCategory.COMMUNITY -> when (item.tagName) {
-            "重低音" -> Icons.Rounded.Speaker
-            "环绕" -> Icons.Rounded.SurroundSound
-            "人声" -> Icons.Rounded.RecordVoiceOver
-            "设备模拟" -> Icons.Rounded.Album
-            else -> Icons.Rounded.GraphicEq
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (isSelected) accent.copy(alpha = if (isDark) 0.22f else 0.14f) else cardBg,
-        contentColor = primaryText,
-        modifier = modifier.softCardClickable(shape = RoundedCornerShape(18.dp), onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(13.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accent.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = accent
-                        )
-                    } else if (item.iconUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = rememberOptimizedAsyncImageModel(rawUrl = item.iconUrl, sizePx = 112),
-                            contentDescription = item.name,
-                            contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.Low,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = fallbackIcon,
-                            contentDescription = item.name,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (isSelected) {
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = accent
-                        ) {
-                            Text(
-                                text = "使用中",
-                                color = Color(0xFF07111A),
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                softWrap = false,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.dp)
-                            )
-                        }
-                    } else {
-                        val badgeLabel = if (item.supportsIrsConvolution) "官方卷积" else "专属调音"
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = accent.copy(alpha = 0.12f)
-                        ) {
-                            Text(
-                                text = badgeLabel,
-                                color = accent,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                softWrap = false,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (isFavorite) "取消收藏" else "收藏音效",
-                            tint = if (isFavorite) ConceptCoralAccent else subText.copy(alpha = 0.7f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = item.name,
-                color = if (isSelected) accent else primaryText,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-                text = item.description,
-                color = subText,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                maxLines = 2,
-                minLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = item.usageText,
-                    color = subText.copy(alpha = 0.85f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (item.tagName.isNotBlank()) {
-                    Text(
-                        text = item.tagName,
-                        color = accent.copy(alpha = 0.85f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-    }
-}
-
+/**
+ * 复刻原版（`d4c1feb`）高质感流派色块预设卡片：
+ * 34dp 圆角流派色块图标 + 右上「使用中」/ 声学单标签 + 粗黑标题 + 双行精炼描述。
+ */
 @Composable
 private fun ViperEffectPresetCard(
     preset: EffectPreset,
@@ -2267,7 +1776,7 @@ private fun ViperEffectPresetCard(
                     ) {
                         Text(
                             text = "使用中",
-                            color = Color(0xFF0A1018),
+                            color = resolveContrastInkOnAccent(catAccent),
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             softWrap = false,
@@ -2313,6 +1822,222 @@ private fun ViperEffectPresetCard(
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * 与原版 `ViperEffectPresetCard` 同源视觉语言的官方社区 / 耳机适配卡片：
+ * 34dp 封面/品牌色块图标 + 流派专属色 + 右上「使用中」/ 收藏红心 + 粗黑标题 + 双行简述。
+ */
+@Composable
+private fun OfficialViperEffectCard(
+    item: OfficialSoundEffectItem,
+    isSelected: Boolean,
+    isLoading: Boolean,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    val cardBg = conceptFloatingCardColor()
+    val primaryText = MaterialTheme.colorScheme.onSurface
+    val subText = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = remember(item.sourceCategory, item.tagName) { officialEffectAccentColor(item) }
+
+    val fallbackIcon = when (item.sourceCategory) {
+        OfficialEffectSourceCategory.EARPHONE_COMMON,
+        OfficialEffectSourceCategory.EARPHONE_BRAND -> Icons.Rounded.Headphones
+        OfficialEffectSourceCategory.COMMUNITY -> Icons.Rounded.GraphicEq
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (isSelected) accent.copy(alpha = if (isDark) 0.22f else 0.15f) else cardBg,
+        contentColor = primaryText,
+        modifier = modifier.softCardClickable(shape = RoundedCornerShape(18.dp), onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accent
+                        )
+                    } else if (item.iconUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = rememberOptimizedAsyncImageModel(rawUrl = item.iconUrl, sizePx = 112),
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.Low,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = fallbackIcon,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isSelected) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accent
+                        ) {
+                            Text(
+                                text = "使用中",
+                                color = resolveContrastInkOnAccent(accent),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (item.tagName.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = accent.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = item.tagName,
+                                color = accent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isFavorite) "取消收藏" else "收藏音效",
+                            tint = if (isFavorite) ConceptCoralAccent else subText.copy(alpha = 0.55f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = item.name,
+                color = if (isSelected) accent else primaryText,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            val subtitleText = item.description.ifBlank { item.usageText }
+            Text(
+                text = subtitleText,
+                color = subText,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                maxLines = 2,
+                minLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun LoadingInlineCard(text: String) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = conceptFloatingCardColor(),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = ConceptPrimary
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = text,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyRetryCard(
+    title: String,
+    actionText: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = conceptFloatingCardColor(),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp
+            )
+            Surface(
+                shape = CircleShape,
+                color = ConceptPrimary.copy(alpha = 0.14f),
+                modifier = Modifier.softCardClickable(shape = CircleShape, onClick = onAction)
+            ) {
+                Text(
+                    text = actionText,
+                    color = ConceptPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
         }
     }
 }

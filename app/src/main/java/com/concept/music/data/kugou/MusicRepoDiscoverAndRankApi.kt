@@ -90,9 +90,26 @@ internal suspend fun MusicApiRepository.dailyRecommendImpl(): List<Song> {
     return fallbackSongs?.songs ?: emptyList()
 }
 
-private val NON_PLAYABLE_SHELL_RANK_IDS = setOf(33911, 67149, 82754, 44687)
-// custom_type = 11 包含 3 个可播官方原创榜（124354/115076/108338，40~100 首），4 个真壳榜已由 NON_PLAYABLE_SHELL_RANK_IDS 精确排除
-private val NON_PLAYABLE_SHELL_CUSTOM_TYPES = setOf(5, 8, 16)
+private val NON_PLAYABLE_SHELL_RANK_IDS = setOf(33911, 67149, 82754, 44687, 195303, 141931)
+// custom_type = 11 包含 3 个可播官方原创榜（124354/115076/108338，40~100 首），其余 5/8/16/17/18 为 H5/小程序/铃声/实体销量纯壳榜
+private val NON_PLAYABLE_SHELL_CUSTOM_TYPES = setOf(5, 8, 16, 17, 18)
+
+internal fun isExcludedNonPlayableRank(
+    rankId: Int,
+    rankName: String,
+    customType: Int = 0,
+    apiRankTypeRaw: Int = 1,
+    hasPreviewSongs: Boolean = true,
+    jumpUrl: String = ""
+): Boolean {
+    val cleanName = rankName.trim()
+    if (cleanName.isBlank()) return true
+    if (cleanName.contains("听书") || cleanName.contains("有声书")) return true
+    if (rankId in NON_PLAYABLE_SHELL_RANK_IDS) return true
+    if (customType in NON_PLAYABLE_SHELL_CUSTOM_TYPES) return true
+    if (apiRankTypeRaw == 0 && !hasPreviewSongs && jumpUrl.isNotBlank()) return true
+    return false
+}
 private const val HIGH_FREQ_RANK_VOL_TTL_MS = 3L * 60L * 1000L
 private const val STANDARD_RANK_VOL_TTL_MS = 30L * 60L * 1000L
 
@@ -324,10 +341,15 @@ private fun MusicApiRepository.parseRankItemsFromArray(
         val jumpUrl = (o.text("jump_url") ?: "").trim()
         val songsArr = o.arr("songinfo") ?: o.arr("songs")
         val hasPreviewSongs = songsArr != null && songsArr.size() > 0
-        // 过滤无歌曲流的 H5/小程序/铃声纯跳转壳榜（避免点进展示 0 首空列表）
-        if (id in NON_PLAYABLE_SHELL_RANK_IDS ||
-            customType in NON_PLAYABLE_SHELL_CUSTOM_TYPES ||
-            (apiRankTypeRaw == 0 && !hasPreviewSongs && jumpUrl.isNotBlank())
+        // 过滤无歌曲流的 H5/小程序/铃声/实体销量壳榜以及非音乐听书榜（避免点进展示 0 首空列表）
+        if (isExcludedNonPlayableRank(
+                rankId = id,
+                rankName = name,
+                customType = customType,
+                apiRankTypeRaw = apiRankTypeRaw,
+                hasPreviewSongs = hasPreviewSongs,
+                jumpUrl = jumpUrl
+            )
         ) {
             return@mapNotNull null
         }
@@ -513,15 +535,34 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
     )
     val baseList = if (sortedRawRanks.isNotEmpty()) sortedRawRanks else defaultRanks()
 
-    // 仅对前 4 个核心展示榜单在缺失预览曲目时按需补全，避免首屏并发数十个请求拖慢加载速度
-    baseList.mapIndexed { idx, item ->
+    // 对缺失 1/2/3 首预览曲目的可播榜单（如特色热榜下的华语流行音乐原创榜 / Vemus原创榜 / 中国原创音乐榜）
+    // 按需并发轻量补齐前 3 首预览（上限 8 个避免首屏请求过多）
+    val missingPreviewIds = baseList
+        .asSequence()
+        .filter { it.topSongsPreview.isEmpty() }
+        .take(8)
+        .map { it.rankId }
+        .toHashSet()
+
+    baseList.map { item ->
         async {
-            if (idx < 4 && item.topSongsPreview.isEmpty()) {
-                val liveTop = suspendRunCatching { rankSongs(item.rankId, page = 1, pageSize = 5, enrichPrivilege = false) }
-                    .getOrDefault(emptyList())
+            if (item.rankId in missingPreviewIds) {
+                val liveTop = suspendRunCatching {
+                    rankSongs(
+                        rankId = item.rankId,
+                        page = 1,
+                        pageSize = 5,
+                        enrichPrivilege = false,
+                        apiRankType = item.apiRankType
+                    )
+                }.getOrDefault(emptyList())
                 if (liveTop.isNotEmpty()) {
-                    val previewLines = liveTop.take(3).mapIndexed { i, s ->
-                        "${i + 1}. ${s.title} - ${s.artist}"
+                    val previewLines = liveTop.take(3).map { s ->
+                        if (s.artist.isNotBlank() && !s.title.contains(s.artist)) {
+                            "${s.title} - ${s.artist}"
+                        } else {
+                            s.title
+                        }
                     }
                     val liveCover = liveTop.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
                     item.copy(

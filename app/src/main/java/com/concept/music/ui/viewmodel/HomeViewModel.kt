@@ -574,7 +574,15 @@ class HomeViewModel : ViewModel() {
                 }
                 if (accountGeneration.get() == expectedGen && accountState.value.currentId == userId) {
                     if (_ranks.value.isEmpty() && cachedRanks.isNotEmpty()) {
-                        _ranks.value = cachedRanks
+                        val sanitizedRanks = cachedRanks.filterNot { item ->
+                            com.concept.music.data.kugou.isExcludedNonPlayableRank(
+                                rankId = item.rankId,
+                                rankName = item.rankName
+                            )
+                        }
+                        if (sanitizedRanks.isNotEmpty()) {
+                            _ranks.value = sanitizedRanks
+                        }
                     }
                     if (_fmChannels.value.isEmpty() && cachedChannels.isNotEmpty()) {
                         _fmChannels.value = cachedChannels

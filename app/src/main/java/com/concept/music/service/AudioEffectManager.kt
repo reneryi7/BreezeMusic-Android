@@ -11,6 +11,7 @@ import com.concept.music.data.kugou.fetchCommonEarphoneEffect
 import com.concept.music.data.kugou.fetchCommunitySoundEffects
 import com.concept.music.data.kugou.fetchEarphoneBrandModels
 import com.concept.music.data.kugou.fetchHotEarphoneBrands
+import com.concept.music.data.kugou.fetchHotOfficialEarphoneEffects
 import com.concept.music.data.vip.VipManager
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -287,26 +288,28 @@ object AudioEffectManager {
     }
 
     /**
-     * 并发加载官方「通用耳机」与「热门耳机品牌」目录，并自动预热首位热门品牌型号列表
+     * 并发加载官方「通用耳机」「热门耳机榜单」与「热门耳机品牌」目录，并预热首位品牌型号列表
      */
     fun loadEarphoneCatalog(force: Boolean = false) {
         val cur = _state.value
         if (cur.loadingEarphoneCatalog) return
-        if (!force && cur.hotEarphoneBrands.isNotEmpty() && cur.commonEarphoneEffect != null) return
+        if (!force && cur.hotEarphoneBrands.isNotEmpty() && cur.hotEarphoneEffects.isNotEmpty() && cur.commonEarphoneEffect != null) return
 
         ioScope.launch {
             _state.update { it.copy(loadingEarphoneCatalog = true) }
-            val (commonItem, brands) = runCatching {
+            val (commonItem, hotModels, brands) = runCatching {
                 coroutineScope {
                     val commonDef = async { runCatching { VipManager.music.fetchCommonEarphoneEffect() }.getOrNull() }
-                    val brandsDef = async { runCatching { VipManager.music.fetchHotEarphoneBrands(limit = 18) }.getOrDefault(emptyList()) }
-                    commonDef.await() to brandsDef.await()
+                    val hotModelsDef = async { runCatching { VipManager.music.fetchHotOfficialEarphoneEffects(limit = 32) }.getOrDefault(emptyList()) }
+                    val brandsDef = async { runCatching { VipManager.music.fetchHotEarphoneBrands(limit = 24) }.getOrDefault(emptyList()) }
+                    Triple(commonDef.await(), hotModelsDef.await(), brandsDef.await())
                 }
-            }.getOrDefault(null to emptyList())
+            }.getOrDefault(Triple(null, emptyList(), emptyList()))
 
             _state.update { st ->
                 st.copy(
                     commonEarphoneEffect = commonItem ?: st.commonEarphoneEffect,
+                    hotEarphoneEffects = if (hotModels.isNotEmpty()) hotModels else st.hotEarphoneEffects,
                     hotEarphoneBrands = if (brands.isNotEmpty()) brands else st.hotEarphoneBrands,
                     loadingEarphoneCatalog = false
                 )
@@ -335,7 +338,7 @@ object AudioEffectManager {
                     brandId = brand.brandId,
                     brandName = brand.brandName,
                     page = 1,
-                    pageSize = 30
+                    pageSize = 100
                 )
             }.getOrDefault(emptyList())
             _state.update { st ->
@@ -2287,6 +2290,7 @@ object AudioEffectManager {
                 communityPage = cur.communityPage,
                 communityHasMore = cur.communityHasMore,
                 commonEarphoneEffect = cur.commonEarphoneEffect,
+                hotEarphoneEffects = cur.hotEarphoneEffects,
                 hotEarphoneBrands = cur.hotEarphoneBrands,
                 earphoneModelsByBrand = cur.earphoneModelsByBrand
             )

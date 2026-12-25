@@ -125,7 +125,6 @@ fun ArtistDetailScreen(
     onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onShufflePlay: ((List<Song>, String) -> Unit)? = null,
-    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     onAlbumClick: (String) -> Unit = {},
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
@@ -860,9 +859,6 @@ fun ArtistDetailScreen(
                                                             }
                                                         }
                                                     } else null,
-                                                    onQueueNextAll = if (filteredSongs.isNotEmpty() && onPlayNextBatch != null) {
-                                                        { onPlayNextBatch(filteredSongs) }
-                                                    } else null,
                                                     onSelectSort = { reloadSongsBySort(it) }
                                                 )
                                             }
@@ -1145,6 +1141,8 @@ fun ArtistDetailScreen(
                                                 selectedTab = selectedTab,
                                                 songSearchQuery = songSearchQuery,
                                                 onSongSearchQueryChange = { songSearchQuery = it },
+                                                searchExpanded = artistSearchExpanded,
+                                                onSearchExpandedChange = { artistSearchExpanded = it },
                                                 filteredSongs = filteredSongs,
                                                 sortMethod = sortMethod,
                                                 onPlayAll = {
@@ -1152,6 +1150,15 @@ fun ArtistDetailScreen(
                                                         playFromArtist(filteredSongs.first(), filteredSongs)
                                                     }
                                                 },
+                                                onShufflePlay = if (filteredSongs.isNotEmpty()) {
+                                                    {
+                                                        if (onShufflePlay != null) {
+                                                            onShufflePlay(filteredSongs, artistSourceKey)
+                                                        } else {
+                                                            playFromArtist(filteredSongs.random(), filteredSongs)
+                                                        }
+                                                    }
+                                                } else null,
                                                 onSelectSort = { reloadSongsBySort(it) }
                                             )
                                         }

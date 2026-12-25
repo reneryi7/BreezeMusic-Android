@@ -643,6 +643,7 @@ data class AudioEffectState(
     val communityHasMore: Boolean = true,
     val loadingCommunityEffects: Boolean = false,
     val commonEarphoneEffect: OfficialSoundEffectItem? = null,
+    val hotEarphoneEffects: List<OfficialSoundEffectItem> = emptyList(),
     val hotEarphoneBrands: List<OfficialEarphoneBrand> = emptyList(),
     val earphoneModelsByBrand: Map<Int, List<OfficialSoundEffectItem>> = emptyMap(),
     val loadingEarphoneCatalog: Boolean = false,

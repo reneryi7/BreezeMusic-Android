@@ -6,8 +6,44 @@ import com.concept.music.service.OfficialSoundEffectItem
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private val HOT_EARPHONE_MODEL_KEYWORDS = listOf(
+    "airpods pro",
+    "airpods",
+    "earpods",
+    "freebuds 3",
+    "freebuds pro",
+    "freebuds 6i",
+    "xiaomi buds",
+    "redmi buds 6",
+    "redmi buds 5",
+    "vivo tws 4",
+    "vivo tws 3",
+    "oppo enco",
+    "wh-1000xm",
+    "wf-1000xm",
+    "mdr 1000x",
+    "oppo通用",
+    "vivo通用",
+    "ie80",
+    "cx 300s",
+    "qc35",
+    "solo3"
+)
+
+private fun isNonEarphoneAccessoryName(name: String): Boolean {
+    return name.contains("音箱") || name.contains("音响") || name.contains("平板")
+}
+
+private fun resolveHotEarphonePriority(name: String): Int {
+    val lower = name.trim().lowercase(Locale.ROOT)
+    val idx = HOT_EARPHONE_MODEL_KEYWORDS.indexOfFirst { lower.contains(it) }
+    return if (idx >= 0) idx else 999
+}
 
 private val HOT_EARPHONE_BRAND_PRIORITY = mapOf(
     "apple" to 1,
@@ -208,9 +244,105 @@ suspend fun MusicApiRepository.fetchCommonEarphoneEffect(): OfficialSoundEffectI
 }
 
 /**
+ * 拉取酷狗官方热门耳机音效榜单 (`/ocean/v6/sound/list?classify=6`)：
+ * - 并发融合「热度排行 `sort=3`」（含 AirPods / AirPods Pro / EarPods / FREEBUDS 3 / OPPO通用 / VIVO通用 等千万级热门型号）
+ *   与「最新旗舰 `sort=4`」（含 Xiaomi Buds 5 / REDMI Buds 6 Pro / vivo TWS 4 / HUAWEI FreeBuds 6i / OPPO Enco R4 等）；
+ * - 自动过滤无 `.irs`/`.vpf` 的空壳条目及非耳机音箱/平板条目，清晰标注原生 FFT 卷积与官方型号校准。
+ */
+suspend fun MusicApiRepository.fetchHotOfficialEarphoneEffects(
+    limit: Int = 32
+): List<OfficialSoundEffectItem> = withContext(Dispatchers.IO) {
+    val session = accounts.context()?.session
+    suspend fun queryClassify6(sort: Int, pageSize: Int): List<OfficialSoundEffectItem> {
+        val resp = transport.call(
+            path = "/ocean/v6/sound/list",
+            method = "GET",
+            session = session,
+            query = linkedMapOf(
+                "super_vip" to "1",
+                "sound_ver" to "2",
+                "page" to "1",
+                "pagesize" to pageSize.coerceIn(1, 50).toString(),
+                "apiver" to "3",
+                "classify" to "6",
+                "plat" to "2",
+                "privilege" to "1",
+                "sort" to sort.toString()
+            ),
+            idempotent = true
+        )
+        val rawArray = resp.body.arr("data") ?: resp.data.arr("data") ?: resp.data.arr("list")
+        return buildList {
+            rawArray?.forEach { el ->
+                if (!el.isJsonObject) return@forEach
+                val obj = el.asJsonObject
+                val id = obj.text("id") ?: obj.text("mode_id") ?: return@forEach
+                val name = (obj.text("name") ?: obj.text("mode_name") ?: "").trim()
+                if (name.isBlank() || name == "通用耳机" || isNonEarphoneAccessoryName(name)) return@forEach
+
+                val irsUrls = collectAssetUrlList(obj.text("sound"), obj.arr("sound_bk"))
+                val vpfUrls = collectAssetUrlList(obj.text("vpf"), obj.arr("vpf_bk"))
+                if (irsUrls.isEmpty() && vpfUrls.isEmpty()) return@forEach
+
+                val userCount = obj.number("user_count") ?: obj.number("use_count") ?: 0
+                val rawIntro = (obj.text("intro") ?: obj.text("desc") ?: "").trim()
+                    .takeIf { it.isNotBlank() && it != "0" }.orEmpty()
+                val iconUrl = (obj.text("icon_url") ?: obj.text("playlist_v20_icon") ?: "").trim()
+                val usage = if (userCount > 0) formatEffectUseCountText(userCount) else "官方新款适配"
+                val desc = rawIntro.ifBlank {
+                    if (irsUrls.isNotEmpty()) "官方原生 FFT 卷积校准 · $usage"
+                    else "官方专属频率校准 · $usage"
+                }
+
+                add(
+                    OfficialSoundEffectItem(
+                        effectId = "hot_earphone_$id",
+                        name = name,
+                        description = desc,
+                        authorName = "酷狗声学实验室",
+                        userCount = userCount,
+                        usageText = usage,
+                        tagName = if (irsUrls.isNotEmpty()) "FFT 卷积" else "热门耳机",
+                        labels = listOf(if (irsUrls.isNotEmpty()) "FFT 卷积" else "专属调音"),
+                        iconUrl = iconUrl,
+                        sourceCategory = OfficialEffectSourceCategory.EARPHONE_BRAND,
+                        brandName = "热门耳机",
+                        irsUrls = irsUrls,
+                        vpfUrls = vpfUrls
+                    )
+                )
+            }
+        }
+    }
+
+    val (hotList, latestList) = coroutineScope {
+        val hotDef = async { runCatching { queryClassify6(sort = 3, pageSize = 40) }.getOrDefault(emptyList()) }
+        val latestDef = async { runCatching { queryClassify6(sort = 4, pageSize = 24) }.getOrDefault(emptyList()) }
+        hotDef.await() to latestDef.await()
+    }
+
+    val mergedByName = LinkedHashMap<String, OfficialSoundEffectItem>()
+    for (item in hotList + latestList) {
+        val key = item.name.trim().lowercase(Locale.ROOT)
+        val existing = mergedByName[key]
+        if (existing == null || (existing.irsUrls.isEmpty() && item.irsUrls.isNotEmpty())) {
+            mergedByName[key] = item
+        }
+    }
+
+    mergedByName.values
+        .sortedWith(
+            compareBy<OfficialSoundEffectItem> { resolveHotEarphonePriority(it.name) }
+                .thenByDescending { it.userCount }
+                .thenByDescending { if (it.irsUrls.isNotEmpty()) 1 else 0 }
+        )
+        .take(limit.coerceIn(1, 50))
+}
+
+/**
  * 拉取热门耳机品牌列表 (`http://mobilecdngz.kugou.com/api/v5/earphone/get_brand`)，按主流常用品牌精选排序。
  */
-suspend fun MusicApiRepository.fetchHotEarphoneBrands(limit: Int = 18): List<OfficialEarphoneBrand> = withContext(Dispatchers.IO) {
+suspend fun MusicApiRepository.fetchHotEarphoneBrands(limit: Int = 24): List<OfficialEarphoneBrand> = withContext(Dispatchers.IO) {
     val resp = transport.callAdvanced(
         path = "/api/v5/earphone/get_brand",
         host = "http://mobilecdngz.kugou.com",
@@ -219,7 +351,7 @@ suspend fun MusicApiRepository.fetchHotEarphoneBrands(limit: Int = 18): List<Off
         query = linkedMapOf(
             "sort" to "1",
             "page" to "1",
-            "pagesize" to "50"
+            "pagesize" to "100"
         ),
         sign = false,
         includeDefaultParams = false,
@@ -248,17 +380,17 @@ suspend fun MusicApiRepository.fetchHotEarphoneBrands(limit: Int = 18): List<Off
         compareBy<OfficialEarphoneBrand> {
             HOT_EARPHONE_BRAND_PRIORITY[it.brandName.lowercase(Locale.ROOT)] ?: 999
         }.thenByDescending { it.modelCount }
-    ).take(limit.coerceIn(1, 30))
+    ).take(limit.coerceIn(1, 40))
 }
 
 /**
- * 拉取指定耳机品牌的型号专属音效列表 (`http://mobilecdngz.kugou.com/api/v5/earphone/get_model`)。
+ * 拉取指定耳机品牌的型号专属音效列表 (`http://mobilecdngz.kugou.com/api/v5/earphone/get_model`)，按主流旗舰与热度优先排序。
  */
 suspend fun MusicApiRepository.fetchEarphoneBrandModels(
     brandId: Int,
     brandName: String = "",
     page: Int = 1,
-    pageSize: Int = 30
+    pageSize: Int = 100
 ): List<OfficialSoundEffectItem> = withContext(Dispatchers.IO) {
     if (brandId <= 0) return@withContext emptyList()
     val resp = transport.callAdvanced(
@@ -269,7 +401,7 @@ suspend fun MusicApiRepository.fetchEarphoneBrandModels(
         query = linkedMapOf(
             "brand_id" to brandId.toString(),
             "page" to page.coerceAtLeast(1).toString(),
-            "pagesize" to pageSize.coerceIn(1, 50).toString()
+            "pagesize" to pageSize.coerceIn(1, 150).toString()
         ),
         sign = false,
         includeDefaultParams = false,
@@ -286,5 +418,9 @@ suspend fun MusicApiRepository.fetchEarphoneBrandModels(
                 )?.let(::add)
             }
         }
-    }
+    }.sortedWith(
+        compareBy<OfficialSoundEffectItem> { resolveHotEarphonePriority(it.name) }
+            .thenByDescending { if (it.irsUrls.isNotEmpty()) 1 else 0 }
+            .thenByDescending { it.userCount }
+    )
 }

@@ -2,32 +2,51 @@ package com.concept.music.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,8 +59,7 @@ import java.util.Locale
  * 全站独立详情页统一圆角与布局规范 Token
  */
 internal val DETAIL_HERO_COVER_CORNER: Dp = 20.dp
-internal val DETAIL_ACTION_PILL_CORNER: Dp = 14.dp
-internal val DETAIL_ACTION_PILL_HEIGHT: Dp = 38.dp
+internal val DETAIL_ACTION_PILL_HEIGHT: Dp = 40.dp
 
 /**
  * 复用 `CoverPaletteExtractor` 已有 0ms OKLab 内存缓存色，为歌单/专辑/歌手/榜单等独立详情页提取柔和氛围主色：
@@ -132,32 +150,33 @@ internal fun resolveContrastInkOnAccent(accentColor: Color): Color =
     if (accentColor.luminance() > 0.46f) Color(0xFF0E141B) else Color.White
 
 /**
- * 统一规范的主「播放全部」胶囊按钮
+ * 统一规范的主「播放全部」全圆角胶囊按钮
  */
 @Composable
 internal fun DetailPrimaryPlayAllPill(
     label: String = "播放全部",
     accentColor: Color = ConceptPrimary,
     enabled: Boolean = true,
+    height: Dp = DETAIL_ACTION_PILL_HEIGHT,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val containerColor = if (enabled) accentColor else accentColor.copy(alpha = 0.35f)
     val contentInk = resolveContrastInkOnAccent(accentColor)
     Surface(
-        shape = RoundedCornerShape(DETAIL_ACTION_PILL_CORNER),
+        shape = CircleShape,
         color = containerColor,
         contentColor = contentInk,
         modifier = modifier
-            .height(DETAIL_ACTION_PILL_HEIGHT)
+            .height(height)
             .softCardClickable(
-                shape = RoundedCornerShape(DETAIL_ACTION_PILL_CORNER),
+                shape = CircleShape,
                 enabled = enabled,
                 onClick = onClick
             )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -165,13 +184,13 @@ internal fun DetailPrimaryPlayAllPill(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
                 tint = contentInk,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
                 color = contentInk,
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 softWrap = false,
                 maxLines = 1
@@ -181,7 +200,79 @@ internal fun DetailPrimaryPlayAllPill(
 }
 
 /**
- * 统一规范的次级轻量胶囊按钮（用于随机播放 / 下一首插队 / 收藏 / 评论计数 / 分享）
+ * 统一规范的纯 UI 图标圆形「随机播放」按钮（无文字标签）
+ */
+@Composable
+internal fun DetailShuffleIconButton(
+    enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    containerColor: Color = conceptElevatedSurfaceColor(),
+    size: Dp = DETAIL_ACTION_PILL_HEIGHT,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val effectiveTint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        modifier = modifier
+            .size(size)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled,
+                onClick = onClick
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.Shuffle,
+                contentDescription = "随机播放",
+                tint = effectiveTint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 统一规范的纯 UI 图标圆形主播放按钮（用于榜单头部右上等开放布局）
+ */
+@Composable
+internal fun DetailCircularPlayButton(
+    accentColor: Color = ConceptPrimary,
+    enabled: Boolean = true,
+    size: Dp = 42.dp,
+    contentDescription: String = "播放全部",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (enabled) accentColor else accentColor.copy(alpha = 0.35f)
+    val contentInk = resolveContrastInkOnAccent(accentColor)
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentInk,
+        modifier = modifier
+            .size(size)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled,
+                onClick = onClick
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = contentDescription,
+                tint = contentInk,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 统一规范的次级圆形/胶囊动作按钮（用于收藏 / 评论计数 / 分享 / 编辑，支持纯图标或图标+短数字）
  */
 @Composable
 internal fun DetailSecondaryActionPill(
@@ -190,24 +281,26 @@ internal fun DetailSecondaryActionPill(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     containerColor: Color = conceptElevatedSurfaceColor(),
     enabled: Boolean = true,
+    height: Dp = DETAIL_ACTION_PILL_HEIGHT,
     contentDescription: String = label.orEmpty(),
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val effectiveTint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+    val iconOnly = label.isNullOrBlank()
     Surface(
-        shape = RoundedCornerShape(DETAIL_ACTION_PILL_CORNER),
+        shape = CircleShape,
         color = containerColor,
         modifier = modifier
-            .height(DETAIL_ACTION_PILL_HEIGHT)
+            .then(if (iconOnly) Modifier.size(height) else Modifier.height(height))
             .softCardClickable(
-                shape = RoundedCornerShape(DETAIL_ACTION_PILL_CORNER),
+                shape = CircleShape,
                 enabled = enabled,
                 onClick = onClick
             )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (label.isNullOrBlank()) 10.dp else 11.dp),
+            modifier = Modifier.padding(horizontal = if (iconOnly) 0.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -215,12 +308,12 @@ internal fun DetailSecondaryActionPill(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = effectiveTint,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(18.dp)
             )
-            if (!label.isNullOrBlank()) {
+            if (!iconOnly) {
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = label,
+                    text = label!!,
                     color = effectiveTint,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -353,4 +446,504 @@ internal fun formatCompactBadgeCount(count: Int): String = when {
     count >= 10_000 -> String.format(Locale.US, "%.1fw", count / 10_000f)
     count >= 1_000 -> String.format(Locale.US, "%.1fk", count / 1_000f)
     else -> count.toString()
+}
+
+/**
+ * 详情页多色封面色板状态（供沉浸式歌单头、专辑炫彩唱片及标题区渐变在绘制阶段零重组读取）
+ */
+@Stable
+internal class DetailCoverPaletteState(
+    val dominant: State<Color>,
+    val secondary: State<Color>,
+    val tertiary: State<Color>,
+    val immersiveTop: State<Color>,
+    val immersiveBottom: State<Color>
+)
+
+@Composable
+internal fun rememberDetailCoverPalette(
+    coverUrl: String?,
+    fallbackDominant: Color = ConceptPrimary,
+    fallbackSecondary: Color = ConceptCyanAccent,
+    fallbackTertiary: Color = ConceptVioletAccent
+): DetailCoverPaletteState {
+    val context = LocalContext.current
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val normalizedKey = coverUrl?.trim().orEmpty()
+
+    var targetPalette by remember(normalizedKey, fallbackDominant, fallbackSecondary, fallbackTertiary) {
+        val sync = if (normalizedKey.isNotEmpty()) resolveCachedCoverPaletteSync(normalizedKey) else null
+        mutableStateOf(sync)
+    }
+
+    LaunchedEffect(normalizedKey, fallbackDominant, fallbackSecondary, fallbackTertiary) {
+        if (normalizedKey.isEmpty()) {
+            targetPalette = null
+            return@LaunchedEffect
+        }
+        val sync = resolveCachedCoverPaletteSync(normalizedKey)
+        if (sync != null) {
+            targetPalette = sync
+            return@LaunchedEffect
+        }
+        targetPalette = extractCoverMeshColors(context, normalizedKey)
+    }
+
+    val animMs = if (reducedMotion) 80 else 280
+    val dominant = animateColorAsState(
+        targetValue = targetPalette?.dominantAccent ?: fallbackDominant,
+        animationSpec = tween(animMs),
+        label = "detailPaletteDominant"
+    )
+    val secondary = animateColorAsState(
+        targetValue = targetPalette?.secondaryAccent ?: fallbackSecondary,
+        animationSpec = tween(animMs),
+        label = "detailPaletteSecondary"
+    )
+    val tertiary = animateColorAsState(
+        targetValue = targetPalette?.tertiaryAccent ?: fallbackTertiary,
+        animationSpec = tween(animMs),
+        label = "detailPaletteTertiary"
+    )
+    val immersiveTop = animateColorAsState(
+        targetValue = targetPalette?.immersiveTopColor ?: fallbackDominant,
+        animationSpec = tween(animMs),
+        label = "detailPaletteImmersiveTop"
+    )
+    val immersiveBottom = animateColorAsState(
+        targetValue = targetPalette?.immersiveBottomColor ?: fallbackDominant,
+        animationSpec = tween(animMs),
+        label = "detailPaletteImmersiveBottom"
+    )
+
+    return remember(dominant, secondary, tertiary, immersiveTop, immersiveBottom) {
+        DetailCoverPaletteState(
+            dominant = dominant,
+            secondary = secondary,
+            tertiary = tertiary,
+            immersiveTop = immersiveTop,
+            immersiveBottom = immersiveBottom
+        )
+    }
+}
+
+/**
+ * 左上角滚动渐显 + 超长横向丝滑跑马灯标题（歌单/专辑共用）：
+ * - 封面尚在视野内时完全隐身（`visible = false`）；下滑后以零重组 `graphicsLayer` 柔顺上浮淡显；
+ * - 通过 `rememberTextMeasurer` 精确判定是否真正溢出可用宽度：短标题零遮罩静止呈现，长标题启用
+ *   `basicMarquee` + `CompositingStrategy.Offscreen` + `BlendMode.DstIn` 双侧柔化淡出，并在后台/减弱动画时自动停帧。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DetailScrollRevealedMarqueeTitle(
+    title: String,
+    visible: Boolean,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val lifecycleStarted = rememberIsLifecycleStarted()
+    val revealProgressState = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 90 else 220,
+            easing = ConceptMotion.EmphasizedDecelerate
+        ),
+        label = "detailTopBarMarqueeReveal"
+    )
+
+    val textStyle = MaterialTheme.typography.titleMedium.copy(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 17.sp,
+        color = color,
+        textMotion = TextMotion.Animated
+    )
+    val textMeasurer = rememberTextMeasurer()
+
+    BoxWithConstraints(
+        modifier = modifier
+            .graphicsLayer {
+                val p = revealProgressState.value.coerceIn(0f, 1f)
+                alpha = p
+                translationY = if (reducedMotion) 0f else (1f - p) * 10.dp.toPx()
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val availableWidthPx = constraints.maxWidth
+        val measuredWidthPx = remember(title, textStyle.fontSize, textStyle.fontWeight) {
+            if (title.isEmpty()) 0
+            else textMeasurer.measure(
+                text = title,
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false
+            ).size.width
+        }
+        val isOverflowing = availableWidthPx > 0 && measuredWidthPx > availableWidthPx
+        val marqueeActive = visible && isOverflowing && lifecycleStarted && !reducedMotion
+
+        if (!isOverflowing) {
+            Text(
+                text = title,
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val leftFadePx = minOf(10.dp.toPx(), size.width * 0.14f)
+                        val rightFadePx = minOf(18.dp.toPx(), size.width * 0.22f)
+                        if (leftFadePx > 0f && marqueeActive) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black),
+                                    startX = 0f,
+                                    endX = leftFadePx
+                                ),
+                                topLeft = Offset.Zero,
+                                size = androidx.compose.ui.geometry.Size(leftFadePx, size.height),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                        if (rightFadePx > 0f) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startX = size.width - rightFadePx,
+                                    endX = size.width
+                                ),
+                                topLeft = Offset(size.width - rightFadePx, 0f),
+                                size = androidx.compose.ui.geometry.Size(rightFadePx, size.height),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                    }
+            ) {
+                Text(
+                    text = title,
+                    style = textStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.basicMarquee(
+                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
+                        delayMillis = 1500,
+                        initialDelayMillis = 850,
+                        velocity = 30.dp
+                    )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 详情页定宽向下延申简介浮窗（歌单 / 专辑共用）：
+ * - 基于无框双层柔影 `ConceptAnchoredPopup`，宽度固定不变，正文区随文字长度自然向下延申并在超长时平滑滚动；
+ * - 绝不触发布局重排或顶动上方封面。
+ */
+@Composable
+internal fun DetailIntroAnchoredPopup(
+    expanded: Boolean,
+    title: String,
+    metaLine: String,
+    introText: String,
+    accentColor: Color,
+    anchorOffsetY: Dp,
+    popupWidth: Dp,
+    onDismiss: () -> Unit
+) {
+    ConceptAnchoredPopup(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        width = popupWidth,
+        alignment = Alignment.TopCenter,
+        anchorOffsetY = anchorOffsetY,
+        transformOrigin = TransformOrigin(0.5f, 0.04f),
+        cornerRadius = 20.dp
+    ) { requestAnimatedDismiss ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { requestAnimatedDismiss(null) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭简介",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (metaLine.isNotBlank()) {
+                Text(
+                    text = metaLine,
+                    color = accentColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = introText.trim(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        lineHeight = 21.sp
+                    )
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 方案 A 居中主角圆形播放键（54~56dp 主题色微柔光大圆键）：
+ * 用于歌单页左·中·右对称排布的视觉重心，内置柔和双层投影、渐变质感光泽与对比度自适应前景。
+ */
+@Composable
+internal fun DetailCenterPlayOrbButton(
+    accentColor: Color,
+    secondaryAccentColor: Color = accentColor,
+    enabled: Boolean = true,
+    size: Dp = 54.dp,
+    contentDescription: String = "播放全部",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    val haptic = LocalHapticFeedback.current
+    val contentInk = resolveContrastInkOnAccent(accentColor)
+    val gradientEnd = remember(accentColor, secondaryAccentColor) {
+        lerp(accentColor, secondaryAccentColor, 0.34f)
+    }
+    val playBrush = remember(accentColor, gradientEnd, enabled) {
+        val alpha = if (enabled) 1f else 0.38f
+        Brush.linearGradient(
+            colors = listOf(accentColor.copy(alpha = alpha), gradientEnd.copy(alpha = alpha))
+        )
+    }
+    val haloAlpha = if (enabled) (if (isDark) 0.40f else 0.28f) else 0f
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawBehind {
+                if (haloAlpha > 0f) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accentColor.copy(alpha = haloAlpha), Color.Transparent),
+                            center = Offset(this.size.width * 0.5f, this.size.height * 0.56f),
+                            radius = this.size.maxDimension * 0.90f
+                        ),
+                        radius = this.size.maxDimension * 0.90f,
+                        center = Offset(this.size.width * 0.5f, this.size.height * 0.56f)
+                    )
+                }
+            }
+            .conceptSoftPopupShadow(
+                cornerRadius = size / 2,
+                isDark = isDark,
+                ambientAlphaMultiplier = if (enabled) 0.92f else 0.25f
+            )
+            .clip(CircleShape)
+            .background(playBrush)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = contentDescription,
+            tint = contentInk,
+            modifier = Modifier.size(size * 0.52f)
+        )
+    }
+}
+
+/**
+ * 方案 A 左右侧翼柔和轻胶囊按钮（无框浅雾底托 + 图标与精炼短字横向居中排布）：
+ * 用于歌单页左右对称的「收藏 / 编辑歌单」与「评论」，以及专辑页右侧「评论」。
+ */
+@Composable
+internal fun DetailSoftFlankPillButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+    enabled: Boolean = true,
+    height: Dp = 42.dp,
+    iconSize: Dp = 17.5.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    horizontalPadding: Dp = 14.dp,
+    iconSpacing: Dp = 6.dp,
+    contentDescription: String = label,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val effectiveTint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    val effectiveBg = if (enabled) containerColor else containerColor.copy(alpha = 0.5f)
+    Surface(
+        shape = CircleShape,
+        color = effectiveBg,
+        shadowElevation = 0.dp,
+        modifier = modifier
+            .height(height)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = effectiveTint,
+                modifier = Modifier.size(iconSize)
+            )
+            Spacer(modifier = Modifier.width(iconSpacing))
+            Text(
+                text = label,
+                color = effectiveTint,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+            )
+        }
+    }
+}
+
+/**
+ * 方案 A 舒展主题色渐变主播放大胶囊（用于专辑页 1.35:1 双键布局及无云端评论的纯本地自建歌单）
+ */
+@Composable
+internal fun DetailWidePrimaryPlayButton(
+    label: String = "播放全部",
+    accentColor: Color,
+    secondaryAccentColor: Color = accentColor,
+    enabled: Boolean = true,
+    height: Dp = 46.dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    val haptic = LocalHapticFeedback.current
+    val contentInk = resolveContrastInkOnAccent(accentColor)
+    val gradientEnd = remember(accentColor, secondaryAccentColor) {
+        lerp(accentColor, secondaryAccentColor, 0.32f)
+    }
+    val playBrush = remember(accentColor, gradientEnd, enabled) {
+        val alpha = if (enabled) 1f else 0.38f
+        Brush.linearGradient(
+            colors = listOf(accentColor.copy(alpha = alpha), gradientEnd.copy(alpha = alpha))
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .conceptSoftPopupShadow(
+                cornerRadius = height / 2,
+                isDark = isDark,
+                ambientAlphaMultiplier = if (enabled) 0.85f else 0.25f
+            )
+            .clip(CircleShape)
+            .background(playBrush)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = contentInk,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = contentInk,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
 }

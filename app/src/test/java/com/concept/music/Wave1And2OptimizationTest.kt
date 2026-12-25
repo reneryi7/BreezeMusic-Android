@@ -241,6 +241,7 @@ class Wave1And2OptimizationTest {
             .first { File(it, "app/src/main/java/com/concept/music/ui/theme/ColorOsFrostedGlass.kt").exists() }
         val files = listOf(
             "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt",
             "app/src/main/java/com/concept/music/ui/library/LocalMusicTabContent.kt",
             "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt",
             "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt"

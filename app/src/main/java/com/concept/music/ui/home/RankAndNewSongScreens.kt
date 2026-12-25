@@ -8,14 +8,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,9 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -35,15 +33,16 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
-import com.concept.music.ui.components.DETAIL_HERO_COVER_CORNER
-import com.concept.music.ui.components.DetailExpandableInlineSearchBar
-import com.concept.music.ui.components.DetailPrimaryPlayAllPill
-import com.concept.music.ui.components.DetailSecondaryActionPill
+import com.concept.music.ui.components.ConceptAnchoredPopup
+import com.concept.music.ui.components.DetailCircularPlayButton
+import com.concept.music.ui.components.DetailShuffleIconButton
 import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.detailAmbientHeaderWash
 import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.components.rememberProgressiveSongList
+import com.concept.music.ui.components.resolveContrastInkOnAccent
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
@@ -107,7 +106,6 @@ fun RankDetailScreen(
     onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onShufflePlay: ((List<Song>, String) -> Unit)? = null,
-    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {},
     onSubSheetOpenChanged: (Boolean) -> Unit = {}
@@ -120,19 +118,17 @@ fun RankDetailScreen(
     var volumesLoading by remember { mutableStateOf(false) }
     var showVolumePickerSheet by remember { mutableStateOf(false) }
     var isVolumeSheetDismissing by remember { mutableStateOf(false) }
-    var introExpanded by remember { mutableStateOf(false) }
+    var showIntroPopup by remember { mutableStateOf(false) }
     var rankSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var rankTrends by remember { mutableStateOf<Map<String, com.concept.music.data.model.RankSongTrend>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
-    var searchExpanded by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
     var showRankGridSheet by remember { mutableStateOf(false) }
     var isRankSubSheetDismissing by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedRankId) {
         selectedVolume = null
         volumeGroups = emptyList()
-        introExpanded = false
+        showIntroPopup = false
     }
     LaunchedEffect(showRankGridSheet) {
         if (showRankGridSheet) isRankSubSheetDismissing = false
@@ -178,9 +174,12 @@ fun RankDetailScreen(
                 // 避开页面进入转场动画前 280ms 窗口，保证路由切换满帧丝滑
                 kotlinx.coroutines.delay(280L)
             } else {
+                // 切榜未命中缓存时立即清空旧榜单曲目，彻底杜绝串榜残留上一张榜的歌曲
+                rankSongs = emptyList()
                 loading = true
             }
         } else {
+            rankSongs = emptyList()
             loading = true
             rankTrends = emptyMap()
         }
@@ -200,23 +199,15 @@ fun RankDetailScreen(
         if (fullBatch.isNotEmpty()) {
             rankSongs = fullBatch
             rankTrends = viewModel.getCachedRankTrends(selectedRankId, activeVolId ?: 0)
+        } else if (activeVolId != null || viewModel.getCachedRankSongs(selectedRankId).isEmpty()) {
+            rankSongs = emptyList()
         }
         loading = false
     }
 
-    val filteredSongs = remember(rankSongs, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) rankSongs
-        else rankSongs.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.artist.contains(q, ignoreCase = true) ||
-                it.album.contains(q, ignoreCase = true)
-        }
-    }
-
-    val rankSourceKey = remember(selectedRankId, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) "rank:$selectedRankId" else "rank:$selectedRankId:$q"
+    val rankSourceKey = remember(selectedRankId, selectedVolume?.volId) {
+        val vol = selectedVolume?.volId
+        if (vol != null && vol > 0) "rank:$selectedRankId:vol:$vol" else "rank:$selectedRankId"
     }
     val playFromRank: (Song, List<Song>) -> Unit = { song, list ->
         if (onSongClickWithSource != null) {
@@ -225,9 +216,9 @@ fun RankDetailScreen(
             onSongClick(song, list)
         }
     }
-    LaunchedEffect(rankSourceKey, filteredSongs) {
-        if (filteredSongs.isNotEmpty()) {
-            onSyncActiveQueue?.invoke(rankSourceKey, filteredSongs)
+    LaunchedEffect(rankSourceKey, rankSongs) {
+        if (rankSongs.isNotEmpty()) {
+            onSyncActiveQueue?.invoke(rankSourceKey, rankSongs)
         }
     }
 
@@ -252,15 +243,15 @@ fun RankDetailScreen(
             rankListState.firstVisibleItemIndex > 0 || rankListState.firstVisibleItemScrollOffset > 200
         }
     }
-    val showRankScrollTop by remember(filteredSongs.size) {
+    val showRankScrollTop by remember(rankSongs.size) {
         derivedStateOf {
             rankListState.firstVisibleItemIndex > 2 ||
                 (rankListState.firstVisibleItemIndex == 2 && rankListState.firstVisibleItemScrollOffset > 100)
         }
     }
-    val playingRankSongIndex = remember(filteredSongs, currentSong?.id, currentSong?.hash) {
+    val playingRankSongIndex = remember(rankSongs, currentSong?.id, currentSong?.hash) {
         if (currentSong == null) -1
-        else filteredSongs.indexOfFirst {
+        else rankSongs.indexOfFirst {
             it.id == currentSong.id || (currentSong.hash.isNotBlank() && currentSong.hash.equals(it.hash, ignoreCase = true))
         }
     }
@@ -276,17 +267,14 @@ fun RankDetailScreen(
     val rankBackdropState = rememberConceptBackdropState()
 
     val triggerRankShuffle: () -> Unit = {
-        if (filteredSongs.isNotEmpty()) {
+        if (rankSongs.isNotEmpty()) {
             if (onShufflePlay != null) {
-                onShufflePlay(filteredSongs, rankSourceKey)
+                onShufflePlay(rankSongs, rankSourceKey)
             } else {
-                playFromRank(filteredSongs.random(), filteredSongs)
+                playFromRank(rankSongs.random(), rankSongs)
             }
         }
     }
-    val triggerRankQueueNext: (() -> Unit)? = if (onPlayNextBatch != null) {
-        { if (filteredSongs.isNotEmpty()) onPlayNextBatch(filteredSongs) }
-    } else null
 
     Box(modifier = Modifier.fillMaxSize()) {
     ConceptStageBackground(
@@ -328,47 +316,31 @@ fun RankDetailScreen(
                         }
                     },
                     actions = {
-                        if (showCollapsedRankTitle && !rankAdaptive.useTwoPaneDetailLayout && filteredSongs.isNotEmpty()) {
+                        if (showCollapsedRankTitle && !rankAdaptive.useTwoPaneDetailLayout && rankSongs.isNotEmpty()) {
+                            val miniPlayInk = resolveContrastInkOnAccent(accentColor)
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                                 color = accentColor,
                                 modifier = Modifier
                                     .padding(end = 4.dp)
-                                    .softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                        playFromRank(filteredSongs.first(), filteredSongs)
+                                    .softCardClickable(shape = CircleShape) {
+                                        playFromRank(rankSongs.first(), rankSongs)
                                     }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
                                         contentDescription = "播放全部",
-                                        tint = Color.White,
+                                        tint = miniPlayInk,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(2.dp))
-                                    Text("播放", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("播放", color = miniPlayInk, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             }
-                        }
-                        IconButton(
-                            onClick = {
-                                if (searchExpanded) {
-                                    searchQuery = ""
-                                    searchExpanded = false
-                                } else {
-                                    searchExpanded = true
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (searchExpanded) "收起搜索" else "搜索榜单曲目",
-                                tint = if (searchExpanded || searchQuery.isNotBlank()) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                         var rankRefreshSpin by remember { mutableIntStateOf(0) }
                         IconButton(
@@ -425,13 +397,13 @@ fun RankDetailScreen(
                 quickSwitchRanks.indexOfFirst { it.rankId == currentRank.rankId }.coerceAtLeast(0)
             }
             val displayedRankSongs by rememberProgressiveSongList(
-                sourceSongs = filteredSongs,
+                sourceSongs = rankSongs,
                 listState = rankListState,
-                resetKey = "${selectedRankId}_$searchQuery",
+                resetKey = "${selectedRankId}_${selectedVolume?.volId ?: 0}",
                 initialBatchSize = 15,
                 microBatchSize = 10
             )
-            val latestFilteredRankSongs by rememberUpdatedState(filteredSongs)
+            val latestRankSongs by rememberUpdatedState(rankSongs)
             val curRankPlayingId = currentSong?.id
             val curRankPlayingHash = currentSong?.hash.orEmpty()
             val rankSwitchAnimMod = rememberCategorySwitchGraphicModifier(
@@ -468,32 +440,41 @@ fun RankDetailScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(144.dp)
-                                    .shadow(10.dp, RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
-                                    .clip(RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
-                                    .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark))),
-                                contentAlignment = Alignment.Center
+                                    .size(148.dp)
+                                    .conceptSoftPopupShadow(
+                                        cornerRadius = 22.dp,
+                                        isDark = isDarkRank,
+                                        ambientAlphaMultiplier = 1.05f
+                                    )
                             ) {
-                                val cover = currentRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
-                                val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
-                                    rawUrl = cover,
-                                    sizePx = 300,
-                                    targetCdnSize = "240"
-                                )
-                                if (coverModel != null) {
-                                    AsyncImage(
-                                        model = coverModel,
-                                        contentDescription = currentRank.rankName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val cover = currentRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
+                                    val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                        rawUrl = cover,
+                                        sizePx = 300,
+                                        targetCdnSize = "240"
                                     )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Leaderboard,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(48.dp)
-                                    )
+                                    if (coverModel != null) {
+                                        AsyncImage(
+                                            model = coverModel,
+                                            contentDescription = currentRank.rankName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Leaderboard,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.height(14.dp))
@@ -504,111 +485,124 @@ fun RankDetailScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = currentRank.rankName,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 20.sp
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (currentRank.isCityRank || currentRank.isVol) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (currentRank.isCityRank) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = accentColor.copy(alpha = 0.14f)
-                                        ) {
-                                            Text(
-                                                text = "本地",
-                                                color = accentColor,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    if (currentRank.isVol) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = accentColor.copy(alpha = 0.14f),
-                                            modifier = Modifier.softCardClickable(shape = CircleShape, onClick = openVolumePicker)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = selectedVolume?.let {
-                                                        "${it.year} · ${it.volName}"
-                                                    } ?: (currentRank.publishDate.takeIf { it.isNotBlank() }?.let { "最新 · $it" } ?: "往期榜单"),
-                                                    color = accentColor,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                    contentDescription = "切换往期",
-                                                    tint = accentColor,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = currentRank.rankName,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 22.sp
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (currentRank.isCityRank) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = accentColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "本地",
+                                            color = accentColor,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
                                     }
                                 }
                             }
                             if (currentRank.intro.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = currentRank.intro,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = if (introExpanded) 6 else 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.softClickable { introExpanded = !introExpanded }
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            DetailPrimaryPlayAllPill(
-                                label = "播放全部",
-                                accentColor = accentColor,
-                                enabled = filteredSongs.isNotEmpty(),
-                                onClick = {
-                                    if (filteredSongs.isNotEmpty()) {
-                                        playFromRank(filteredSongs.first(), filteredSongs)
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .softClickable { showIntroPopup = !showIntroPopup }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = currentRank.intro.replace("\n", " "),
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = "查看榜单介绍",
+                                            tint = accentColor.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DetailSecondaryActionPill(
-                                    icon = Icons.Rounded.Shuffle,
-                                    label = "随机",
-                                    enabled = filteredSongs.isNotEmpty(),
-                                    onClick = triggerRankShuffle,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (triggerRankQueueNext != null) {
-                                    DetailSecondaryActionPill(
-                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                        label = "插队",
-                                        enabled = filteredSongs.isNotEmpty(),
-                                        onClick = triggerRankQueueNext,
-                                        modifier = Modifier.weight(1f)
+                                    RankIntroAnchoredPopup(
+                                        expanded = showIntroPopup,
+                                        rank = currentRank,
+                                        accentColor = accentColor,
+                                        anchorOffsetY = 30.dp,
+                                        popupWidth = 272.dp,
+                                        onDismiss = { showIntroPopup = false }
                                     )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                DetailCircularPlayButton(
+                                    accentColor = accentColor,
+                                    enabled = rankSongs.isNotEmpty(),
+                                    size = 46.dp,
+                                    onClick = {
+                                        if (rankSongs.isNotEmpty()) {
+                                            playFromRank(rankSongs.first(), rankSongs)
+                                        }
+                                    }
+                                )
+                                DetailShuffleIconButton(
+                                    enabled = rankSongs.isNotEmpty(),
+                                    size = 38.dp,
+                                    onClick = triggerRankShuffle
+                                )
+                                if (currentRank.isVol) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = accentColor.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .height(38.dp)
+                                            .softCardClickable(shape = CircleShape, onClick = openVolumePicker)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = selectedVolume?.volName
+                                                    ?: (currentRank.publishDate.takeIf { it.isNotBlank() } ?: "往期"),
+                                                color = accentColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.width(2.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "切换往期",
+                                                tint = accentColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (quickSwitchRanks.size > 1) {
@@ -673,29 +667,16 @@ fun RankDetailScreen(
                             .then(rankSwitchAnimMod),
                         contentPadding = PaddingValues(bottom = 112.dp)
                     ) {
-                        item {
-                            DetailExpandableInlineSearchBar(
-                                visible = searchExpanded,
-                                query = searchQuery,
-                                placeholder = "搜索榜单歌曲 / 歌手...",
-                                onQueryChange = { searchQuery = it },
-                                onCollapse = {
-                                    searchQuery = ""
-                                    searchExpanded = false
-                                },
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
                         if (loading) {
                             item {
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(color = accentColor)
                                 }
                             }
-                        } else if (filteredSongs.isEmpty()) {
+                        } else if (rankSongs.isEmpty()) {
                             item {
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                    Text("未找到匹配的榜单歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("暂无榜单歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         } else {
@@ -716,7 +697,7 @@ fun RankDetailScreen(
                                                 song = song,
                                                 orderIndex = index + 1,
                                                 isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                                onClick = { playFromRank(song, latestFilteredRankSongs) },
+                                                onClick = { playFromRank(song, latestRankSongs) },
                                                 onMoreClick = { onSongMoreClick(song) }
                                             )
                                             if (trend != null && (trend.isNew || trend.delta != 0)) {
@@ -807,192 +788,244 @@ fun RankDetailScreen(
                             .then(rankSwitchAnimMod),
                         contentPadding = PaddingValues(bottom = 112.dp)
                     ) {
-                        // 1. 开放式无框榜单头部（随 L2 整体同步轻移，去除嵌套二次位移）
-                        item {
+                        // 1. 大气宽幅榜单版头：左 112dp 大封面 + 中间高气势标题/定宽弹窗简介 + 右侧垂直居中 48dp 圆形播放键 + 底部全宽舒展操作行
+                        item(key = "rank_grand_header", contentType = "rank_header") {
                             val activeRank = currentRank
                             val activeAccent = accentColor
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(96.dp)
-                                    .shadow(8.dp, RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
-                                    .clip(RoundedCornerShape(DETAIL_HERO_COVER_CORNER))
-                                    .background(Brush.linearGradient(listOf(activeAccent, ConceptPrimaryDark))),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val cover = activeRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
-                                val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
-                                    rawUrl = cover,
-                                    sizePx = 240,
-                                    targetCdnSize = "240"
-                                )
-                                if (coverModel != null) {
-                                    AsyncImage(
-                                        model = coverModel,
-                                        contentDescription = activeRank.rankName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Leaderboard,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(18.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(activeAccent)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "${activeRank.category.ifBlank { "官方热榜" }} · ${activeRank.updateFrequency.ifBlank { "每日更新" }}",
-                                        color = activeAccent,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp)
+                                        .padding(top = 18.dp, bottom = 6.dp)
                                 ) {
-                                    Text(
-                                        text = activeRank.rankName,
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 22.sp
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (activeRank.isCityRank) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = activeAccent.copy(alpha = 0.14f)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(112.dp)
+                                                .conceptSoftPopupShadow(
+                                                    cornerRadius = 22.dp,
+                                                    isDark = isDarkRank,
+                                                    ambientAlphaMultiplier = 1.05f
+                                                )
                                         ) {
-                                            Text(
-                                                text = "本地",
-                                                color = activeAccent,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                if (activeRank.intro.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Text(
-                                        text = activeRank.intro,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 15.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = if (introExpanded) 5 else 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.softClickable { introExpanded = !introExpanded }
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                androidx.compose.foundation.lazy.LazyRow(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    item(key = "rank_play") {
-                                        DetailPrimaryPlayAllPill(
-                                            label = "播放全部",
-                                            accentColor = activeAccent,
-                                            enabled = filteredSongs.isNotEmpty(),
-                                            onClick = {
-                                                if (filteredSongs.isNotEmpty()) {
-                                                    playFromRank(filteredSongs.first(), filteredSongs)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(22.dp))
+                                                    .background(Brush.linearGradient(listOf(activeAccent, ConceptPrimaryDark))),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                val cover = activeRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
+                                                val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
+                                                    rawUrl = cover,
+                                                    sizePx = 280,
+                                                    targetCdnSize = "240"
+                                                )
+                                                if (coverModel != null) {
+                                                    AsyncImage(
+                                                        model = coverModel,
+                                                        contentDescription = activeRank.rankName,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Leaderboard,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(44.dp)
+                                                    )
                                                 }
                                             }
-                                        )
-                                    }
-                                    item(key = "rank_shuffle") {
-                                        DetailSecondaryActionPill(
-                                            icon = Icons.Rounded.Shuffle,
-                                            label = "随机",
-                                            enabled = filteredSongs.isNotEmpty(),
-                                            onClick = triggerRankShuffle
-                                        )
-                                    }
-                                    if (triggerRankQueueNext != null) {
-                                        item(key = "rank_queue") {
-                                            DetailSecondaryActionPill(
-                                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                                label = "插队",
-                                                enabled = filteredSongs.isNotEmpty(),
-                                                onClick = triggerRankQueueNext
-                                            )
                                         }
-                                    }
-                                    if (activeRank.isVol) {
-                                        item(key = "rank_vol") {
-                                            Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = activeAccent.copy(alpha = 0.13f),
-                                                modifier = Modifier
-                                                    .height(38.dp)
-                                                    .softCardClickable(shape = RoundedCornerShape(14.dp), onClick = openVolumePicker)
+
+                                        Spacer(modifier = Modifier.width(16.dp))
+
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp),
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(activeAccent)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "${activeRank.category.ifBlank { "官方热榜" }} · ${activeRank.updateFrequency.ifBlank { "每日更新" }}",
+                                                    color = activeAccent,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
+                                                Text(
+                                                    text = activeRank.rankName,
+                                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                                        fontWeight = FontWeight.Black,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        fontSize = 24.sp,
+                                                        lineHeight = 28.sp
+                                                    ),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (activeRank.isCityRank) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = activeAccent.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = "本地",
+                                                            color = activeAccent,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (activeRank.intro.isNotBlank()) {
+                                                Spacer(modifier = Modifier.height(6.dp))
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .softClickable { showIntroPopup = !showIntroPopup }
+                                                        .padding(vertical = 2.dp)
                                                 ) {
                                                     Text(
-                                                        text = selectedVolume?.volName
-                                                            ?: (activeRank.publishDate.takeIf { it.isNotBlank() } ?: "往期"),
-                                                        color = activeAccent,
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.Bold,
+                                                        text = activeRank.intro.replace("\n", " "),
+                                                        fontSize = 12.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
                                                     )
+                                                    Spacer(modifier = Modifier.width(4.dp))
                                                     Icon(
-                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                        contentDescription = "切换往期",
-                                                        tint = activeAccent,
-                                                        modifier = Modifier.size(15.dp)
+                                                        imageVector = Icons.Rounded.Info,
+                                                        contentDescription = "查看榜单简介",
+                                                        tint = activeAccent.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(14.dp)
                                                     )
                                                 }
                                             }
                                         }
+
+                                        // 右侧垂直居中的 48dp 大气实心圆形播放键（与左侧封面及标题块完美视觉平衡）
+                                        DetailCircularPlayButton(
+                                            accentColor = activeAccent,
+                                            enabled = rankSongs.isNotEmpty(),
+                                            size = 48.dp,
+                                            onClick = {
+                                                if (rankSongs.isNotEmpty()) {
+                                                    playFromRank(rankSongs.first(), rankSongs)
+                                                }
+                                            }
+                                        )
                                     }
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    // 底部全宽舒展操作行：左「纯图标随机 + 往期榜单」，右「曲目总数」
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            DetailShuffleIconButton(
+                                                enabled = rankSongs.isNotEmpty(),
+                                                size = 38.dp,
+                                                onClick = triggerRankShuffle
+                                            )
+                                            if (activeRank.isVol) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = activeAccent.copy(alpha = 0.13f),
+                                                    modifier = Modifier
+                                                        .height(38.dp)
+                                                        .softCardClickable(shape = CircleShape, onClick = openVolumePicker)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 13.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = selectedVolume?.let { "${it.year} · ${it.volName}" }
+                                                                ?: (activeRank.publishDate.takeIf { it.isNotBlank() }?.let { "最新 · $it" } ?: "往期榜单"),
+                                                            color = activeAccent,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Spacer(modifier = Modifier.width(2.dp))
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                            contentDescription = "切换往期",
+                                                            tint = activeAccent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.weight(1f))
+
+                                        val displayCount = if (rankSongs.isNotEmpty()) rankSongs.size else activeRank.totalSongs
+                                        if (displayCount > 0) {
+                                            Text(
+                                                text = "共 $displayCount 首",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                    )
                                 }
+
+                                // 标题靠下位置弹出固定宽度、向下延申的榜单介绍浮窗（零封面位移）
+                                RankIntroAnchoredPopup(
+                                    expanded = showIntroPopup && activeRank.intro.isNotBlank(),
+                                    rank = activeRank,
+                                    accentColor = activeAccent,
+                                    anchorOffsetY = 124.dp,
+                                    popupWidth = 304.dp,
+                                    onDismiss = { showIntroPopup = false }
+                                )
                             }
                         }
-                }
-
-                // 3. 按需展开的榜内轻搜索栏（默认折叠释放首屏）
-                item {
-                    DetailExpandableInlineSearchBar(
-                        visible = searchExpanded,
-                        query = searchQuery,
-                        placeholder = "搜索榜单歌曲 / 歌手...",
-                        onQueryChange = { searchQuery = it },
-                        onCollapse = {
-                            searchQuery = ""
-                            searchExpanded = false
-                        },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                }
 
                 if (loading) {
                     item {
@@ -1005,7 +1038,7 @@ fun RankDetailScreen(
                             CircularProgressIndicator(color = accentColor)
                         }
                     }
-                } else if (filteredSongs.isEmpty()) {
+                } else if (rankSongs.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -1013,7 +1046,7 @@ fun RankDetailScreen(
                                 .padding(vertical = 48.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("未找到匹配的榜单歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("暂无榜单歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else if (rankAdaptive.useTwoColumnSongOrCardGrid) {
@@ -1034,7 +1067,7 @@ fun RankDetailScreen(
                                         song = song,
                                         orderIndex = index + 1,
                                         isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                        onClick = { playFromRank(song, latestFilteredRankSongs) },
+                                        onClick = { playFromRank(song, latestRankSongs) },
                                         onMoreClick = { onSongMoreClick(song) }
                                     )
                                     if (trend != null && (trend.isNew || trend.delta != 0)) {
@@ -1071,7 +1104,7 @@ fun RankDetailScreen(
                                 song = song,
                                 orderIndex = index + 1,
                                 isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                onClick = { playFromRank(song, latestFilteredRankSongs) },
+                                onClick = { playFromRank(song, latestRankSongs) },
                                 onMoreClick = { onSongMoreClick(song) }
                             )
                             if (trend != null && (trend.isNew || trend.delta != 0)) {
@@ -1121,7 +1154,7 @@ fun RankDetailScreen(
             }
         )
 
-        val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 1 else 2
+        val headerCount = if (rankAdaptive.useTwoPaneDetailLayout) 0 else 1
         val isTwoColumnGrid = rankAdaptive.useTwoPaneDetailLayout || rankAdaptive.useTwoColumnSongOrCardGrid
         FloatingLocateCurrentSongButton(
             visible = playingRankSongIndex >= 0,
@@ -1176,6 +1209,109 @@ fun RankDetailScreen(
             onDismissStart = { isVolumeSheetDismissing = true },
             onDismiss = { showVolumePickerSheet = false }
         )
+    }
+}
+
+@Composable
+private fun RankIntroAnchoredPopup(
+    expanded: Boolean,
+    rank: RankItem,
+    accentColor: Color,
+    anchorOffsetY: androidx.compose.ui.unit.Dp,
+    popupWidth: androidx.compose.ui.unit.Dp,
+    onDismiss: () -> Unit
+) {
+    ConceptAnchoredPopup(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        width = popupWidth,
+        alignment = Alignment.TopCenter,
+        anchorOffsetY = anchorOffsetY,
+        transformOrigin = TransformOrigin(0.5f, 0.04f),
+        cornerRadius = 20.dp
+    ) { requestAnimatedDismiss ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = rank.rankName,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { requestAnimatedDismiss(null) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭简介",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            val metaLine = buildList {
+                add(rank.category.ifBlank { "官方热榜" })
+                add(rank.updateFrequency.ifBlank { "每日更新" })
+                if (rank.publishDate.isNotBlank()) add(rank.publishDate)
+            }.joinToString(" · ")
+            Text(
+                text = metaLine,
+                color = accentColor,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = rank.intro.trim(),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        lineHeight = 21.sp
+                    )
+                )
+            }
+        }
     }
 }
 

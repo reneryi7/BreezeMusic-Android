@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -38,14 +39,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import com.concept.music.data.kugou.fetchResourceComments
 import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
+import com.concept.music.ui.components.DetailScrollRevealedMarqueeTitle
 import com.concept.music.ui.components.detailAmbientHeaderWash
 import com.concept.music.ui.components.formatSongsTotalDurationLabel
-import com.concept.music.ui.components.rememberDetailAmbientAccentColor
+import com.concept.music.ui.components.rememberDetailCoverPalette
+import com.concept.music.ui.components.resolveContrastInkOnAccent
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.service.AppPermissionManager
 import com.concept.music.service.AppPermissionType
@@ -231,7 +236,6 @@ fun PlaylistDetailScreen(
     onSongClickWithSource: ((Song, List<Song>, String) -> Unit)? = null,
     onSyncActiveQueue: ((sourceKey: String, songs: List<Song>) -> Unit)? = null,
     onShufflePlay: ((List<Song>, String) -> Unit)? = null,
-    onPlayNextBatch: ((List<Song>) -> Unit)? = null,
     onAddNextPlay: ((Song) -> Unit)? = null,
     currentSong: Song? = null,
     onSongMoreClick: ((Song, (() -> Unit)?) -> Unit)? = null,
@@ -496,6 +500,18 @@ fun PlaylistDetailScreen(
         )
     }
 
+    val specialPeekCoverUrls = remember(songs, effectivePlaylistCoverUrl, isLikedPlaylist, isHistory) {
+        if (!isLikedPlaylist && !isHistory) {
+            emptyList()
+        } else {
+            collectDistinctSpecialPeekCovers(
+                songs = songs,
+                primaryCoverUrl = effectivePlaylistCoverUrl,
+                maxCount = 2
+            )
+        }
+    }
+
     val commitInlineReorder: () -> Unit = {
         val targetPl = currentPlaylist
         if (targetPl == null || savingInlineReorder) {
@@ -567,15 +583,18 @@ fun PlaylistDetailScreen(
         }
     }
 
+    val isOrdinaryPlaylist = !isLikedPlaylist && !isHistory
     val playlistFallbackAccent = when {
         isLikedPlaylist -> ConceptCoralAccent
         isHistory -> ConceptMintAccent
         else -> ConceptPrimary
     }
-    val ambientAccentState = rememberDetailAmbientAccentColor(
+    val playlistCoverPalette = rememberDetailCoverPalette(
         coverUrl = effectivePlaylistCoverUrl,
-        fallbackColor = playlistFallbackAccent
+        fallbackDominant = playlistFallbackAccent
     )
+    val ambientAccentState = playlistCoverPalette.dominant
+    val activeAccentColor = if (isOrdinaryPlaylist) ambientAccentState.value else playlistFallbackAccent
 
     val isCoveredByGlobalOverlayForSearch = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
     androidx.activity.compose.BackHandler(
@@ -594,15 +613,43 @@ fun PlaylistDetailScreen(
         viewModel.openLibrarySection(section)
     }
 
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val useImmersiveSinglePane = isOrdinaryPlaylist && !adaptiveInfo.useTwoPaneDetailLayout && !isInlineReorderMode
+    val immersiveTitleRevealThresholdPx = with(density) { (statusBarTopDp + 210.dp).toPx() }
+    val immersivePlayRevealThresholdPx = with(density) { (statusBarTopDp + 340.dp).toPx() }
+    val specialPlayRevealThresholdPx = with(density) { 248.dp.toPx() }
+
     val isPlaylistTopBarScrolled by remember {
         derivedStateOf { listState.canScrollBackward }
     }
-    val showCollapsedPlayInTopBar by remember(adaptiveInfo.useTwoPaneDetailLayout, isInlineReorderMode, isMultiSelectMode) {
+    val showImmersiveTopBarTitle by remember(useImmersiveSinglePane, immersiveTitleRevealThresholdPx) {
+        derivedStateOf {
+            !useImmersiveSinglePane ||
+                listState.firstVisibleItemIndex > 0 ||
+                listState.firstVisibleItemScrollOffset > immersiveTitleRevealThresholdPx
+        }
+    }
+    val isTopBarSolid = if (useImmersiveSinglePane) {
+        showImmersiveTopBarTitle || isMultiSelectMode
+    } else {
+        isPlaylistTopBarScrolled
+    }
+    val showCollapsedPlayInTopBar by remember(
+        adaptiveInfo.useTwoPaneDetailLayout,
+        isInlineReorderMode,
+        isMultiSelectMode,
+        useImmersiveSinglePane,
+        immersivePlayRevealThresholdPx,
+        specialPlayRevealThresholdPx
+    ) {
         derivedStateOf {
             !adaptiveInfo.useTwoPaneDetailLayout &&
                 !isInlineReorderMode &&
                 !isMultiSelectMode &&
-                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220)
+                (
+                    listState.firstVisibleItemIndex > 0 ||
+                        listState.firstVisibleItemScrollOffset > (if (useImmersiveSinglePane) immersivePlayRevealThresholdPx else specialPlayRevealThresholdPx)
+                    )
         }
     }
     val showScrollToTop by remember(filteredAndSortedSongs.size, isInlineReorderMode, isMultiSelectMode) {
@@ -615,244 +662,38 @@ fun PlaylistDetailScreen(
     }
     val showLocateButton = !isInlineReorderMode && !isMultiSelectMode && playingSongIndex >= 0
 
+    val useWhiteOverCoverInk = useImmersiveSinglePane && !isTopBarSolid
+    val topBarPrimaryInk by animateColorAsState(
+        targetValue = if (useWhiteOverCoverInk) Color.White else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(200),
+        label = "playlistTopBarPrimaryInk"
+    )
+    val topBarSecondaryInk by animateColorAsState(
+        targetValue = if (useWhiteOverCoverInk) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "playlistTopBarSecondaryInk"
+    )
+
     val playlistBackdropState = rememberConceptBackdropState()
     Box(modifier = modifier.fillMaxSize()) {
         ConceptStageBackground(
             modifier = Modifier
                 .fillMaxSize()
-                .detailAmbientHeaderWash(
-                    accentColorState = ambientAccentState,
-                    isDark = isDarkTheme,
-                    maxHeightDp = 330.dp
+                .then(
+                    if (!useImmersiveSinglePane) {
+                        Modifier.detailAmbientHeaderWash(
+                            accentColorState = ambientAccentState,
+                            isDark = isDarkTheme,
+                            maxHeightDp = 330.dp
+                        )
+                    } else Modifier
                 )
                 .conceptBackdropSource(
                     state = playlistBackdropState,
                     enabled = (isMultiSelectMode && !isInlineReorderMode) || showScrollToTop || showLocateButton
                 )
         ) {
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                topBar = {
-                    com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                        isScrolled = isPlaylistTopBarScrolled
-                    ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = {
-                                when {
-                                    isInlineReorderMode -> cancelInlineReorderMode()
-                                    isMultiSelectMode -> {
-                                        isMultiSelectMode = false
-                                        selectedSongIds = emptySet()
-                                    }
-                                    else -> onBack()
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (isMultiSelectMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = when {
-                                    isInlineReorderMode -> "退出排序"
-                                    isMultiSelectMode -> "退出多选"
-                                    else -> "返回"
-                                }
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    isInlineReorderMode -> "自定义默认排序"
-                                    isMultiSelectMode -> "已选 ${selectedSongIds.size} 首"
-                                    else -> currentPlaylist?.title ?: "歌单详情"
-                                },
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (isInlineReorderMode) {
-                                Text(
-                                    text = if (hasInlineOrderChanges) {
-                                        if (isPureLocalPlaylist) "顺序已修改 · 点击完成保存至本机" else "顺序已修改 · 点击完成同步云端"
-                                    } else {
-                                        "按住左侧手柄上下拖动 · 共 ${workingReorderEntries.size} 首"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = if (hasInlineOrderChanges) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            } else if (isMultiSelectMode) {
-                                Text(
-                                    text = "共 ${filteredAndSortedSongs.size} 首 · 点击歌曲行即可勾选",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        if (isInlineReorderMode) {
-                            TextButton(
-                                enabled = !savingInlineReorder,
-                                onClick = { cancelInlineReorderMode() },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "取消",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Button(
-                                enabled = !savingInlineReorder,
-                                onClick = commitInlineReorder,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ConceptPrimary,
-                                    contentColor = Color.White
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .height(34.dp)
-                            ) {
-                                if (savingInlineReorder) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("同步中", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                } else {
-                                    Text("完成", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                                }
-                            }
-                        } else if (isMultiSelectMode) {
-                            val allSelected = filteredAndSortedSongs.isNotEmpty() && selectedSongIds.size == filteredAndSortedSongs.size
-                            IconButton(
-                                onClick = {
-                                    selectedSongIds = if (allSelected) {
-                                        emptySet()
-                                    } else {
-                                        filteredAndSortedSongs.map { it.selectionKey() }.toSet()
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
-                                    contentDescription = if (allSelected) "取消全选" else "全选",
-                                    tint = ConceptPrimary
-                                )
-                            }
-                        } else {
-                            AnimatedVisibility(
-                                visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
-                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
-                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = playlistFallbackAccent,
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                            if (filteredAndSortedSongs.isNotEmpty()) {
-                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
-                                            }
-                                        }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "播放全部",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "播放",
-                                            color = Color.White,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (songs.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        isMultiSelectMode = true
-                                        selectedSongIds = emptySet()
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Checklist,
-                                        contentDescription = "批量多选",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (isHistory && songs.isNotEmpty()) {
-                                IconButton(onClick = viewModel::clearHistory) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "清空历史",
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-
-                            if (isHistory) {
-                                var plRefreshSpin by remember { mutableIntStateOf(0) }
-                                IconButton(
-                                    onClick = {
-                                        plRefreshSpin += 1
-                                        viewModel.refreshCurrentPlaylistOnly("history")
-                                    }
-                                ) {
-                                    ConceptFluidRefreshIcon(
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        isRefreshing = loading,
-                                        spinTrigger = plRefreshSpin,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            } else if (currentPlaylist != null) {
-                                IconButton(
-                                    onClick = {
-                                        isSubSheetDismissing = false
-                                        showManageSheet = true
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "更多管理",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-            ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize()) {
                 val displayedPlaylistSongs by rememberProgressiveSongList(
                     sourceSongs = filteredAndSortedSongs,
                     listState = listState,
@@ -885,13 +726,16 @@ fun PlaylistDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
+                            .statusBarsPadding()
+                            .padding(top = 56.dp)
                             .padding(horizontal = 24.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
                         PlaylistSideHeroPane(
                             playlist = currentPlaylist,
                             effectiveCoverUrl = effectivePlaylistCoverUrl,
+                            peekCoverUrls = specialPeekCoverUrls,
+                            hasCustomCover = hasCustomPlaylistCover,
                             songCount = songs.size,
                             totalDurationLabel = playlistTotalDurationLabel,
                             commentCount = playlistCommentCount,
@@ -899,27 +743,18 @@ fun PlaylistDetailScreen(
                             isCustomCreated = isCustomCreated,
                             canEditCover = canEditCover,
                             isInlineReorderMode = isInlineReorderMode,
+                            palette = playlistCoverPalette,
                             onPlayAll = {
                                 if (filteredAndSortedSongs.isNotEmpty()) {
                                     playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                 }
                             },
-                            onShufflePlay = if (filteredAndSortedSongs.isNotEmpty()) {
+                            onShufflePlay = if (!isOrdinaryPlaylist && filteredAndSortedSongs.isNotEmpty()) {
                                 {
                                     if (onShufflePlay != null) {
                                         onShufflePlay(filteredAndSortedSongs, playlistSourceKey)
                                     } else {
                                         playFromPlaylist(filteredAndSortedSongs.random(), filteredAndSortedSongs)
-                                    }
-                                }
-                            } else null,
-                            onQueueNextAll = if (filteredAndSortedSongs.isNotEmpty() && (onPlayNextBatch != null || onAddNextPlay != null)) {
-                                {
-                                    if (onPlayNextBatch != null) {
-                                        onPlayNextBatch(filteredAndSortedSongs)
-                                    } else {
-                                        filteredAndSortedSongs.asReversed().forEach { onAddNextPlay?.invoke(it) }
-                                        Toast.makeText(context, "已将 ${filteredAndSortedSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             } else null,
@@ -930,15 +765,6 @@ fun PlaylistDetailScreen(
                                         trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
                                     )
                                     onOpenPlaylistComments?.invoke(targetPl)
-                                }
-                            } else null,
-                            onShareClick = if (!isHistory && !isPureLocalPlaylist && currentPlaylist != null) {
-                                {
-                                    val shareTarget = currentPlaylist.copy(
-                                        coverUrl = effectivePlaylistCoverUrl,
-                                        trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
-                                    )
-                                    if (onSharePlaylist != null) onSharePlaylist(shareTarget) else showSharePlaylistSheet = true
                                 }
                             } else null,
                             onCollectClick = onCollectToggle,
@@ -1117,11 +943,15 @@ fun PlaylistDetailScreen(
                         }
                     }
                 } else {
-                    // 手机竖屏或平板竖屏/分屏单栏模式
+                    // 手机竖屏或平板竖屏/分屏单栏模式（普通歌单封面沉浸延展至顶栏后方，「我喜欢」与「最近播放」保留经典顶距）
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding),
+                            .then(
+                                if (!useImmersiveSinglePane) {
+                                    Modifier.statusBarsPadding().padding(top = 56.dp)
+                                } else Modifier
+                            ),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         LazyColumn(
@@ -1136,67 +966,79 @@ fun PlaylistDetailScreen(
                                 .fillMaxSize(),
                             contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 176.dp else 128.dp)
                         ) {
-                            // 1. 歌单头部 Header（已将自定义排序统一收纳至右侧排序小窗，头部仅保留清爽的核心操作）
+                            // 1. 歌单头部 Header：普通歌单采用沉浸封面+定宽简介弹窗+左中右方案 A 新按钮；我喜欢/最近播放保持原经典布局
                             item(key = "pl_header", contentType = "pl_header") {
-                                PlaylistHeaderCard(
-                                    playlist = currentPlaylist,
-                                    effectiveCoverUrl = effectivePlaylistCoverUrl,
-                                    songCount = songs.size,
-                                    commentCount = playlistCommentCount,
-                                    isExternal = isExternalPlaylist,
-                                    isCustomCreated = isCustomCreated,
-                                    canEditCover = canEditCover,
-                                    isInlineReorderMode = isInlineReorderMode,
-                                    onPlayAll = {
-                                        if (filteredAndSortedSongs.isNotEmpty()) {
-                                            playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
-                                        }
-                                    },
-                                    onShufflePlay = if (filteredAndSortedSongs.isNotEmpty()) {
-                                        {
-                                            if (onShufflePlay != null) {
-                                                onShufflePlay(filteredAndSortedSongs, playlistSourceKey)
-                                            } else {
-                                                playFromPlaylist(filteredAndSortedSongs.random(), filteredAndSortedSongs)
+                                if (isOrdinaryPlaylist) {
+                                    PlaylistImmersiveHeaderCard(
+                                        playlist = currentPlaylist,
+                                        effectiveCoverUrl = effectivePlaylistCoverUrl,
+                                        songCount = songs.size,
+                                        commentCount = playlistCommentCount,
+                                        isExternal = isExternalPlaylist,
+                                        isCustomCreated = isCustomCreated,
+                                        canEditCover = canEditCover,
+                                        isInlineReorderMode = isInlineReorderMode,
+                                        palette = playlistCoverPalette,
+                                        statusBarTopDp = if (useImmersiveSinglePane) statusBarTopDp else 0.dp,
+                                        scrollOffsetProvider = {
+                                            if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 600
+                                        },
+                                        onPlayAll = {
+                                            if (filteredAndSortedSongs.isNotEmpty()) {
+                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                            }
+                                        },
+                                        onCommentsClick = if (canCommentPlaylist) {
+                                            {
+                                                val targetPl = currentPlaylist!!.copy(
+                                                    coverUrl = effectivePlaylistCoverUrl,
+                                                    trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
+                                                )
+                                                onOpenPlaylistComments?.invoke(targetPl)
+                                            }
+                                        } else null,
+                                        onCollectClick = onCollectToggle,
+                                        onEditMetaClick = { showEditPlaylistDialog = true },
+                                        onCoverClick = {
+                                            if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
+                                                showPlaylistCoverPreview = true
                                             }
                                         }
-                                    } else null,
-                                    onQueueNextAll = if (filteredAndSortedSongs.isNotEmpty() && (onPlayNextBatch != null || onAddNextPlay != null)) {
-                                        {
-                                            if (onPlayNextBatch != null) {
-                                                onPlayNextBatch(filteredAndSortedSongs)
-                                            } else {
-                                                filteredAndSortedSongs.asReversed().forEach { onAddNextPlay?.invoke(it) }
-                                                Toast.makeText(context, "已将 ${filteredAndSortedSongs.size} 首加入下一首播放", Toast.LENGTH_SHORT).show()
+                                    )
+                                } else {
+                                    PlaylistSpecialEditorialHeaderCard(
+                                        playlist = currentPlaylist,
+                                        effectiveCoverUrl = effectivePlaylistCoverUrl,
+                                        peekCoverUrls = specialPeekCoverUrls,
+                                        hasCustomCover = hasCustomPlaylistCover,
+                                        palette = playlistCoverPalette,
+                                        songCount = songs.size,
+                                        canEditCover = canEditCover,
+                                        isInlineReorderMode = isInlineReorderMode,
+                                        scrollOffsetProvider = {
+                                            if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 600
+                                        },
+                                        onPlayAll = {
+                                            if (filteredAndSortedSongs.isNotEmpty()) {
+                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                            }
+                                        },
+                                        onShufflePlay = if (filteredAndSortedSongs.isNotEmpty()) {
+                                            {
+                                                if (onShufflePlay != null) {
+                                                    onShufflePlay(filteredAndSortedSongs, playlistSourceKey)
+                                                } else {
+                                                    playFromPlaylist(filteredAndSortedSongs.random(), filteredAndSortedSongs)
+                                                }
+                                            }
+                                        } else null,
+                                        onCoverClick = {
+                                            if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
+                                                showPlaylistCoverPreview = true
                                             }
                                         }
-                                    } else null,
-                                    onCommentsClick = if (canCommentPlaylist) {
-                                        {
-                                            val targetPl = currentPlaylist!!.copy(
-                                                coverUrl = effectivePlaylistCoverUrl,
-                                                trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
-                                            )
-                                            onOpenPlaylistComments?.invoke(targetPl)
-                                        }
-                                    } else null,
-                                    onShareClick = if (!isHistory && !isPureLocalPlaylist && currentPlaylist != null) {
-                                        {
-                                            val shareTarget = currentPlaylist.copy(
-                                                coverUrl = effectivePlaylistCoverUrl,
-                                                trackCount = if (currentPlaylist.trackCount > 0) currentPlaylist.trackCount else songs.size
-                                            )
-                                            if (onSharePlaylist != null) onSharePlaylist(shareTarget) else showSharePlaylistSheet = true
-                                        }
-                                    } else null,
-                                    onCollectClick = onCollectToggle,
-                                    onEditMetaClick = { showEditPlaylistDialog = true },
-                                    onCoverClick = {
-                                        if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
-                                            showPlaylistCoverPreview = true
-                                        }
-                                    }
-                                )
+                                    )
+                                }
                             }
 
                             // 2. 紧凑工具条（默认隐藏搜索框释放首屏，点击「搜索」按需展开）
@@ -1356,6 +1198,287 @@ fun PlaylistDetailScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 顶部悬浮自适应顶栏（沉浸封面模式下封面可见时隐藏左上角标题，下滑浏览后自然渐显并支持超长跑马灯）
+                com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
+                    isScrolled = isTopBarSolid,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(6f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(56.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                when {
+                                    isInlineReorderMode -> cancelInlineReorderMode()
+                                    isMultiSelectMode -> {
+                                        isMultiSelectMode = false
+                                        selectedSongIds = emptySet()
+                                    }
+                                    else -> onBack()
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isMultiSelectMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = when {
+                                    isInlineReorderMode -> "退出排序"
+                                    isMultiSelectMode -> "退出多选"
+                                    else -> "返回"
+                                },
+                                tint = topBarPrimaryInk
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            when {
+                                isInlineReorderMode -> {
+                                    Column {
+                                        Text(
+                                            text = "自定义默认排序",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (hasInlineOrderChanges) {
+                                                if (isPureLocalPlaylist) "顺序已修改 · 点击完成保存至本机" else "顺序已修改 · 点击完成同步云端"
+                                            } else {
+                                                "按住左侧手柄上下拖动 · 共 ${workingReorderEntries.size} 首"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = if (hasInlineOrderChanges) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                isMultiSelectMode -> {
+                                    Column {
+                                        Text(
+                                            text = "已选 ${selectedSongIds.size} 首",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "共 ${filteredAndSortedSongs.size} 首 · 点击歌曲行即可勾选",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                isOrdinaryPlaylist -> {
+                                    DetailScrollRevealedMarqueeTitle(
+                                        title = currentPlaylist?.title ?: "歌单详情",
+                                        visible = showImmersiveTopBarTitle,
+                                        color = topBarPrimaryInk,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                else -> {
+                                    // 「我喜欢」与「最近播放」左上角常驻主题徽章 + 标题标识（页内大方圆区不再重复标题）
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    playlistFallbackAccent.copy(alpha = if (isDarkTheme) 0.22f else 0.14f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isLikedPlaylist) Icons.Rounded.Favorite else Icons.Rounded.History,
+                                                contentDescription = null,
+                                                tint = playlistFallbackAccent,
+                                                modifier = Modifier.size(14.5.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = currentPlaylist?.title ?: if (isLikedPlaylist) "我喜欢的音乐" else "最近播放",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 17.5.sp
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isInlineReorderMode) {
+                            TextButton(
+                                enabled = !savingInlineReorder,
+                                onClick = { cancelInlineReorderMode() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "取消",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Button(
+                                enabled = !savingInlineReorder,
+                                onClick = commitInlineReorder,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConceptPrimary,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .height(34.dp)
+                            ) {
+                                if (savingInlineReorder) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("同步中", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text("完成", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        } else if (isMultiSelectMode) {
+                            val allSelected = filteredAndSortedSongs.isNotEmpty() && selectedSongIds.size == filteredAndSortedSongs.size
+                            IconButton(
+                                onClick = {
+                                    selectedSongIds = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        filteredAndSortedSongs.map { it.selectionKey() }.toSet()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
+                                    contentDescription = if (allSelected) "取消全选" else "全选",
+                                    tint = activeAccentColor
+                                )
+                            }
+                        } else {
+                            AnimatedVisibility(
+                                visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
+                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
+                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
+                            ) {
+                                val miniInk = resolveContrastInkOnAccent(activeAccentColor)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = activeAccentColor,
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .softCardClickable(shape = CircleShape) {
+                                            if (filteredAndSortedSongs.isNotEmpty()) {
+                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "播放全部",
+                                            tint = miniInk,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "播放",
+                                            color = miniInk,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (songs.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        isMultiSelectMode = true
+                                        selectedSongIds = emptySet()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Checklist,
+                                        contentDescription = "批量多选",
+                                        tint = topBarSecondaryInk
+                                    )
+                                }
+                            }
+
+                            if (isHistory && songs.isNotEmpty()) {
+                                IconButton(onClick = viewModel::clearHistory) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "清空历史",
+                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+
+                            if (isHistory) {
+                                var plRefreshSpin by remember { mutableIntStateOf(0) }
+                                IconButton(
+                                    onClick = {
+                                        plRefreshSpin += 1
+                                        viewModel.refreshCurrentPlaylistOnly("history")
+                                    }
+                                ) {
+                                    ConceptFluidRefreshIcon(
+                                        tint = topBarSecondaryInk,
+                                        isRefreshing = loading,
+                                        spinTrigger = plRefreshSpin,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            } else if (currentPlaylist != null) {
+                                IconButton(
+                                    onClick = {
+                                        isSubSheetDismissing = false
+                                        showManageSheet = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "更多管理",
+                                        tint = topBarSecondaryInk,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
                             }
                         }

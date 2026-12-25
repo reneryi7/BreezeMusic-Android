@@ -2,12 +2,10 @@ package com.concept.music.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,7 +25,7 @@ import com.concept.music.data.model.ArtistItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.DetailExpandableInlineSearchBar
 import com.concept.music.ui.components.DetailPrimaryPlayAllPill
-import com.concept.music.ui.components.DetailSecondaryActionPill
+import com.concept.music.ui.components.DetailShuffleIconButton
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptCategoryTabItem
@@ -49,7 +47,6 @@ internal fun ArtistSongsToolbarSection(
     sortMethod: String,
     onPlayAll: () -> Unit,
     onShufflePlay: (() -> Unit)? = null,
-    onQueueNextAll: (() -> Unit)? = null,
     onSelectSort: (String) -> Unit
 ) {
     Column(
@@ -65,38 +62,23 @@ internal fun ArtistSongsToolbarSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            LazyRow(
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                item(key = "art_play") {
-                    DetailPrimaryPlayAllPill(
-                        label = "播放全部",
-                        accentColor = ConceptPrimary,
-                        enabled = filteredSongs.isNotEmpty(),
-                        onClick = onPlayAll
-                    )
-                }
+                DetailPrimaryPlayAllPill(
+                    label = "播放全部",
+                    accentColor = ConceptPrimary,
+                    enabled = filteredSongs.isNotEmpty(),
+                    height = 36.dp,
+                    onClick = onPlayAll
+                )
                 if (onShufflePlay != null) {
-                    item(key = "art_shuffle") {
-                        DetailSecondaryActionPill(
-                            icon = Icons.Rounded.Shuffle,
-                            label = "随机",
-                            enabled = filteredSongs.isNotEmpty(),
-                            onClick = onShufflePlay
-                        )
-                    }
-                }
-                if (onQueueNextAll != null) {
-                    item(key = "art_queue") {
-                        DetailSecondaryActionPill(
-                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                            label = "插队",
-                            enabled = filteredSongs.isNotEmpty(),
-                            onClick = onQueueNextAll
-                        )
-                    }
+                    DetailShuffleIconButton(
+                        enabled = filteredSongs.isNotEmpty(),
+                        size = 36.dp,
+                        onClick = onShufflePlay
+                    )
                 }
             }
 
@@ -106,11 +88,11 @@ internal fun ArtistSongsToolbarSection(
             ) {
                 val searchActive = searchExpanded || songSearchQuery.isNotBlank()
                 Surface(
-                    shape = RoundedCornerShape(11.dp),
+                    shape = CircleShape,
                     color = if (searchActive) ConceptPrimary.copy(alpha = 0.14f) else conceptFloatingCardColor(),
                     modifier = Modifier
                         .size(34.dp)
-                        .softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                        .softCardClickable(shape = CircleShape) {
                             if (searchExpanded) {
                                 onSongSearchQueryChange("")
                                 onSearchExpandedChange(false)

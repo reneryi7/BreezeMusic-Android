@@ -2757,7 +2757,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun deleteRecentQueue(queueId: String) = deleteRecentQueueImpl(queueId)
     fun playSongInCurrentQueue(song: Song) = playSongInCurrentQueueImpl(song)
     fun playNext(song: Song) = playNextImpl(song)
-    fun playNextBatch(songs: List<Song>): Int = playNextBatchImpl(songs)
     fun playSongsShuffled(songs: List<Song>, queueSourceKey: String = "") =
         playSongsShuffledImpl(songs, queueSourceKey)
     fun removeFromQueue(song: Song) = removeFromQueueImpl(song)

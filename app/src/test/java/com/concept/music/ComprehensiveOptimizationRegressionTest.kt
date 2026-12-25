@@ -133,4 +133,197 @@ class ComprehensiveOptimizationRegressionTest {
         assertEquals(2, dups.size)
         assertEquals(listOf("3", "4"), dups.map { it.id })
     }
+
+    @Test
+    fun testDetailPagesAndSoundCenterUiRefinementContracts() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").exists() }
+
+        // 1. 彻底移除新增的「插队」批量动作与入口，随机播放统一为纯 UI 图标 DetailShuffleIconButton（无「随机」文字）
+        val detailFiles = listOf(
+            "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
+            "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt",
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt",
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailComponents.kt",
+            "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt"
+        )
+        detailFiles.forEach { rel ->
+            val src = java.io.File(root, rel).readText(Charsets.UTF_8)
+            assertFalse("$rel 不应残留「插队」文案", src.contains("\"插队\""))
+            assertFalse("$rel 不应残留 onPlayNextBatch/onQueueNextAll", src.contains("onPlayNextBatch") || src.contains("onQueueNextAll"))
+            assertFalse("$rel 随机播放不得使用「随机」文字标签", src.contains("label = \"随机\""))
+        }
+
+        val vmSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("ViewModel 不应残留 playNextBatch 批量插队接口", vmSrc.contains("playNextBatch"))
+
+        // 2. 榜单页播放按钮置于右上（DetailCircularPlayButton），随机纯图标与往期榜单横向排放
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        assertTrue("榜单页应使用右上独立圆形播放按钮 DetailCircularPlayButton", rankSrc.contains("DetailCircularPlayButton("))
+        assertTrue("榜单页应使用纯图标随机按钮 DetailShuffleIconButton", rankSrc.contains("DetailShuffleIconButton("))
+
+        // 3. 歌单/专辑操作栏与材质契约：我喜欢/最近播放保留经典纯图标随机按钮；普通歌单采用沉浸顶封 + 方案 A 左中右三键；专辑采用唱片盒炫彩唱片 + 仅限标题区渐变 + 播放/评论双键，且多选悬浮条统一接入实时磨砂玻璃材质
+        val playlistHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readText(Charsets.UTF_8)
+        assertTrue("我喜欢/最近播放经典歌单头应保留纯图标随机按钮 DetailShuffleIconButton", playlistHeroSrc.contains("DetailShuffleIconButton("))
+        assertFalse("歌单页头部按钮不应再使用横向滚动 LazyRow 堆叠胶囊", playlistHeroSrc.contains("LazyRow("))
+
+        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        assertFalse("专辑页已按要求精简删除随机播放按钮", albumSrc.contains("DetailShuffleIconButton("))
+        assertTrue(
+            "专辑页多选悬浮条必须统一接入 colorOsFrostedGlass 与 conceptSoftPopupShadow",
+            albumSrc.contains("colorOsFrostedGlass(") &&
+                albumSrc.contains("FrostedGlassVariant.FLOATING_CAPSULE") &&
+                albumSrc.contains("conceptSoftPopupShadow(")
+        )
+        assertFalse("专辑页多选悬浮条不得使用不透明硬影 shadowElevation = 8.dp", albumSrc.contains("shadowElevation = 8.dp"))
+
+        // 4. 音效中心回归原版调音台骨架并融合新增生态：精薄四维声学条 + 三栏弹性滑动胶囊 + 流派色块预设与社区/耳机卡，零 BorderStroke/ModalBottomSheet/DropdownMenu
+        val soundCenterSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "音效中心应回归 SoundCenterConsoleTopBar、精薄四维声学条 CompactAcousticSummaryStrip、三栏滑动胶囊 viperTabSlidingPill 以及流派色块卡片",
+            soundCenterSrc.contains("SoundCenterConsoleTopBar(") &&
+                soundCenterSrc.contains("CompactAcousticSummaryStrip(") &&
+                soundCenterSrc.contains("viperTabSlidingPill") &&
+                soundCenterSrc.contains("ViperEffectPresetCard(") &&
+                soundCenterSrc.contains("OfficialViperEffectCard(")
+        )
+        assertTrue(
+            "音效库应完整保留精选/内置风格/社区广场/耳机适配/我的与官方热门耳机入口，并移除顶栏搜索",
+            soundCenterSrc.contains("\"音效库\"") &&
+                soundCenterSrc.contains("\"声场调音\"") &&
+                soundCenterSrc.contains("\"参量均衡\"") &&
+                soundCenterSrc.contains("\"社区广场\"") &&
+                soundCenterSrc.contains("\"耳机适配\"") &&
+                soundCenterSrc.contains("\"热门耳机\"") &&
+                soundCenterSrc.contains("state.hotEarphoneEffects")
+        )
+        assertFalse("音效页已移除搜索入口与搜索容器", soundCenterSrc.contains("Icons.Rounded.Search") || soundCenterSrc.contains("SoundCenterSearchHost"))
+        assertFalse("音效中心不应使用 BorderStroke", soundCenterSrc.contains("BorderStroke"))
+
+        val officialApiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/KugouOfficialEffectsApi.kt").readText(Charsets.UTF_8)
+        assertTrue("官方耳机接口应支持拉取 classify=6 热门耳机榜单（含 AirPods 等主流型号）", officialApiSrc.contains("fun MusicApiRepository.fetchHotOfficialEarphoneEffects(") && officialApiSrc.contains("\"airpods\""))
+
+        // 5. 每日推荐页：居中沉浸专辑舞台风 + 玻璃日期邮票 + 删除顶部无意义刷新按钮
+        val dailySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "每日推荐页应使用居中沉浸专辑舞台与玻璃日期邮票",
+            dailySrc.contains("DailyCenteredAlbumStageArtwork(") && dailySrc.contains("DailyCoverGlassDateStamp(")
+        )
+        assertFalse("每日推荐页顶栏不应再包含无意义的刷新图标", dailySrc.contains("ConceptFluidRefreshIcon"))
+    }
+
+    @Test
+    fun testRankExclusionPreviewBackfillAndHeaderContracts() {
+        // 1. 榜单过滤规则：彻底剔除听书/有声书榜与 0 首 H5 壳榜，保留 3 个可播原创榜及常规热榜
+        assertTrue(isExcludedNonPlayableRank(rankId = 99999, rankName = "免费听书榜"))
+        assertTrue(isExcludedNonPlayableRank(rankId = 99998, rankName = "热门有声书榜"))
+        assertTrue(isExcludedNonPlayableRank(rankId = 195303, rankName = "巅峰潮流榜", customType = 18, hasPreviewSongs = false))
+        assertTrue(isExcludedNonPlayableRank(rankId = 141931, rankName = "畅销实体榜", customType = 17, hasPreviewSongs = false))
+        assertTrue(isExcludedNonPlayableRank(rankId = 33911, rankName = "测试壳榜"))
+        assertTrue(isExcludedNonPlayableRank(rankId = 44687, rankName = "测试壳榜2"))
+
+        assertFalse(isExcludedNonPlayableRank(rankId = 124354, rankName = "华语流行音乐原创榜", customType = 11, hasPreviewSongs = false))
+        assertFalse(isExcludedNonPlayableRank(rankId = 115076, rankName = "Vemus原创榜", customType = 11, hasPreviewSongs = false))
+        assertFalse(isExcludedNonPlayableRank(rankId = 108338, rankName = "中国原创音乐榜", customType = 11, hasPreviewSongs = false))
+        assertFalse(isExcludedNonPlayableRank(rankId = 6666, rankName = "酷狗飙升榜", customType = 0, hasPreviewSongs = true))
+        assertFalse(isExcludedNonPlayableRank(rankId = 8888, rankName = "酷狗TOP500", customType = 0, hasPreviewSongs = true))
+
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").exists() }
+
+        // 2. 榜单详情页：已移除页内搜索，采用固定宽度向下延申的 ConceptAnchoredPopup 简介弹窗，并在切榜未命中缓存时清空旧榜单防串歌
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        assertFalse("榜单详情页应已移除页内搜索组件", rankSrc.contains("DetailExpandableInlineSearchBar") || rankSrc.contains("搜索榜单曲目"))
+        assertFalse("榜单详情页不应再保留 searchExpanded 状态", rankSrc.contains("searchExpanded"))
+        assertTrue(
+            "榜单详情页应采用定宽向下延申简介弹窗 RankIntroAnchoredPopup + ConceptAnchoredPopup",
+            rankSrc.contains("RankIntroAnchoredPopup(") && rankSrc.contains("ConceptAnchoredPopup(")
+        )
+        assertTrue(
+            "切榜未命中缓存时必须立即清空旧榜单曲目防串歌",
+            rankSrc.contains("rankSongs = emptyList()")
+        )
+
+        // 3. 发现页榜单接口：自动为所有缺失前 3 首预览的可播榜单并发轻量补齐，并在本地缓存水合时执行过滤清洗
+        val apiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").readText(Charsets.UTF_8)
+        assertTrue("rankListImpl 应按 missingPreviewIds 为缺预览榜单补齐 1/2/3 首预览", apiSrc.contains("val missingPreviewIds"))
+        assertFalse("rankListImpl 不应再硬编码仅补齐前 4 个榜 (idx < 4)", apiSrc.contains("idx < 4"))
+
+        val homeVmSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue("HomeViewModel 本地缓存水合应同步过滤已下线/听书榜单", homeVmSrc.contains("isExcludedNonPlayableRank("))
+    }
+
+    @Test
+    fun testPlaylistImmersiveAndAlbumJewelCaseRedesignContracts() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").exists() }
+
+        // 1. 共用组件：动态滚动跑马灯标题、定宽简介弹窗、方案 A 按钮组与多色板取色，杜绝 fillMaxWidth().basicMarquee 反模式
+        val tokensSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").readText(Charsets.UTF_8)
+        assertTrue(tokensSrc.contains("fun DetailScrollRevealedMarqueeTitle("))
+        assertTrue(tokensSrc.contains("fun DetailIntroAnchoredPopup("))
+        assertTrue(tokensSrc.contains("fun DetailCenterPlayOrbButton("))
+        assertTrue(tokensSrc.contains("fun DetailSoftFlankPillButton("))
+        assertTrue(tokensSrc.contains("fun DetailWidePrimaryPlayButton("))
+        assertTrue(tokensSrc.contains("fun rememberDetailCoverPalette("))
+        assertFalse("跑马灯标题不得叠加 fillMaxWidth().basicMarquee 冲突约束", Regex("""\.fillMaxWidth\(\)\s*\.basicMarquee""").containsMatchIn(tokensSrc))
+
+        // 2. 普通歌单（不含我喜欢/最近播放）：沉浸顶封 + 左上角滚动跑马灯 + 定宽简介弹窗 + 方案 A 左中右按钮（无随机/无分享，分享保留于更多抽屉）
+        val plScreenSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readText(Charsets.UTF_8)
+        val plHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readText(Charsets.UTF_8)
+        assertTrue("PlaylistDetailScreen 应对普通歌单区分 isOrdinaryPlaylist 并接入 PlaylistImmersiveHeaderCard", plScreenSrc.contains("val isOrdinaryPlaylist = !isLikedPlaylist && !isHistory") && plScreenSrc.contains("PlaylistImmersiveHeaderCard("))
+        assertTrue("PlaylistDetailScreen 顶栏应接入滚动渐显跑马灯标题 DetailScrollRevealedMarqueeTitle", plScreenSrc.contains("DetailScrollRevealedMarqueeTitle("))
+        assertTrue("PlaylistImmersiveHeaderCard 应接入底部 DstIn 沉浸融色、定宽简介弹窗与方案 A 动作栏", plHeroSrc.contains("BlendMode.DstIn") && plHeroSrc.contains("DetailIntroAnchoredPopup(") && plHeroSrc.contains("fun PlaylistHeroActionDock("))
+        assertTrue("自建歌单应以「编辑歌单」替代收藏位", plHeroSrc.contains("\"编辑歌单\""))
+        val immersiveSection = plHeroSrc.substring(plHeroSrc.indexOf("fun PlaylistHeroActionDock("), plHeroSrc.indexOf("private val SPECIAL_EDITORIAL_CORNER"))
+        assertFalse("普通歌单沉浸头与新按钮栏不应包含随机播放或分享按钮", immersiveSection.contains("DetailShuffleIconButton") || immersiveSection.contains("Icons.Rounded.Share"))
+        assertTrue("普通歌单三键应放大居中播放键(64dp)并收束左右胶囊(36dp)", immersiveSection.contains("size = 64.dp") && immersiveSection.contains("height = 36.dp"))
+        assertFalse("歌单页头组件（含我喜欢/最近播放与普通歌单）均已移除头部分享按钮，分享统一由右上角更多触发", plHeroSrc.contains("Icons.Rounded.Share"))
+
+        // 2b. 「我喜欢」与「最近播放」：真实主封叠影艺术舞台 + 仅保留左上角标识 + 保留纯图标随机播放
+        assertTrue(
+            "PlaylistDetailHeaderAndHero 应提供真实主封叠影舞台、去重配角叠卡提取与我喜欢/最近播放专属页头",
+            plHeroSrc.contains("fun SpecialPlaylistEditorialArtwork(") &&
+                plHeroSrc.contains("fun collectDistinctSpecialPeekCovers(") &&
+                plHeroSrc.contains("fun SpecialPlaylistActionBar(") &&
+                plHeroSrc.contains("fun PlaylistSpecialEditorialHeaderCard(") &&
+                plHeroSrc.contains("buildSculptedHeartPath(")
+        )
+        val artworkSection = plHeroSrc.substring(
+            plHeroSrc.indexOf("fun SpecialPlaylistEditorialArtwork("),
+            plHeroSrc.indexOf("fun SpecialPlaylistActionBar(")
+        )
+        assertFalse(
+            "SpecialPlaylistEditorialArtwork 不得仅在 hasCustomCover 时才渲染真实封面图片（避免封面与点击预览脱节）",
+            artworkSection.contains("isLikedPlaylist && hasCustomCover && effectiveCoverUrl.isNotBlank()")
+        )
+        assertTrue(
+            "SpecialPlaylistEditorialArtwork 应在 effectiveCoverUrl 非空时始终使用 AsyncImage 呈现真实封面",
+            artworkSection.contains("if (effectiveCoverUrl.isNotBlank())") && artworkSection.contains("AsyncImage(")
+        )
+        assertFalse(
+            "SpecialPlaylistEditorialArtwork 坚持无框设计，严禁使用 BorderStroke 或 .border(",
+            artworkSection.contains("BorderStroke") || artworkSection.contains(".border(")
+        )
+        assertFalse(
+            "SpecialPlaylistEditorialArtwork 封面应保持纯净无右下角角标遮挡",
+            artworkSection.contains("Alignment.BottomEnd")
+        )
+        val specialSection = plHeroSrc.substring(plHeroSrc.indexOf("fun PlaylistSpecialEditorialHeaderCard("), plHeroSrc.indexOf("fun PlaylistSideHeroPane("))
+        assertFalse("我喜欢/最近播放艺术页头主体不应重复渲染大标题 Text(", specialSection.contains("Text("))
+        assertTrue("PlaylistDetailScreen 应接入 PlaylistSpecialEditorialHeaderCard 并在左上角展示常驻主题标识", plScreenSrc.contains("PlaylistSpecialEditorialHeaderCard("))
+
+        // 3. 专辑页：不做沉浸封面，绘制亚克力唱片盒 + 封面主色调炫彩唱片 + 仅限标题区渐变 + 滚动跑马灯 + 定宽简介弹窗 + 仅播放与评论双键
+        val jewelSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumJewelCaseArtwork.kt").readText(Charsets.UTF_8)
+        assertTrue("AlbumJewelCaseArtwork 应提供唱片盒+炫彩唱片组件与仅限标题区渐变", jewelSrc.contains("fun AlbumJewelCaseIridescentDisc(") && jewelSrc.contains("fun Modifier.albumHeaderOnlyGradientBackdrop(") && jewelSrc.contains("deriveIridescentDiscPalette("))
+        assertFalse("唱片盒组件坚持无框设计，严禁使用 BorderStroke 或 .border(", jewelSrc.contains("BorderStroke") || jewelSrc.contains(".border("))
+
+        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("专辑页应接入唱片盒炫彩唱片与仅限标题区渐变", albumSrc.contains("AlbumJewelCaseIridescentDisc(") && albumSrc.contains("albumHeaderOnlyGradientBackdrop("))
+        assertFalse("专辑页不应在整页舞台背景施加全局 detailAmbientHeaderWash", albumSrc.contains(".detailAmbientHeaderWash("))
+        assertTrue("专辑页顶栏应接入动态滚动跑马灯标题与定宽简介弹窗", albumSrc.contains("DetailScrollRevealedMarqueeTitle(") && albumSrc.contains("DetailIntroAnchoredPopup("))
+        assertFalse("专辑页不应再保留旧内联展开简介或随机播放按钮", albumSrc.contains("isIntroExpanded") || albumSrc.contains("DetailShuffleIconButton"))
+    }
 }
