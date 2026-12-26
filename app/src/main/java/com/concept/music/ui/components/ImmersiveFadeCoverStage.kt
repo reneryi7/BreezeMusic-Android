@@ -90,6 +90,7 @@ import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.perceptualLuminance
+import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.rememberOklabAnimatedColorState
 import com.concept.music.ui.theme.softCardClickable
@@ -140,34 +141,45 @@ internal data class ImmersiveInkPalette(
     val trackActive: Color,
     val thumbColor: Color,
     val climaxDotColor: Color,
-    val bottomColorRef: Color
+    val bottomColorRef: Color,
+    val progressPrimary: Color = bottomAccentPrimary,
+    val progressSecondary: Color = bottomAccentSecondary
 )
 
 /**
- * 在完全锁定种子色色相（ΔHue = 0°）的前提下，沿 13 级明度色阶微调目标 Tone，
- * 使动态取色在任意浅色/深色沉浸底景上均稳定达到 WCAG AA（>= [minRatio]）对比度。
+ * 在完全锁定种子色感知色相（OKLCH ΔH = 0°）的前提下，优先复用全站统一取色基线：
+ * - 深底（`preferDark = false`）：优先直接采用与黑胶/圆角封面页及专属歌词页完全同源的
+ *   `seed.readableOnDarkSurface(darkMinLuminance)`；仅当沉浸边缘底色偏亮导致对比度不足 [minRatio] 时，
+ *   再沿 OKLCH 色阶（76 -> 80 -> 84 -> 88 -> 92 -> 96 -> 99）逐级微提，彻底消除“深底却被无故漂白成淡粉/纯白”的割裂感；
+ * - 浅底（`preferDark = true`）：优先采用与 `CoverColorRoles(isDark = false)` 同源的 OKLCH Tone 40，
+ *   不足时逐级下探（36 -> 32 -> 28 -> 24 -> 20 -> 16 -> 12 -> 8），并以纯中性墨黑而非冷蓝锚点兜底，杜绝暖色偏蓝。
  */
 internal fun ensureWcagAccentContrast(
     seed: Color,
     background: Color,
     preferDark: Boolean,
-    minRatio: Float = 4.5f
+    minRatio: Float = 4.5f,
+    darkMinLuminance: Float = 0.46f
 ): Color {
     val palette = seed.toTonalPalette()
     if (preferDark) {
-        val tones = intArrayOf(34, 28, 22, 16, 12, 8)
+        val tones = intArrayOf(40, 36, 32, 28, 24, 20, 16, 12, 8)
         for (tone in tones) {
             val candidate = palette.tone(tone)
             if (candidate.wcagContrastRatio(background) >= minRatio) {
                 return candidate
             }
         }
-        val deepest = palette.tone(10)
-        val anchor = Color(0xFF0B1522)
-        val blended = lerp(deepest, anchor, 0.55f)
+        val deepest = palette.tone(8)
+        val neutralAnchor = Color(0xFF0A0C10)
+        val blended = lerp(deepest, neutralAnchor, 0.55f)
         return if (blended.wcagContrastRatio(background) >= deepest.wcagContrastRatio(background)) blended else deepest
     } else {
-        val tones = intArrayOf(82, 87, 92, 96, 99)
+        val unifiedDarkStage = seed.readableOnDarkSurface(minLuminance = darkMinLuminance)
+        if (unifiedDarkStage.wcagContrastRatio(background) >= minRatio) {
+            return unifiedDarkStage
+        }
+        val tones = intArrayOf(76, 80, 84, 88, 92, 96, 99)
         for (tone in tones) {
             val candidate = palette.tone(tone)
             if (candidate.wcagContrastRatio(background) >= minRatio) {
@@ -190,19 +202,21 @@ internal fun resolveImmersiveInkPalette(
     val useDarkTopInk = topLum >= 0.38f
     val useDarkBottomInk = bottomLum >= 0.30f
 
-    val topDarkBase = lerp(Color(0xFF0E1B2B), topColor.toTonalPalette().tone(15), 0.32f)
-    val botDarkBase = lerp(Color(0xFF0E1B2B), bottomDeepColor.toTonalPalette().tone(15), 0.38f)
+    // 浅底文字基色采用中性黑与封面同色相深阶（Tone 14）融合，避免硬编码冷蓝 #0E1B2B 污染暖色封面
+    val topDarkBase = lerp(Color(0xFF101318), topColor.toTonalPalette().tone(14), 0.35f)
+    val botDarkBase = lerp(Color(0xFF101318), bottomDeepColor.toTonalPalette().tone(14), 0.40f)
 
     val topInk = if (useDarkTopInk) topDarkBase else Color.White
     val bottomPrimaryInk = if (useDarkBottomInk) botDarkBase else Color.White
     val bottomRef = lerp(bottomColor, bottomDeepColor, 0.50f)
 
-    // 顶栏动态取色与鎏金音质色（针对顶部主色严格校验可读性）
+    // 顶栏动态取色与鎏金音质色（深底优先对齐全站 readableOnDarkSurface，浅底对齐 OKLCH Tone 40）
     val topAccent = ensureWcagAccentContrast(
         seed = accentPrimary,
         background = topColor,
         preferDark = useDarkTopInk,
-        minRatio = 4.2f
+        minRatio = 4.2f,
+        darkMinLuminance = 0.46f
     )
     val topAccentBg = if (useDarkTopInk) {
         topAccent.copy(alpha = 0.14f)
@@ -212,19 +226,33 @@ internal fun resolveImmersiveInkPalette(
     val topGoldAccent = if (useDarkTopInk) Color(0xFF8C5A00) else VipGold
     val topGoldBg = if (useDarkTopInk) Color(0xFF8C5A00).copy(alpha = 0.15f) else VipGold.copy(alpha = 0.20f)
 
-    // 下半区微风特色双色动态取色（驱动手绘双色图标、评论角标、逐字流光歌词与彗星进度条）
+    // 下半区微风特色双色动态取色（深底优先 1:1 复刻黑胶/圆角封面页与歌词页的 readableOnDarkSurface，保证三态一致）
     val bottomAccentPrimary = ensureWcagAccentContrast(
         seed = accentPrimary,
         background = bottomRef,
         preferDark = useDarkBottomInk,
-        minRatio = 4.5f
+        minRatio = 4.5f,
+        darkMinLuminance = 0.46f
     )
     val bottomAccentSecondary = ensureWcagAccentContrast(
         seed = accentSecondary,
         background = bottomRef,
         preferDark = useDarkBottomInk,
-        minRatio = 4.2f
+        minRatio = 4.2f,
+        darkMinLuminance = 0.50f
     )
+
+    // 彗星拖尾进度条主/辅流光色：深底保留与黑胶/方形一致的浓郁原味取色（满足图形 >= 3.0:1 对比度即可），浅底采用高对比深色阶
+    val progressPrimary = if (!useDarkBottomInk && accentPrimary.wcagContrastRatio(bottomRef) >= 3.0f) {
+        accentPrimary
+    } else {
+        bottomAccentPrimary
+    }
+    val progressSecondary = if (!useDarkBottomInk && accentSecondary.wcagContrastRatio(bottomRef) >= 3.0f) {
+        accentSecondary
+    } else {
+        bottomAccentSecondary
+    }
 
     // 核心播放/暂停流光渐变圆键配色：保留微风标志性动态封面渐变与呼吸光环，同时保证键内播放/暂停符号 WCAG AA+ 高对比
     val playButtonPrimary: Color
@@ -282,7 +310,9 @@ internal fun resolveImmersiveInkPalette(
         trackActive = bottomAccentPrimary,
         thumbColor = if (useDarkBottomInk) bottomAccentPrimary else Color.White,
         climaxDotColor = if (useDarkBottomInk) Color(0xFFD48806) else VipGold,
-        bottomColorRef = bottomRef
+        bottomColorRef = bottomRef,
+        progressPrimary = progressPrimary,
+        progressSecondary = progressSecondary
     )
 }
 
@@ -990,6 +1020,8 @@ internal fun ImmersivePortraitCoverContent(
     val bottomSubLyricInk by rememberOklabAnimatedColorState(ink.bottomSubLyricInk, durationMs = 480, label = "immBotSubLyric")
     val bottomAccentPrimary by rememberOklabAnimatedColorState(ink.bottomAccentPrimary, durationMs = 480, label = "immBotAccent1")
     val bottomAccentSecondary by rememberOklabAnimatedColorState(ink.bottomAccentSecondary, durationMs = 480, label = "immBotAccent2")
+    val progressAccentPrimary by rememberOklabAnimatedColorState(ink.progressPrimary, durationMs = 480, label = "immProgressAccent1")
+    val progressAccentSecondary by rememberOklabAnimatedColorState(ink.progressSecondary, durationMs = 480, label = "immProgressAccent2")
     val bottomBadgeBg by rememberOklabAnimatedColorState(ink.bottomAccentBadgeBg, durationMs = 480, label = "immBotBadgeBg")
     val bottomBadgeText by rememberOklabAnimatedColorState(ink.bottomAccentBadgeText, durationMs = 480, label = "immBotBadgeText")
     val playBtnPrimary by rememberOklabAnimatedColorState(ink.playButtonPrimary, durationMs = 480, label = "immPlayBtn1")
@@ -1323,8 +1355,8 @@ internal fun ImmersivePortraitCoverContent(
             highlightClimaxRange = highlightClimaxRange,
             useLightSurface = ink.useDarkBottomInk,
             trackBaseColor = trackBgColor,
-            accentPrimary = bottomAccentPrimary,
-            accentSecondary = bottomAccentSecondary,
+            accentPrimary = progressAccentPrimary,
+            accentSecondary = progressAccentSecondary,
             timeIdleColor = bottomSecondaryInk.copy(alpha = 0.78f),
             scrubPillBgColor = scrubPillBgColor,
             onSeekTo = onSeekTo,

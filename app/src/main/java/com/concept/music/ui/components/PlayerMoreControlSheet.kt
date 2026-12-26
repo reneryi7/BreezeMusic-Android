@@ -765,7 +765,7 @@ private fun PlayerMoreControlSheetBody(
                     }
                 }
 
-                // 3. 整合式视觉舞台控制台（封面样式 + 智能取色 + 5款背景效果，无边框线，采用 13 级色阶角色分离）
+                // 3. 整合式视觉舞台控制台（封面样式 + 智能取色 + 4款背景效果，无边框线，采用 13 级色阶角色分离）
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = tileBg,
@@ -773,8 +773,7 @@ private fun PlayerMoreControlSheetBody(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -848,6 +847,8 @@ private fun PlayerMoreControlSheetBody(
                             }
                         }
 
+                        Spacer(modifier = Modifier.height(10.dp))
+
                         // 三款封面样式切换（无描边，色阶容器分离）
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -914,127 +915,124 @@ private fun PlayerMoreControlSheetBody(
                             }
                         }
 
-                        // 「沉浸渐变」封面自带全屏融色氛围背景，与背景动效互斥：选中时自然收起，切回黑胶/方形自然出现
+                        // 「沉浸渐变」封面自带全屏融色氛围背景，与背景动效互斥：
+                        // 使用单容器平滑高度形变切换 (`ConceptSmoothHeightSwap`)，消除双 AnimatedVisibility 打架与末帧间距跳动
                         val showBgEffectPicker = coverStyle != CoverStyle.IMMERSIVE
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showBgEffectPicker,
-                            enter = androidx.compose.animation.expandVertically(
-                                animationSpec = tween(260, easing = FastOutSlowInEasing)
-                            ) + fadeIn(tween(220)),
-                            exit = androidx.compose.animation.shrinkVertically(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                            ) + fadeOut(tween(150))
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                HorizontalDivider(color = palette.dividerColor)
-
-                                Text(
-                                    text = if (isEn) "Background" else "播放页背景动效",
-                                    color = palette.sectionLabelColor,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Row(
+                        com.concept.music.ui.theme.ConceptSmoothHeightSwap(
+                            showPrimary = showBgEffectPicker,
+                            hasSecondaryContent = !isEn,
+                            modifier = Modifier.fillMaxWidth(),
+                            primaryContent = {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(top = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    PlayerBackgroundStyle.entries.forEach { bgStyle ->
-                                        val selected = playerBackgroundStyle == bgStyle
-                                        val bgLabel = if (isEn) {
-                                            when (bgStyle) {
-                                                PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
-                                                PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
-                                                PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
-                                                PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
-                                            }
-                                        } else bgStyle.label
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = if (selected) roles.primaryContainer else innerSlotBg,
-                                            modifier = Modifier
-                                                .width(if (isEn) 108.dp else 106.dp)
-                                                .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                                    onSelectPlayerBackgroundStyle(bgStyle)
+                                    HorizontalDivider(color = palette.dividerColor)
+
+                                    Text(
+                                        text = if (isEn) "Background" else "播放页背景动效",
+                                        color = palette.sectionLabelColor,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        PlayerBackgroundStyle.entries.forEach { bgStyle ->
+                                            val selected = playerBackgroundStyle == bgStyle
+                                            val bgLabel = if (isEn) {
+                                                when (bgStyle) {
+                                                    PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
+                                                    PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
+                                                    PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
+                                                    PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
                                                 }
-                                        ) {
-                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        text = bgLabel,
-                                                        color = if (selected) roles.onPrimaryContainer else textPrimary,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    if (selected) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(6.dp)
-                                                                .clip(CircleShape)
-                                                                .background(roles.onPrimaryContainer)
+                                            } else bgStyle.label
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (selected) roles.primaryContainer else innerSlotBg,
+                                                modifier = Modifier
+                                                    .width(if (isEn) 108.dp else 106.dp)
+                                                    .softCardClickable(shape = RoundedCornerShape(14.dp)) {
+                                                        onSelectPlayerBackgroundStyle(bgStyle)
+                                                    }
+                                            ) {
+                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = bgLabel,
+                                                            color = if (selected) roles.onPrimaryContainer else textPrimary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (selected) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(roles.onPrimaryContainer)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (!isEn) {
+                                                        Spacer(modifier = Modifier.height(2.dp))
+                                                        Text(
+                                                            text = bgStyle.subtitle,
+                                                            color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
+                                                            fontSize = 9.5.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
-                                                }
-                                                if (!isEn) {
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Text(
-                                                        text = bgStyle.subtitle,
-                                                        color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
-                                                        fontSize = 9.5.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            },
+                            secondaryContent = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(innerSlotBg)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = palette.hintIconTint,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "沉浸渐变自带封面融色背景，切回黑胶或方形可自定义背景动效",
+                                            color = textSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
                             }
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !showBgEffectPicker && !isEn,
-                            enter = androidx.compose.animation.expandVertically(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                            ) + fadeIn(tween(200)),
-                            exit = androidx.compose.animation.shrinkVertically(
-                                animationSpec = tween(180, easing = FastOutSlowInEasing)
-                            ) + fadeOut(tween(120))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(innerSlotBg)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = palette.hintIconTint,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "沉浸渐变自带封面融色背景，切回黑胶或方形可自定义背景动效",
-                                    color = textSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 2
-                                )
-                            }
-                        }
+                        )
                     }
                 }
 

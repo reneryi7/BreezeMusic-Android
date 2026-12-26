@@ -1650,71 +1650,19 @@ internal fun DiscoverCurationChipRow(
 }
 
 /**
- * 固定子约束单次测量 + GPU 裁剪平滑折叠容器（消除子标签与进度条显隐突跳）
+ * 固定子约束单次测量 + GPU 裁剪平滑折叠容器（委托全局 `ConceptSmoothCollapsible` 统一临界阻尼零抖动体系）
  */
 @Composable
 internal fun DiscoverSmoothCollapsibleContainer(
     expanded: Boolean,
     content: @Composable () -> Unit
 ) {
-    val reducedMotion = LocalReducedMotionEnabled.current
-    val progress = remember {
-        Animatable(
-            initialValue = if (expanded) 1f else 0f,
-            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-        )
-    }
-    var keepMounted by remember { mutableStateOf(expanded) }
-    if (expanded && !keepMounted) {
-        keepMounted = true
-    }
-
-    LaunchedEffect(expanded, reducedMotion) {
-        if (expanded) {
-            keepMounted = true
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = if (reducedMotion) {
-                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
-                } else {
-                    tween(durationMillis = 280, easing = ConceptMotion.ExpressivePageEasing)
-                }
-            )
-        } else if (keepMounted) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = if (reducedMotion) {
-                    tween(durationMillis = 80, easing = ConceptMotion.EmphasizedAccelerate)
-                } else {
-                    tween(durationMillis = 240, easing = ConceptMotion.ExpressivePageEasing)
-                }
-            )
-            keepMounted = false
-        }
-    }
-
-    if (!keepMounted && !expanded) return
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clipToBounds()
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                val p = progress.value.coerceIn(0f, 1f)
-                val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
-                layout(placeable.width, visibleHeight) {
-                    val shiftY = if (reducedMotion) 0 else -((1f - p) * 10.dp.toPx()).roundToInt()
-                    placeable.placeRelative(0, shiftY)
-                }
-            }
-            .graphicsLayer {
-                val p = progress.value.coerceIn(0f, 1f)
-                alpha = if (reducedMotion) p else (p * 1.4f).coerceIn(0f, 1f)
-            }
-    ) {
-        content()
-    }
+    com.concept.music.ui.theme.ConceptSmoothCollapsible(
+        expanded = expanded,
+        modifier = Modifier.fillMaxWidth(),
+        slideDistance = 10.dp,
+        content = content
+    )
 }
 
 /**

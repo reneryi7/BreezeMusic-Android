@@ -121,9 +121,9 @@ private fun IsolatedLibraryDownloadShortcut(
         exit = fadeOut(tween(180)) +
             shrinkHorizontally(
                 shrinkTowards = Alignment.End,
-                animationSpec = tween(220)
+                animationSpec = ConceptMotion.spatialSheetExitSpring()
             ) +
-            scaleOut(targetScale = 0.86f, animationSpec = tween(180))
+            scaleOut(targetScale = 0.86f, animationSpec = ConceptMotion.spatialSheetExitSpring())
     ) {
         DynamicDownloadQueueShortcutButton(
             state = downloadBadgeState,

@@ -4,10 +4,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -748,10 +746,9 @@ internal fun ChangelogVersionAccordionCard(
                 lineHeight = 17.5.sp
             )
 
-            AnimatedVisibility(
-                visible = isExpanded,
-                enter = expandVertically(animationSpec = tween(240)) + fadeIn(animationSpec = tween(200)),
-                exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(160))
+            ConceptSmoothCollapsible(
+                expanded = isExpanded,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier

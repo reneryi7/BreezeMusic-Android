@@ -2,10 +2,8 @@ package com.concept.music.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -313,8 +311,7 @@ internal fun LocalLibraryHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(heroBrush)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -399,12 +396,16 @@ internal fun LocalLibraryHeroCard(
                 }
             }
 
-            AnimatedVisibility(
-                visible = scanProgress.isScanning,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+            com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                expanded = scanProgress.isScanning,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     LinearProgressIndicator(
                         color = cyanAccent,
                         trackColor = cyanAccent.copy(alpha = 0.18f),
@@ -423,6 +424,8 @@ internal fun LocalLibraryHeroCard(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

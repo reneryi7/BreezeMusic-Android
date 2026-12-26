@@ -787,6 +787,7 @@ fun ConceptSlidingCategoryTabs(
     indicatorHeight: Dp = 3.dp,
     fillWidth: Boolean = true,
     scrollable: Boolean = false,
+    pagerProgressProvider: (() -> Float)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     if (tabs.isEmpty()) return
@@ -1013,7 +1014,7 @@ fun ConceptSlidingCategoryTabs(
             ) {
                 val _ver = layoutVersion // 订阅坐标测量更新
                 if (tabs.isEmpty()) return@Canvas
-                val animatedIndex = animatedIndexState.value
+                val animatedIndex = pagerProgressProvider?.invoke() ?: animatedIndexState.value
                 val clamped = animatedIndex.coerceIn(0f, tabs.lastIndex.toFloat())
                 val lowerIdx = clamped.toInt().coerceIn(0, tabs.lastIndex)
                 val upperIdx = (lowerIdx + 1).coerceIn(0, tabs.lastIndex)

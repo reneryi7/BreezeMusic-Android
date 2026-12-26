@@ -157,6 +157,34 @@ internal fun shouldRenderMainTab(
     return isAnimating || abs(progress - selectedTab.toFloat()) > MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD
 }
 
+internal fun isSubDetailRoute(currentRoute: String): Boolean =
+    currentRoute.startsWith("playlist_detail") ||
+        currentRoute.startsWith("album_detail") ||
+        currentRoute.startsWith("artist_detail") ||
+        currentRoute == "cloud_disk" ||
+        currentRoute == "listen_rank" ||
+        currentRoute == "daily_recommend" ||
+        currentRoute == "new_song_express" ||
+        currentRoute.startsWith("rank_detail") ||
+        currentRoute.startsWith("radio_station") ||
+        currentRoute.startsWith("inspiration_playlists") ||
+        currentRoute == "search" ||
+        currentRoute == "audio_recognize" ||
+        currentRoute.startsWith("settings") ||
+        currentRoute == "download_queue" ||
+        currentRoute == "vip_center" ||
+        currentRoute == "viper_effect" ||
+        currentRoute == "accounts" ||
+        currentRoute == "login"
+
+internal fun shouldShowFloatingMiniBarForRoute(currentRoute: String): Boolean =
+    currentRoute != "login" &&
+        currentRoute != "accounts" &&
+        !currentRoute.startsWith("settings") &&
+        currentRoute != "vip_center" &&
+        currentRoute != "viper_effect" &&
+        currentRoute != "audio_recognize"
+
 internal fun resolveEffectiveMainRoute(
     navRoute: String,
     selectedMainTab: Int,
@@ -1158,29 +1186,11 @@ internal fun MainAppScaffold(
         safeNavigate("login")
     }
 
-    val isSubDetail = currentRoute.startsWith("playlist_detail") ||
-        currentRoute.startsWith("album_detail") ||
-        currentRoute.startsWith("artist_detail") ||
-        currentRoute == "cloud_disk" ||
-        currentRoute == "listen_rank" ||
-        currentRoute == "daily_recommend" ||
-        currentRoute == "new_song_express" ||
-        currentRoute.startsWith("rank_detail") ||
-        currentRoute.startsWith("radio_station") ||
-        currentRoute.startsWith("inspiration_playlists") ||
-        currentRoute == "search" ||
-        currentRoute == "audio_recognize" ||
-        currentRoute.startsWith("settings") ||
-        currentRoute == "download_queue" ||
-        currentRoute == "vip_center" ||
-        currentRoute == "viper_effect"
+    val isSubDetail = isSubDetailRoute(currentRoute) ||
+        currentRoute.startsWith("settings")
 
-    val showFloatingMiniBar = currentRoute != "login" &&
-        currentRoute != "accounts" &&
-        !currentRoute.startsWith("settings") &&
-        currentRoute != "vip_center" &&
-        currentRoute != "viper_effect" &&
-        currentRoute != "audio_recognize"
+    val showFloatingMiniBar = shouldShowFloatingMiniBarForRoute(currentRoute) &&
+        !currentRoute.startsWith("settings")
     val showBottomNavBar = navMode == com.concept.music.ui.theme.ConceptNavigationMode.BOTTOM_BAR &&
         showFloatingMiniBar && !isSubDetail && !isNowPlayingActive && !showViperEffectOverlay
 
@@ -2073,69 +2083,71 @@ internal fun MainAppScaffold(
             label = "miniBarOffsetY"
         )
 
-        if (showFloatingMiniBar) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .zIndex(21f)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 10.dp)
-                    .graphicsLayer {
-                        translationY = miniBarOffsetYState.value
-                    }
+        // 悬浮播放条始终保留宿主与 AnimatedVisibility 生命周期（严禁外层 if (showFloatingMiniBar) 硬卸载），
+        // 确保进入/退出设置、账号管理、登录、VIP 中心、蝰蛇音效、听歌识曲等任意页面时，
+        // 悬浮条与底栏均完整呈现「进入下移消失 / 退出上移出现」的对称流体过渡，彻底杜绝原地突现或闪灭。
+        val isMiniBarVisibleOnScreen = showFloatingMiniBar &&
+            hasCurrentSong &&
+            !isNowPlayingActive &&
+            !showCommentsScreen &&
+            !showViperEffectOverlay &&
+            !isMainSubSheetOpen
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(21f)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 10.dp)
+                .graphicsLayer {
+                    translationY = miniBarOffsetYState.value
+                }
+        ) {
+            // 控制条进出路由隐藏页、抽屉弹窗与全屏浮层：采用轻盈景深退隐（微下沉 28% + 0.94x 柔和景深缩放 + 同步羽化淡出），
+            // 与底栏避让位移 (-60.dp ↔ 0f) 联动形成丝滑「下移消失 / 上移出现」，且进出场物理曲线高度对称
+            AnimatedVisibility(
+                visible = isMiniBarVisibleOnScreen,
+                enter = if (reducedMotion) {
+                    fadeIn(tween(80))
+                } else {
+                    slideInVertically(
+                        initialOffsetY = { (it * 0.28f).toInt() },
+                        animationSpec = ConceptMotion.spatialSheetOffsetSpring()
+                    ) + scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = ConceptMotion.spatialSheetSpring()
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 270, easing = ConceptMotion.EmphasizedDecelerate)
+                    )
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(tween(80))
+                } else {
+                    slideOutVertically(
+                        targetOffsetY = { (it * 0.28f).toInt() },
+                        animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
+                    ) + scaleOut(
+                        targetScale = 0.94f,
+                        animationSpec = ConceptMotion.spatialSheetExitSpring()
+                    ) + fadeOut(
+                        animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate)
+                    )
+                }
             ) {
-                // 控制条进出抽屉弹窗与全屏浮层：采用轻盈景深退隐（微下沉 28% + 0.94x 柔和景深缩放 + 同步羽化淡出），
-                // 彻底根治旧版 115% 向下俯冲撞向升起抽屉并在底栏边距处生硬裁切的不自然观感，且进出场物理曲线高度对称
-                val isMiniBarVisibleOnScreen = hasCurrentSong &&
-                    !isNowPlayingActive &&
-                    !showCommentsScreen &&
-                    !showViperEffectOverlay &&
-                    !isMainSubSheetOpen
-                AnimatedVisibility(
-                    visible = isMiniBarVisibleOnScreen,
-                    enter = if (reducedMotion) {
-                        fadeIn(tween(80))
-                    } else {
-                        slideInVertically(
-                            initialOffsetY = { (it * 0.28f).toInt() },
-                            animationSpec = ConceptMotion.spatialSheetOffsetSpring()
-                        ) + scaleIn(
-                            initialScale = 0.94f,
-                            animationSpec = ConceptMotion.spatialSheetSpring()
-                        ) + fadeIn(
-                            animationSpec = tween(durationMillis = 270, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    },
-                    exit = if (reducedMotion) {
-                        fadeOut(tween(80))
-                    } else {
-                        slideOutVertically(
-                            targetOffsetY = { (it * 0.28f).toInt() },
-                            animationSpec = ConceptMotion.spatialSheetExitOffsetSpring()
-                        ) + scaleOut(
-                            targetScale = 0.94f,
-                            animationSpec = ConceptMotion.spatialSheetExitSpring()
-                        ) + fadeOut(
-                            animationSpec = tween(durationMillis = 240, easing = ConceptMotion.EmphasizedDecelerate)
-                        )
-                    }
+                CompositionLocalProvider(
+                    com.concept.music.ui.theme.LocalConceptBackdropState provides mainBackdropState
                 ) {
-                    CompositionLocalProvider(
-                        com.concept.music.ui.theme.LocalConceptBackdropState provides mainBackdropState
-                    ) {
-                        IsolatedMiniPlayerBarHost(
-                            viewModel = musicPlayerViewModel,
-                            isVisibleOnScreen = isMiniBarVisibleOnScreen,
-                            freezeBackdrop = !isMiniBarVisibleOnScreen,
-                            onBarClick = {
-                                if (musicPlayerViewModel.uiState.value.currentSong != null) {
-                                    showNowPlaying = true
-                                }
-                            },
-                            onQueueClick = { showGlobalQueueSheet = true }
-                        )
-                    }
+                    IsolatedMiniPlayerBarHost(
+                        viewModel = musicPlayerViewModel,
+                        isVisibleOnScreen = isMiniBarVisibleOnScreen,
+                        freezeBackdrop = !isMiniBarVisibleOnScreen,
+                        onBarClick = {
+                            if (musicPlayerViewModel.uiState.value.currentSong != null) {
+                                showNowPlaying = true
+                            }
+                        },
+                        onQueueClick = { showGlobalQueueSheet = true }
+                    )
                 }
             }
         }

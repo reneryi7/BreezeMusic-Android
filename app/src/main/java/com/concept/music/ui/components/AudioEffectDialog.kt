@@ -12,10 +12,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -487,11 +485,10 @@ private fun SoundCenterConsoleTopBar(
                 }
             }
 
-            // 仅在 USB DAC 独占真实生效时展示单行旁路提示与快捷暂停
-            AnimatedVisibility(
-                visible = !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive,
-                enter = expandVertically(tween(if (reducedMotion) 90 else 180)) + fadeIn(tween(140)),
-                exit = shrinkVertically(tween(if (reducedMotion) 80 else 150)) + fadeOut(tween(110))
+            // 仅在 USB DAC 独占真实生效时展示单行旁路提示与快捷暂停（120Hz 零抖动展开/收起）
+            ConceptSmoothCollapsible(
+                expanded = !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),

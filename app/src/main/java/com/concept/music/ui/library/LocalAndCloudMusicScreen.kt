@@ -9,10 +9,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -573,11 +571,17 @@ fun LocalAndCloudMusicScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                // 内联无框搜索栏（本地/云盘共用，丝滑展开收起）
-                AnimatedVisibility(
-                    visible = searchExpanded && !isAnySelecting,
-                    enter = expandVertically(animationSpec = tween(220, easing = FastOutSlowInEasing)) + fadeIn(),
-                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut()
+                // 内联无框搜索栏（本地/云盘共用，120Hz 零抖动单次测量展开/收起）
+                val inlineSearchVisible = searchExpanded && !isAnySelecting
+                val localCloudFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                LaunchedEffect(inlineSearchVisible) {
+                    if (!inlineSearchVisible) {
+                        localCloudFocusManager.clearFocus(force = false)
+                    }
+                }
+                com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                    expanded = inlineSearchVisible,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
                         modifier = Modifier

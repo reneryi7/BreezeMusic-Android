@@ -1218,6 +1218,8 @@ fun NowPlayingSheet(
                             qualityLabel = currentQualityLabel,
                             isLyricPage = showLyricView,
                             isRenderActive = isPlayerRenderActive,
+                            accentPrimary = activeAccentColorState.value,
+                            accentSecondary = activeSecondaryAccentState.value,
                             climaxModeEnabled = climaxModeEnabled,
                             climaxUnlocked = climaxUnlockedForCurrentSong,
                             sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd,
@@ -1628,19 +1630,27 @@ fun NowPlayingSheet(
         }
     }
 
-    // 车载座舱声学快捷控制面板（仅手机端车载激活时由顶部胶囊呼出）
+    // 车载座舱声学快捷控制面板（仅手机端车载激活时由顶部胶囊呼出，融合封面动态取色系统）
     if (showCarQuickControlSheet && !com.concept.music.BuildConfig.IS_TABLET_FLAVOR) {
-        CarModeQuickControlSheet(
-            onDismiss = { showCarQuickControlSheet = false },
-            onSyncLyricOffset = onSyncCarLyricOffset
-        )
+        NowPlayingAccentColorScope {
+            CarModeQuickControlSheet(
+                accentColor = targetAccentPrimary,
+                secondaryAccentColor = targetAccentSecondary,
+                onDismiss = { showCarQuickControlSheet = false },
+                onSyncLyricOffset = onSyncCarLyricOffset
+            )
+        }
     }
 
-    // USB DAC 硬件独占输出快捷控制面板（由顶部 USB 胶囊呼出）
+    // USB DAC 硬件独占输出快捷控制面板（由顶部 USB 胶囊呼出，融合封面动态取色系统）
     if (showUsbQuickControlSheet && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-        UsbExclusiveQuickControlSheet(
-            onDismiss = { showUsbQuickControlSheet = false }
-        )
+        NowPlayingAccentColorScope {
+            UsbExclusiveQuickControlSheet(
+                accentColor = targetAccentPrimary,
+                secondaryAccentColor = targetAccentSecondary,
+                onDismiss = { showUsbQuickControlSheet = false }
+            )
+        }
     }
 
     // 音质选择弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
@@ -1843,6 +1853,8 @@ private fun RedesignedTopHeaderBar(
     qualityLabel: String,
     isLyricPage: Boolean,
     isRenderActive: Boolean = true,
+    accentPrimary: Color = ConceptPrimary,
+    accentSecondary: Color = ConceptCyanAccent,
     climaxModeEnabled: Boolean,
     climaxUnlocked: Boolean,
     sleepActive: Boolean,
@@ -1881,6 +1893,8 @@ private fun RedesignedTopHeaderBar(
         }
     }
     val isGoldQuality = qualityLabel.startsWith("Hi-Res", ignoreCase = true)
+    val readableTopAccent = remember(accentPrimary) { accentPrimary.readableOnDarkSurface(0.46f) }
+    val readableTopSecondary = remember(accentSecondary) { accentSecondary.readableOnDarkSurface(0.50f) }
     val isLargeScreen = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current.isLargeScreenDevice
     val configuration = LocalConfiguration.current
 
@@ -2012,7 +2026,7 @@ private fun RedesignedTopHeaderBar(
                 if (showCarCapsule) {
                     Surface(
                         shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
-                        color = ConceptCyanAccent.copy(alpha = 0.20f),
+                        color = readableTopSecondary.copy(alpha = 0.20f),
                         modifier = Modifier.softCardClickable(
                             shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
                             onClick = { onOpenCarControl?.invoke() }
@@ -2028,13 +2042,13 @@ private fun RedesignedTopHeaderBar(
                             Icon(
                                 imageVector = Icons.Rounded.DirectionsCar,
                                 contentDescription = "车载座舱控制",
-                                tint = ConceptCyanAccent,
+                                tint = readableTopSecondary,
                                 modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "车载 · ${carState.cabinAcousticMode.shortBadge}",
-                                color = ConceptCyanAccent,
+                                color = readableTopSecondary,
                                 fontSize = if (isLargeScreen) 12.sp else 10.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -2042,7 +2056,7 @@ private fun RedesignedTopHeaderBar(
                     }
                 } else if (showUsbExclusiveCapsule) {
                     val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
-                    val usbTint = if (isBitPerfect) com.concept.music.ui.theme.ConceptMintAccent else ConceptCyanAccent
+                    val usbTint = if (isBitPerfect) com.concept.music.ui.theme.ConceptMintAccent else readableTopSecondary
                     val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
                     Box(
                         modifier = Modifier
@@ -2126,7 +2140,7 @@ private fun RedesignedTopHeaderBar(
 
                 Surface(
                     shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
-                    color = if (isGoldQuality) VipGold.copy(alpha = 0.18f) else ConceptPrimary.copy(alpha = 0.16f),
+                    color = if (isGoldQuality) VipGold.copy(alpha = 0.18f) else readableTopAccent.copy(alpha = 0.20f),
                     modifier = Modifier.softCardClickable(
                         shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
                         onClick = onQualityClick
@@ -2141,7 +2155,7 @@ private fun RedesignedTopHeaderBar(
                     ) {
                         Text(
                             text = formatDisplayQualityLabel(qualityLabel, isEn),
-                            color = if (isGoldQuality) VipGold else ConceptPrimary,
+                            color = if (isGoldQuality) VipGold else readableTopAccent,
                             fontSize = if (isLargeScreen) 12.sp else 10.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -2149,7 +2163,7 @@ private fun RedesignedTopHeaderBar(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "切换音质",
-                            tint = if (isGoldQuality) VipGold else ConceptPrimary,
+                            tint = if (isGoldQuality) VipGold else readableTopAccent,
                             modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.dp)
                         )
                     }
@@ -2177,7 +2191,7 @@ private fun RedesignedTopHeaderBar(
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = ConceptPrimary.copy(alpha = 0.16f),
+                        color = readableTopAccent.copy(alpha = 0.20f),
                         modifier = Modifier.softCardClickable(
                             shape = RoundedCornerShape(8.dp),
                             onClick = onOpenSleepTimer
@@ -2192,7 +2206,7 @@ private fun RedesignedTopHeaderBar(
                             } else {
                                 com.concept.music.util.breezeText("播完本首停", "End of track")
                             },
-                            color = ConceptPrimary,
+                            color = readableTopAccent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),

@@ -40,12 +40,16 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 internal fun UsbExclusiveQuickControlSheet(
+    accentColor: Color = ConceptPrimary,
+    secondaryAccentColor: Color = ConceptCyanAccent,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val isEn = LocalIsEnglishUi.current
     val scope = rememberCoroutineScope()
     val usbState by UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
+    val primaryRoles = rememberAnimatedCoverColorRoles(targetSeedColor = accentColor)
+    val secondaryRoles = rememberAnimatedCoverColorRoles(targetSeedColor = secondaryAccentColor)
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -57,8 +61,8 @@ internal fun UsbExclusiveQuickControlSheet(
     val isDirectFallback = usbState.activeMode == UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
     val badgeColor = when {
         isBitPerfect -> ConceptMintAccent
-        isDirectFallback -> ConceptCyanAccent
-        usbState.connectedUsbDevice != null -> ConceptPrimary
+        isDirectFallback -> secondaryRoles.primary
+        usbState.connectedUsbDevice != null -> primaryRoles.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val badgeLabel = when {
@@ -341,8 +345,8 @@ internal fun UsbExclusiveQuickControlSheet(
                         ).show()
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = badgeColor
+                        checkedThumbColor = if (isBitPerfect) Color.White else primaryRoles.onPrimary,
+                        checkedTrackColor = if (isBitPerfect) badgeColor else primaryRoles.primary
                     )
                 )
             }

@@ -2,10 +2,8 @@ package com.concept.music.ui.components
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -50,12 +48,27 @@ fun IsolatedCarBluetoothPromptHost(
  */
 @Composable
 fun CarModeQuickControlSheet(
+    accentColor: Color = ConceptCyanAccent,
+    secondaryAccentColor: Color = ConceptPrimary,
     onDismiss: () -> Unit,
     onSyncLyricOffset: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val carState by CarSessionManager.state.collectAsState()
     var showQuickCarOffsetDialog by remember { mutableStateOf(false) }
+    val sheetBaseBg = Color(0xFF0E1522)
+    val primaryRoles = rememberAnimatedCoverColorRoles(
+        targetSeedColor = accentColor,
+        isDark = true,
+        baseSurfaceColor = sheetBaseBg
+    )
+    val secondaryRoles = rememberAnimatedCoverColorRoles(
+        targetSeedColor = secondaryAccentColor,
+        isDark = true,
+        baseSurfaceColor = sheetBaseBg
+    )
+    val cabinAccent = primaryRoles.primary
+    val cabinSecondary = secondaryRoles.primary
 
     ConceptAdaptiveBottomSheetContainer(
         onDismiss = onDismiss,
@@ -63,7 +76,7 @@ fun CarModeQuickControlSheet(
         maxCardWidth = 540.dp,
         portraitMaxHeight = 680.dp,
         wrapContentHeight = true,
-        containerColor = Color(0xFF0E1522),
+        containerColor = sheetBaseBg,
         showDragHandle = true
     ) { _ ->
         CompositionLocalProvider(LocalContentColor provides Color.White) {
@@ -84,13 +97,13 @@ fun CarModeQuickControlSheet(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(13.dp))
-                            .background(ConceptCyanAccent.copy(alpha = 0.18f)),
+                            .background(cabinAccent.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DirectionsCar,
                             contentDescription = null,
-                            tint = ConceptCyanAccent,
+                            tint = cabinAccent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -105,7 +118,7 @@ fun CarModeQuickControlSheet(
                         Text(
                             text = "${carState.activeConnectionSource.label} · ${carState.activeCarDeviceName.ifBlank { "已自动保护日常音效" }}",
                             fontSize = 12.sp,
-                            color = ConceptCyanAccent
+                            color = cabinAccent
                         )
                     }
                 }
@@ -129,7 +142,7 @@ fun CarModeQuickControlSheet(
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (selected) {
-                                    ConceptCyanAccent.copy(alpha = 0.22f)
+                                    cabinAccent.copy(alpha = 0.22f)
                                 } else {
                                     Color.White.copy(alpha = 0.06f)
                                 },
@@ -149,7 +162,7 @@ fun CarModeQuickControlSheet(
                                                 modifier = Modifier
                                                     .size(7.dp)
                                                     .clip(CircleShape)
-                                                    .background(ConceptCyanAccent)
+                                                    .background(cabinAccent)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                         }
@@ -157,7 +170,7 @@ fun CarModeQuickControlSheet(
                                             text = mode.label,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 14.sp,
-                                            color = if (selected) ConceptCyanAccent else Color.White,
+                                            color = if (selected) cabinAccent else Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -182,8 +195,7 @@ fun CarModeQuickControlSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -207,18 +219,22 @@ fun CarModeQuickControlSheet(
                             checked = carState.carBluetoothLyricEnabled,
                             onCheckedChange = { CarSessionManager.setCarBluetoothLyricEnabled(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = ConceptCyanAccent
+                                checkedThumbColor = primaryRoles.onPrimary,
+                                checkedTrackColor = cabinAccent
                             )
                         )
                     }
 
-                    AnimatedVisibility(
-                        visible = carState.carBluetoothLyricEnabled,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
+                    ConceptSmoothCollapsible(
+                        expanded = carState.carBluetoothLyricEnabled,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             val offsetSign = if (carState.carLyricOffsetMs > 0) "+" else ""
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -233,7 +249,7 @@ fun CarModeQuickControlSheet(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = ConceptCyanAccent.copy(alpha = 0.18f),
+                                    color = cabinAccent.copy(alpha = 0.18f),
                                     modifier = Modifier.softCardClickable(
                                         shape = RoundedCornerShape(8.dp),
                                         onClick = { showQuickCarOffsetDialog = true }
@@ -248,12 +264,12 @@ fun CarModeQuickControlSheet(
                                             text = "${offsetSign}${carState.carLyricOffsetMs} ms",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = ConceptCyanAccent
+                                            color = cabinAccent
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.Edit,
                                             contentDescription = "手动输入毫秒",
-                                            tint = ConceptCyanAccent,
+                                            tint = cabinAccent,
                                             modifier = Modifier.size(12.dp)
                                         )
                                     }
@@ -274,8 +290,8 @@ fun CarModeQuickControlSheet(
                                 },
                                 valueRange = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS.toFloat()..CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS.toFloat(),
                                 colors = SliderDefaults.colors(
-                                    thumbColor = ConceptCyanAccent,
-                                    activeTrackColor = ConceptCyanAccent,
+                                    thumbColor = cabinAccent,
+                                    activeTrackColor = cabinAccent,
                                     inactiveTrackColor = Color.White.copy(alpha = 0.18f)
                                 )
                             )
@@ -293,7 +309,7 @@ fun CarModeQuickControlSheet(
                                     val isDefaultPill = btnLabel == "默认" && carState.carLyricOffsetMs == -250L
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (isDefaultPill) ConceptCyanAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+                                        color = if (isDefaultPill) cabinAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
                                         modifier = Modifier
                                             .weight(1f)
                                             .softCardClickable(
@@ -312,7 +328,7 @@ fun CarModeQuickControlSheet(
                                                 text = btnLabel,
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isDefaultPill) ConceptCyanAccent else Color.White.copy(alpha = 0.88f)
+                                                color = if (isDefaultPill) cabinAccent else Color.White.copy(alpha = 0.88f)
                                             )
                                         }
                                     }
@@ -321,7 +337,10 @@ fun CarModeQuickControlSheet(
                         }
                     }
 
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = Color.White.copy(alpha = 0.08f)
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -346,8 +365,8 @@ fun CarModeQuickControlSheet(
                             checked = carState.smartNavDuckingEnabled,
                             onCheckedChange = { CarSessionManager.setSmartNavDuckingEnabled(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = ConceptMintAccent
+                                checkedThumbColor = secondaryRoles.onPrimary,
+                                checkedTrackColor = cabinSecondary
                             )
                         )
                     }
@@ -402,7 +421,7 @@ fun CarModeQuickControlSheet(
             currentMs = carState.carLyricOffsetMs,
             minMs = CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
             maxMs = CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS,
-            accentColor = ConceptCyanAccent,
+            accentColor = cabinAccent,
             onConfirm = { value ->
                 CarSessionManager.setCarLyricOffsetMs(value)
                 onSyncLyricOffset()

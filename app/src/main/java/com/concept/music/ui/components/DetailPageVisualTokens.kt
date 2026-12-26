@@ -4,10 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -43,6 +41,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
@@ -328,7 +327,9 @@ internal fun DetailSecondaryActionPill(
 }
 
 /**
- * 按需展开的轻搜索条：默认收起释放首屏 ~60dp 曲目展示空间，点击搜索图标丝滑展开
+ * 按需展开的轻搜索条：默认收起释放首屏 ~60dp 曲目展示空间，点击搜索图标双向丝滑展开/收起
+ * （采用单次测量 GPU 裁剪 `ConceptSmoothCollapsible`，将 [topSpacing] 纳入折叠内部同步缩放，
+ * 并在收起瞬间释放输入焦点，彻底消除收起抖动、软键盘抢帧与末帧间距跳变）
  */
 @Composable
 internal fun DetailExpandableInlineSearchBar(
@@ -337,75 +338,86 @@ internal fun DetailExpandableInlineSearchBar(
     placeholder: String,
     onQueryChange: (String) -> Unit,
     onCollapse: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    topSpacing: Dp = 8.dp
 ) {
-    val reducedMotion = LocalReducedMotionEnabled.current
+    val focusManager = LocalFocusManager.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = expandVertically(tween(if (reducedMotion) 90 else 180)) + fadeIn(tween(if (reducedMotion) 80 else 150)),
-        exit = shrinkVertically(tween(if (reducedMotion) 80 else 150)) + fadeOut(tween(if (reducedMotion) 70 else 120)),
-        modifier = modifier
+    LaunchedEffect(visible) {
+        if (!visible) {
+            focusManager.clearFocus(force = false)
+        }
+    }
+
+    com.concept.music.ui.theme.ConceptSmoothCollapsible(
+        expanded = visible,
+        modifier = modifier.fillMaxWidth()
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = conceptElevatedSurfaceColor(),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = topSpacing)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = conceptElevatedSurfaceColor(),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = subText,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            color = subText.copy(alpha = 0.72f),
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = primaryText,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        cursorBrush = SolidColor(ConceptPrimary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (query.isNotEmpty()) {
-                            onQueryChange("")
-                        } else {
-                            onCollapse()
-                        }
-                    },
-                    modifier = Modifier.size(28.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = if (query.isNotEmpty()) "清除搜索" else "收起搜索",
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
                         tint = subText,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(17.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                color = subText.copy(alpha = 0.72f),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = primaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            cursorBrush = SolidColor(ConceptPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (query.isNotEmpty()) {
+                                onQueryChange("")
+                            } else {
+                                onCollapse()
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = if (query.isNotEmpty()) "清除搜索" else "收起搜索",
+                            tint = subText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

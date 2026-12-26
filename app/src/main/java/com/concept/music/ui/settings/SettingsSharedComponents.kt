@@ -2,10 +2,8 @@ package com.concept.music.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -249,10 +247,9 @@ internal fun BluetoothLyricCompensationSection(
             )
         }
 
-        AnimatedVisibility(
-            visible = showMorePresets,
-            enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
-            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
+        ConceptSmoothCollapsible(
+            expanded = showMorePresets,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier

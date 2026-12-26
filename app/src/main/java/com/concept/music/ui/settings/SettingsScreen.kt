@@ -14,12 +14,10 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -974,57 +972,48 @@ fun SettingsScreen(
                                                 )
                                             }
                                         }
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = bgEffectAvailable,
-                                            enter = androidx.compose.animation.expandVertically(
-                                                animationSpec = tween(260, easing = FastOutSlowInEasing)
-                                            ) + fadeIn(tween(220)),
-                                            exit = androidx.compose.animation.shrinkVertically(
-                                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                                            ) + fadeOut(tween(150))
-                                        ) {
-                                            Column {
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    PlayerBackgroundStyle.entries.forEach { bgStyle ->
-                                                        val bgLabel = if (isEn) {
-                                                            when (bgStyle) {
-                                                                PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
-                                                                PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
-                                                                PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
-                                                                PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
-                                                            }
-                                                        } else bgStyle.label
-                                                        ConceptBorderlessChoicePill(
-                                                            selected = playerBackgroundStyle == bgStyle,
-                                                            label = bgLabel,
-                                                            accentColor = ConceptVioletAccent,
-                                                            onClick = { viewModel.setPlayerBackgroundStyle(bgStyle) }
-                                                        )
+                                        com.concept.music.ui.theme.ConceptSmoothHeightSwap(
+                                            showPrimary = bgEffectAvailable,
+                                            hasSecondaryContent = !isEn,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            primaryContent = {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        PlayerBackgroundStyle.entries.forEach { bgStyle ->
+                                                            val bgLabel = if (isEn) {
+                                                                when (bgStyle) {
+                                                                    PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
+                                                                    PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
+                                                                    PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
+                                                                    PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
+                                                                }
+                                                            } else bgStyle.label
+                                                            ConceptBorderlessChoicePill(
+                                                                selected = playerBackgroundStyle == bgStyle,
+                                                                label = bgLabel,
+                                                                accentColor = ConceptVioletAccent,
+                                                                onClick = { viewModel.setPlayerBackgroundStyle(bgStyle) }
+                                                            )
+                                                        }
                                                     }
                                                 }
+                                            },
+                                            secondaryContent = {
+                                                Text(
+                                                    text = "当前封面样式自带全屏融色背景，切回黑胶封面或圆角方形后可恢复自定义背景动效。",
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp)
+                                                )
                                             }
-                                        }
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = !bgEffectAvailable && !isEn,
-                                            enter = androidx.compose.animation.expandVertically(
-                                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                                            ) + fadeIn(tween(200)),
-                                            exit = androidx.compose.animation.shrinkVertically(
-                                                animationSpec = tween(180, easing = FastOutSlowInEasing)
-                                            ) + fadeOut(tween(120))
-                                        ) {
-                                            Text(
-                                                text = "当前封面样式自带全屏融色背景，切回黑胶封面或圆角方形后可恢复自定义背景动效。",
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                                                ),
-                                                modifier = Modifier.padding(top = 6.dp)
-                                            )
-                                        }
+                                        )
 
                                         HorizontalDivider(
                                             modifier = Modifier.padding(vertical = 12.dp),
@@ -1259,10 +1248,9 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
                                             )
                                         }
-                                        AnimatedVisibility(
-                                            visible = crossfadeSeconds > 0,
-                                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                                            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                                        com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                                            expanded = crossfadeSeconds > 0,
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
                                             CrossfadeEqualPowerCurvePreview(
                                                 crossfadeSeconds = crossfadeSeconds,
@@ -1751,10 +1739,9 @@ fun SettingsScreen(
                                                 onClick = { wiredAdvancedExpanded = !wiredAdvancedExpanded }
                                             )
 
-                                            AnimatedVisibility(
-                                                visible = wiredAdvancedExpanded,
-                                                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
-                                                exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
+                                            com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                                                expanded = wiredAdvancedExpanded,
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(
                                                     modifier = Modifier

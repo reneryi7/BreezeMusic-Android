@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -37,9 +38,15 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * 全局统一分层物理动效规范中心（零过冲临界阻尼体系 · 120fps 纯净锐利渲染）：
@@ -211,6 +218,13 @@ object ConceptMotion {
     fun <T> softReleaseSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = 0.72f,
         stiffness = 215f,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    /** 面板展开/收起临界阻尼平滑弹簧（双向对称、任意打断速度连续、零过冲零末帧跳变） */
+    fun collapsibleSpring(visibilityThreshold: Float = NORMALIZED_VISIBILITY_THRESHOLD): SpringSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 440f,
         visibilityThreshold = visibilityThreshold
     )
 
@@ -654,6 +668,189 @@ fun ConceptAnimatedOverlaySheet(
             }
         ) {
             sheetScope.content()
+        }
+    }
+}
+
+/**
+ * 全局统一 120Hz 零抖动平滑展开/收起容器：
+ * - 单次固定高度自然测量（绝不逐帧压缩子内容引发文字重折行或抖动）+ GPU `clipToBounds` 亚像素高度裁切；
+ * - 采用临界阻尼零过冲弹簧 (`ConceptMotion.collapsibleSpring`) 与 `NORMALIZED_VISIBILITY_THRESHOLD`，
+ *   无论展开、收起或中途快速反向打断，均保持 100% 速度连续、双向同频丝滑、零末帧硬跳；
+ * - 使用 `CompositingStrategy.ModulateAlpha` 避免每次展开/收起分配额外离屏 FBO；
+ * - 调用方应将与相邻元素的间距（如 `padding(top = 8.dp)`）放进 [content] 内部而非依赖父 `Column(spacedBy)`，
+ *   以确保间距随主体同步按比例缩放，彻底消除收起末帧的间距骤消跳动。
+ */
+@Composable
+fun ConceptSmoothCollapsible(
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    slideDistance: Dp = 8.dp,
+    content: @Composable () -> Unit
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val progress = remember {
+        Animatable(
+            initialValue = if (expanded) 1f else 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+    var keepMounted by remember { mutableStateOf(expanded) }
+    if (expanded && !keepMounted) {
+        keepMounted = true
+    }
+
+    LaunchedEffect(expanded, reducedMotion) {
+        if (expanded) {
+            keepMounted = true
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
+                } else {
+                    ConceptMotion.collapsibleSpring()
+                }
+            )
+        } else if (keepMounted) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 80, easing = ConceptMotion.EmphasizedAccelerate)
+                } else {
+                    ConceptMotion.collapsibleSpring()
+                }
+            )
+            keepMounted = false
+        }
+    }
+
+    if (!keepMounted && !expanded) return
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                val p = progress.value.coerceIn(0f, 1f)
+                val visibleHeight = (placeable.height * p).roundToInt().coerceIn(0, placeable.height)
+                layout(placeable.width, visibleHeight) {
+                    val shiftY = if (reducedMotion || slideDistance.value <= 0f) {
+                        0
+                    } else {
+                        -((1f - p) * slideDistance.toPx()).roundToInt()
+                    }
+                    placeable.placeRelative(0, shiftY)
+                }
+            }
+            .graphicsLayer {
+                val p = progress.value.coerceIn(0f, 1f)
+                alpha = if (reducedMotion) p else smoothstepFloat(0.04f, 0.72f, p)
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+    ) {
+        content()
+    }
+}
+
+/**
+ * 全局统一 120Hz 互斥双态单容器平滑高度形变切换（专治两块相邻 `AnimatedVisibility` 一收一展打架抖动与双间距跳变）：
+ * - 在同一裁切视口内以临界阻尼零过冲弹簧将容器高度从 `primaryHeight` 连续单调形变至 `secondaryHeight`（或 `0`），
+ *   同步执行柔和交叉淡入淡出与轻盈位移；
+ * - 稳态时自动卸载非激活分支，动画中随时反向打断 100% 速度连续，绝不产生抽屉/列表高度抽搐。
+ */
+@Composable
+fun ConceptSmoothHeightSwap(
+    showPrimary: Boolean,
+    hasSecondaryContent: Boolean = true,
+    modifier: Modifier = Modifier,
+    slideDistance: Dp = 6.dp,
+    primaryContent: @Composable () -> Unit,
+    secondaryContent: @Composable () -> Unit
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val progress = remember {
+        Animatable(
+            initialValue = if (showPrimary) 1f else 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+
+    LaunchedEffect(showPrimary, reducedMotion) {
+        val target = if (showPrimary) 1f else 0f
+        if (progress.value != target || progress.targetValue != target) {
+            progress.animateTo(
+                targetValue = target,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
+                } else {
+                    ConceptMotion.collapsibleSpring()
+                }
+            )
+        }
+    }
+
+    val latestShowPrimary = rememberUpdatedState(showPrimary)
+    val latestHasSecondary = rememberUpdatedState(hasSecondaryContent)
+    val mountPrimary by remember {
+        androidx.compose.runtime.derivedStateOf {
+            latestShowPrimary.value || progress.value > 0.001f
+        }
+    }
+    val mountSecondary by remember {
+        androidx.compose.runtime.derivedStateOf {
+            latestHasSecondary.value && (!latestShowPrimary.value || progress.value < 0.999f)
+        }
+    }
+    if (!mountPrimary && !mountSecondary) return
+
+    Layout(
+        modifier = modifier.clipToBounds(),
+        content = {
+            if (mountPrimary) {
+                Box(
+                    modifier = Modifier
+                        .layoutId("primary")
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            alpha = if (reducedMotion) p else smoothstepFloat(0.12f, 0.86f, p)
+                            translationY = if (reducedMotion) 0f else -((1f - p) * slideDistance.toPx())
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        }
+                ) {
+                    primaryContent()
+                }
+            }
+            if (mountSecondary) {
+                Box(
+                    modifier = Modifier
+                        .layoutId("secondary")
+                        .graphicsLayer {
+                            val inv = (1f - progress.value).coerceIn(0f, 1f)
+                            alpha = if (reducedMotion) inv else smoothstepFloat(0.12f, 0.86f, inv)
+                            translationY = if (reducedMotion) 0f else ((1f - inv) * slideDistance.toPx())
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        }
+                ) {
+                    secondaryContent()
+                }
+            }
+        }
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minHeight = 0)
+        val primaryPlaceable = measurables.firstOrNull { it.layoutId == "primary" }?.measure(childConstraints)
+        val secondaryPlaceable = measurables.firstOrNull { it.layoutId == "secondary" }?.measure(childConstraints)
+        val hPrimary = primaryPlaceable?.height ?: 0
+        val hSecondary = if (hasSecondaryContent) (secondaryPlaceable?.height ?: 0) else 0
+        val p = progress.value.coerceIn(0f, 1f)
+        val height = (hSecondary + (hPrimary - hSecondary) * p).roundToInt().coerceAtLeast(0)
+        val width = maxOf(
+            primaryPlaceable?.width ?: 0,
+            secondaryPlaceable?.width ?: 0,
+            constraints.minWidth
+        )
+        layout(width, height) {
+            secondaryPlaceable?.placeRelative(0, 0)
+            primaryPlaceable?.placeRelative(0, 0)
         }
     }
 }

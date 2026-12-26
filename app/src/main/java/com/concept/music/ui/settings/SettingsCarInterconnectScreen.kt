@@ -4,10 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -80,13 +78,17 @@ internal fun SettingsCarInterconnectSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column {
         // 0. 权限关闭醒目提示横幅（当「车载蓝牙互联」在权限管理中被关闭时展示并提供一键开启与跳转）
-        AnimatedVisibility(
-            visible = !permissionState.bluetoothCarEnabled,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+        ConceptSmoothCollapsible(
+            expanded = !permissionState.bluetoothCarEnabled,
+            modifier = Modifier.fillMaxWidth()
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+            ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = ConceptAmberAccent.copy(alpha = 0.14f),
@@ -166,7 +168,10 @@ internal fun SettingsCarInterconnectSection(
                     }
                 }
             }
+            }
         }
+
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
         // 1. 车载互联状态总览与自动感知总控
         SettingsSectionCard(
@@ -408,10 +413,9 @@ internal fun SettingsCarInterconnectSection(
                 onCheckedChange = { CarSessionManager.setSmartNavDuckingEnabled(it) }
             )
 
-            AnimatedVisibility(
-                visible = carState.smartNavDuckingEnabled,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
+            ConceptSmoothCollapsible(
+                expanded = carState.smartNavDuckingEnabled,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
                     HorizontalDivider(
@@ -493,10 +497,9 @@ internal fun SettingsCarInterconnectSection(
                 onCheckedChange = { CarSessionManager.setCarBluetoothLyricEnabled(it) }
             )
 
-            AnimatedVisibility(
-                visible = carState.carBluetoothLyricEnabled,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
+            ConceptSmoothCollapsible(
+                expanded = carState.carBluetoothLyricEnabled,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -939,6 +942,7 @@ internal fun SettingsCarInterconnectSection(
                     }
                 }
             }
+        }
         }
     }
 }

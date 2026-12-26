@@ -1,10 +1,8 @@
 package com.concept.music.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -87,8 +85,7 @@ internal fun CloudUploadQueueCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -180,6 +177,7 @@ internal fun CloudUploadQueueCard(
             }
 
             if (activeTasks.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { overallProgress },
                     color = cyanAccent,
@@ -191,14 +189,18 @@ internal fun CloudUploadQueueCard(
                 )
             }
 
-            AnimatedVisibility(
-                visible = expandedDetails,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+            com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                expanded = expandedDetails,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 // 展开明细窗口严格限定为 4 首曲目高度，超过 4 首可在窗口内顺畅上下滑动浏览全部上传记录
                 val maxFourRowsViewportHeight = 252.dp
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     if (tasks.size <= 4) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             tasks.forEach { task ->

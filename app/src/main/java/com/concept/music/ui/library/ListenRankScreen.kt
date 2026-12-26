@@ -1,8 +1,10 @@
 package com.concept.music.ui.library
 
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,21 +25,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.data.kugou.aggregateArtistListenRank
 import com.concept.music.data.kugou.sortListenRankItems
+import com.concept.music.data.model.ArtistListenRankItem
+import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.detailAmbientHeaderWash
 import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.theme.ConceptCategoryTabItem
+import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.LibraryViewModel
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal enum class ListenRankScope(val key: String, val apiType: Int, val label: String, val periodDesc: String) {
@@ -46,9 +53,57 @@ internal enum class ListenRankScope(val key: String, val apiType: Int, val label
     ALL("all", 1, "总排行", "全部累计")
 }
 
+internal val DEFAULT_LISTEN_RANK_SCOPE: ListenRankScope = ListenRankScope.WEEK
+
 internal enum class ListenRankDimension(val label: String) {
     SONGS("常听歌曲"),
     ARTISTS("最常听歌手")
+}
+
+@Immutable
+internal data class ListenRankScopeSnapshot(
+    val scope: ListenRankScope,
+    val rawItems: List<ListenRankItem>,
+    val totalPlayedMs: Long,
+    val sortedSongs: List<ListenRankItem>,
+    val sortedArtists: List<ArtistListenRankItem>,
+    val songQueue: List<Song>,
+    val totalPlayCount: Int,
+    val maxSongPlays: Int,
+    val maxArtistPlays: Int
+)
+
+internal fun buildListenRankScopeSnapshot(
+    scope: ListenRankScope,
+    rawItems: List<ListenRankItem>,
+    totalPlayedMs: Long,
+    ascending: Boolean,
+    artistMetaCache: Map<String, Pair<String, String>>
+): ListenRankScopeSnapshot {
+    val sortedSongs = sortListenRankItems(rawItems, ascending = ascending)
+    val sortedArtists = aggregateArtistListenRank(rawItems, ascending = ascending).map { item ->
+        val norm = item.artistName.trim().lowercase(Locale.ROOT).replace(Regex("[.\\s·]+"), "")
+        val meta = artistMetaCache[norm]
+        if (meta != null) {
+            item.copy(
+                artistId = item.artistId.ifBlank { meta.first },
+                avatarUrl = meta.second.ifBlank { item.avatarUrl }
+            )
+        } else {
+            item
+        }
+    }
+    return ListenRankScopeSnapshot(
+        scope = scope,
+        rawItems = rawItems,
+        totalPlayedMs = totalPlayedMs,
+        sortedSongs = sortedSongs,
+        sortedArtists = sortedArtists,
+        songQueue = sortedSongs.map { it.song },
+        totalPlayCount = rawItems.sumOf { it.playCount },
+        maxSongPlays = rawItems.maxOfOrNull { it.playCount }?.coerceAtLeast(1) ?: 1,
+        maxArtistPlays = sortedArtists.maxOfOrNull { it.totalPlayCount }?.coerceAtLeast(1) ?: 1
+    )
 }
 
 private fun formatListenDurationLabel(totalMs: Long): String {
@@ -68,7 +123,7 @@ private fun formatListenDurationLabel(totalMs: Long): String {
  * - 数据完全源于微风本机真实播放记录（单曲有效收听满 50% 或 4 分钟自动记次，短曲播满 80% 或完播记次），未登录亦可直接浏览；
  * - 顶部沉浸式成就画报头 + 精致 Top 3 错落领奖台 + No.4 及以后通透开放式排行列表，深浅双主题与手机/平板全面适配。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ListenRankScreen(
     viewModel: LibraryViewModel,
@@ -81,11 +136,13 @@ fun ListenRankScreen(
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     val adaptive = LocalConceptAdaptiveInfo.current
     val goldAccent = conceptGoldAccentColor()
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
+    val pagerScope = rememberCoroutineScope()
 
     val weekList by viewModel.listenRankWeek.collectAsState()
     val monthList by viewModel.listenRankMonth.collectAsState()
@@ -95,50 +152,69 @@ fun ListenRankScreen(
     val allPlayedMs by viewModel.listenRankAllPlayedMs.collectAsState()
     val artistMetaCache by viewModel.rankArtistMetaCache.collectAsState()
 
-    var selectedScope by remember { mutableStateOf(ListenRankScope.ALL) }
+    val scopes = ListenRankScope.entries
+    val pagerState = rememberPagerState(
+        initialPage = DEFAULT_LISTEN_RANK_SCOPE.ordinal,
+        pageCount = { scopes.size }
+    )
+    val selectedScope by remember(pagerState) {
+        derivedStateOf { scopes.getOrElse(pagerState.targetPage) { DEFAULT_LISTEN_RANK_SCOPE } }
+    }
     var dimension by remember { mutableStateOf(ListenRankDimension.SONGS) }
     var ascending by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        viewModel.loadListenRank(type = 0, force = true)
+        viewModel.loadListenRank(type = DEFAULT_LISTEN_RANK_SCOPE.apiType, force = true)
     }
 
-    val rawScopeItems = when (selectedScope) {
-        ListenRankScope.WEEK -> weekList
-        ListenRankScope.MONTH -> monthList
-        ListenRankScope.ALL -> allList
+    val weekSnapshot = remember(weekList, weekPlayedMs, ascending, artistMetaCache) {
+        buildListenRankScopeSnapshot(ListenRankScope.WEEK, weekList, weekPlayedMs, ascending, artistMetaCache)
     }
-    val activePlayedMs = when (selectedScope) {
-        ListenRankScope.WEEK -> weekPlayedMs
-        ListenRankScope.MONTH -> monthPlayedMs
-        ListenRankScope.ALL -> allPlayedMs
+    val monthSnapshot = remember(monthList, monthPlayedMs, ascending, artistMetaCache) {
+        buildListenRankScopeSnapshot(ListenRankScope.MONTH, monthList, monthPlayedMs, ascending, artistMetaCache)
     }
+    val allSnapshot = remember(allList, allPlayedMs, ascending, artistMetaCache) {
+        buildListenRankScopeSnapshot(ListenRankScope.ALL, allList, allPlayedMs, ascending, artistMetaCache)
+    }
+    val snapshotForScope: (ListenRankScope) -> ListenRankScopeSnapshot = { scope ->
+        when (scope) {
+            ListenRankScope.WEEK -> weekSnapshot
+            ListenRankScope.MONTH -> monthSnapshot
+            ListenRankScope.ALL -> allSnapshot
+        }
+    }
+    val activeSnapshot = snapshotForScope(selectedScope)
+    val rawScopeItems = activeSnapshot.rawItems
+    val activePlayedMs = activeSnapshot.totalPlayedMs
+    val sortedSongs = activeSnapshot.sortedSongs
+    val sortedArtists = activeSnapshot.sortedArtists
+    val totalPlayCount = activeSnapshot.totalPlayCount
+    val songQueue = activeSnapshot.songQueue
 
-    val sortedSongs = remember(rawScopeItems, ascending) {
-        sortListenRankItems(rawScopeItems, ascending = ascending)
-    }
-    val sortedArtists = remember(rawScopeItems, ascending, artistMetaCache) {
-        aggregateArtistListenRank(rawScopeItems, ascending = ascending).map { item ->
-            val norm = item.artistName.trim().lowercase(Locale.ROOT).replace(Regex("[.\\s·]+"), "")
-            val meta = artistMetaCache[norm]
-            if (meta != null) {
-                item.copy(
-                    artistId = item.artistId.ifBlank { meta.first },
-                    avatarUrl = meta.second.ifBlank { item.avatarUrl }
+    val jumpToScope: (ListenRankScope) -> Unit = { target ->
+        val idx = target.ordinal.coerceIn(0, scopes.lastIndex)
+        pagerScope.launch {
+            if (reducedMotion) {
+                pagerState.scrollToPage(idx)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = idx,
+                    animationSpec = ConceptMotion.categoryContentSpring()
                 )
-            } else item
+            }
+        }
+    }
+    val pagerProgressProvider: () -> Float = remember(pagerState, scopes.size) {
+        {
+            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (scopes.size - 1).coerceAtLeast(0).toFloat())
         }
     }
 
-    val totalPlayCount = remember(rawScopeItems) { rawScopeItems.sumOf { it.playCount } }
-    val maxSongPlays = remember(rawScopeItems) { rawScopeItems.maxOfOrNull { it.playCount }?.coerceAtLeast(1) ?: 1 }
-    val maxArtistPlays = remember(sortedArtists) { sortedArtists.maxOfOrNull { it.totalPlayCount }?.coerceAtLeast(1) ?: 1 }
-    val songQueue = remember(sortedSongs) { sortedSongs.map { it.song } }
-
     val scopeTabs = remember(goldAccent) {
-        ListenRankScope.entries.map { scope ->
+        scopes.map { scope ->
             ConceptCategoryTabItem(
                 key = scope.key,
                 label = scope.label,
@@ -273,12 +349,13 @@ fun ListenRankScreen(
                             tabs = scopeTabs,
                             selectedKey = selectedScope.key,
                             onSelectTab = { key ->
-                                ListenRankScope.entries.find { it.key == key }?.let { selectedScope = it }
+                                scopes.find { it.key == key }?.let(jumpToScope)
                             },
                             itemSpacing = 20.dp,
                             fontSize = 15.sp,
                             indicatorWidth = 22.dp,
-                            fillWidth = false
+                            fillWidth = false,
+                            pagerProgressProvider = pagerProgressProvider
                         )
                         ListenRankHeroCard(
                             scope = selectedScope,
@@ -297,18 +374,13 @@ fun ListenRankScreen(
                         )
                     }
 
-                    // 平板右栏：领奖台与开放式列表
+                    // 平板右栏：领奖台与开放式列表（原生 HorizontalPager 1:1 跟手滑切）
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         ListenRankContentStage(
-                            selectedScope = selectedScope,
-                            onScopeChange = { selectedScope = it },
+                            pagerState = pagerState,
+                            snapshotForScope = snapshotForScope,
                             dimension = dimension,
                             ascending = ascending,
-                            sortedSongs = sortedSongs,
-                            sortedArtists = sortedArtists,
-                            songQueue = songQueue,
-                            maxSongPlays = maxSongPlays,
-                            maxArtistPlays = maxArtistPlays,
                             currentPlayingSongId = currentPlayingSongId,
                             isPlaying = isPlaying,
                             goldAccent = goldAccent,
@@ -331,7 +403,7 @@ fun ListenRankScreen(
                         .widthIn(max = 880.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // 单层清爽周期切换导航
+                    // 单层清爽周期切换导航（与下方 HorizontalPager 1:1 实时跟手同步）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -341,45 +413,43 @@ fun ListenRankScreen(
                             tabs = scopeTabs,
                             selectedKey = selectedScope.key,
                             onSelectTab = { key ->
-                                ListenRankScope.entries.find { it.key == key }?.let { selectedScope = it }
+                                scopes.find { it.key == key }?.let(jumpToScope)
                             },
                             itemSpacing = 24.dp,
                             fontSize = 15.sp,
                             indicatorWidth = 22.dp,
-                            fillWidth = false
+                            fillWidth = false,
+                            pagerProgressProvider = pagerProgressProvider
                         )
                     }
 
                     ListenRankContentStage(
-                        selectedScope = selectedScope,
-                        onScopeChange = { selectedScope = it },
+                        pagerState = pagerState,
+                        snapshotForScope = snapshotForScope,
                         dimension = dimension,
                         ascending = ascending,
-                        sortedSongs = sortedSongs,
-                        sortedArtists = sortedArtists,
-                        songQueue = songQueue,
-                        maxSongPlays = maxSongPlays,
-                        maxArtistPlays = maxArtistPlays,
                         currentPlayingSongId = currentPlayingSongId,
                         isPlaying = isPlaying,
                         goldAccent = goldAccent,
                         elevatedBg = elevatedBg,
                         isDark = isDark,
                         showHeroInsideList = true,
-                        heroContent = {
+                        heroContent = { pageSnapshot ->
                             ListenRankHeroCard(
-                                scope = selectedScope,
+                                scope = pageSnapshot.scope,
                                 dimension = dimension,
                                 onDimensionChange = { dimension = it },
-                                totalPlayCount = totalPlayCount,
-                                trackCount = rawScopeItems.size,
-                                artistCount = sortedArtists.size,
-                                totalPlayedMs = activePlayedMs,
+                                totalPlayCount = pageSnapshot.totalPlayCount,
+                                trackCount = pageSnapshot.rawItems.size,
+                                artistCount = pageSnapshot.sortedArtists.size,
+                                totalPlayedMs = pageSnapshot.totalPlayedMs,
                                 goldAccent = goldAccent,
                                 isDark = isDark,
-                                canPlay = songQueue.isNotEmpty(),
+                                canPlay = pageSnapshot.songQueue.isNotEmpty(),
                                 onPlayAll = {
-                                    if (songQueue.isNotEmpty()) onPlaySong(songQueue.first(), songQueue)
+                                    if (pageSnapshot.songQueue.isNotEmpty()) {
+                                        onPlaySong(pageSnapshot.songQueue.first(), pageSnapshot.songQueue)
+                                    }
                                 },
                                 modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp)
                             )

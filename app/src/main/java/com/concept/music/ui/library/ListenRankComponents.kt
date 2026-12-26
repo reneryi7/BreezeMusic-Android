@@ -1,11 +1,13 @@
 package com.concept.music.ui.library
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,33 +39,27 @@ import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.ConceptPrimary
-import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
-import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ListenRankContentStage(
-    selectedScope: ListenRankScope,
-    onScopeChange: (ListenRankScope) -> Unit,
+    pagerState: PagerState,
+    snapshotForScope: (ListenRankScope) -> ListenRankScopeSnapshot,
     dimension: ListenRankDimension,
     ascending: Boolean,
-    sortedSongs: List<ListenRankItem>,
-    sortedArtists: List<ArtistListenRankItem>,
-    songQueue: List<Song>,
-    maxSongPlays: Int,
-    maxArtistPlays: Int,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     goldAccent: Color,
     elevatedBg: Color,
     isDark: Boolean,
     showHeroInsideList: Boolean,
-    heroContent: @Composable () -> Unit,
+    heroContent: @Composable (ListenRankScopeSnapshot) -> Unit,
     horizontalPadding: Dp = 0.dp,
     onPlaySong: (Song, List<Song>) -> Unit,
     onOpenArtist: (String, String, List<Song>) -> Unit,
@@ -71,32 +67,33 @@ internal fun ListenRankContentStage(
     onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val scopes = ListenRankScope.entries
-    val currentScopeIdx = scopes.indexOf(selectedScope).coerceAtLeast(0)
     // 切换「常听歌曲 / 最常听歌手」维度时，仅轻移下方领奖台与列表，绝不把 Hero 卡及其内部的胶囊按钮本身滑走
     val dimensionSwitchAnimMod = rememberCategorySwitchGraphicModifier(
         selectedIndex = dimension.ordinal
     )
 
-    AnimatedContent(
-        targetState = selectedScope,
-        transitionSpec = {
-            val fromIdx = scopes.indexOf(initialState)
-            val toIdx = scopes.indexOf(targetState)
-            val dir = if (toIdx >= fromIdx) 1 else -1
-            conceptCategoryContentTransition(dir)
-        },
-        label = "listenRankContentTransition",
+    // 原生 HorizontalPager 1:1 实时跟手滑动（零离屏 FBO、零全屏动态糊屏、三周期独立快照互不串数据、切页保留各自滚动位置）
+    HorizontalPager(
+        state = pagerState,
+        beyondBoundsPageCount = 1,
+        pageSpacing = 12.dp,
+        key = { idx -> scopes.getOrElse(idx) { DEFAULT_LISTEN_RANK_SCOPE }.key },
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
-            .horizontalCategorySwipe(
-                currentIndex = currentScopeIdx,
-                itemCount = scopes.size,
-                onSelectIndex = { idx -> scopes.getOrNull(idx)?.let(onScopeChange) }
-            )
-    ) { activeScope ->
+    ) { pageIndex ->
+        val activeScope = scopes.getOrElse(pageIndex) { DEFAULT_LISTEN_RANK_SCOPE }
+        val pageSnapshot = snapshotForScope(activeScope)
+        val sortedSongs = pageSnapshot.sortedSongs
+        val sortedArtists = pageSnapshot.sortedArtists
+        val songQueue = pageSnapshot.songQueue
+        val maxSongPlays = pageSnapshot.maxSongPlays
+        val maxArtistPlays = pageSnapshot.maxArtistPlays
+
         val listState = rememberLazyListState()
-        LaunchedEffect(listState, activeScope) {
+        val isCurrentPage = pagerState.currentPage == pageIndex
+        LaunchedEffect(listState, isCurrentPage) {
+            if (!isCurrentPage) return@LaunchedEffect
             snapshotFlow { listState.canScrollBackward }
                 .collect { onTopScrolledChanged(it) }
         }
@@ -111,8 +108,8 @@ internal fun ListenRankContentStage(
             contentPadding = PaddingValues(bottom = 128.dp)
         ) {
             if (showHeroInsideList) {
-                item(key = "rank_hero_item", contentType = "rank_hero") {
-                    heroContent()
+                item(key = "rank_hero_${activeScope.key}", contentType = "rank_hero") {
+                    heroContent(pageSnapshot)
                 }
             }
 

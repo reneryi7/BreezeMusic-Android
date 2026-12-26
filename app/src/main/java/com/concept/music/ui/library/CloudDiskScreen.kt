@@ -7,10 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -376,12 +374,18 @@ fun CloudDiskScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // 1. 搜索框平滑展开区
+                    // 1. 搜索框平滑展开区（120Hz 单次测量零抖动展开/收起）
                     item(key = "cloud_search_bar") {
-                        AnimatedVisibility(
-                            visible = searchExpanded && !selectionMode,
-                            enter = expandVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeIn(),
-                            exit = shrinkVertically(animationSpec = tween(200)) + fadeOut()
+                        val cloudSearchVisible = searchExpanded && !selectionMode
+                        val cloudFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                        LaunchedEffect(cloudSearchVisible) {
+                            if (!cloudSearchVisible) {
+                                cloudFocusManager.clearFocus(force = false)
+                            }
+                        }
+                        com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                            expanded = cloudSearchVisible,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedTextField(
                                 value = searchQuery,

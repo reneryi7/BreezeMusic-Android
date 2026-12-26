@@ -230,11 +230,15 @@ private fun softenImmersiveEdgeOklab(
     var l = rawL.coerceIn(0.16f, 0.94f)
     if (nudgeMidContrast) {
         val lum = oklabRelativeLuminanceFast(l, a, b)
-        // 避开 0.21~0.35 线性相对亮度盲区，确保浅底深字与深底白字均稳定满足 WCAG AA 对比度
-        if (lum in 0.21f..0.28f) {
-            l = (l - 0.085f).coerceAtLeast(0.16f)
-        } else if (lum > 0.28f && lum <= 0.35f) {
-            l = (l + 0.075f).coerceAtMost(0.94f)
+        // 避开 0.13~0.36 线性相对亮度对比度盲区：
+        // - 暗中调（0.13..0.28）温和沉降为深润底景（Y <= ~0.095），确保沉浸封面页动态取色与黑胶/歌词页一致而不被 WCAG 漂白；
+        // - 亮中调（0.28..0.36）温和提亮至通透浅景（Y >= ~0.40），确保浅底 OKLCH Tone 40/36 清晰锐利不发黑。
+        if (lum in 0.13f..0.28f) {
+            val drop = 0.055f + 0.075f * ((lum - 0.13f) / 0.15f).coerceIn(0f, 1f)
+            l = (l - drop).coerceAtLeast(0.16f)
+        } else if (lum > 0.28f && lum <= 0.36f) {
+            val lift = 0.090f - 0.035f * ((lum - 0.28f) / 0.08f).coerceIn(0f, 1f)
+            l = (l + lift).coerceAtMost(0.94f)
         }
     }
     return oklabToComposeColor(l, a, b)

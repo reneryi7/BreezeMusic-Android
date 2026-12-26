@@ -5,10 +5,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -474,10 +472,9 @@ internal fun CarMinimalSettingsOverlay(
                             accent = ConceptPrimary,
                             onCheckedChange = { CarSessionManager.setCarBluetoothLyricEnabled(it) }
                         )
-                        AnimatedVisibility(
-                            visible = carState.carBluetoothLyricEnabled,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+                        com.concept.music.ui.theme.ConceptSmoothCollapsible(
+                            expanded = carState.carBluetoothLyricEnabled,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             var showCarStandaloneOffsetDialog by remember { mutableStateOf(false) }
                             val offsetSign = if (carState.carLyricOffsetMs > 0L) "+" else ""

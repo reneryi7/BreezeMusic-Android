@@ -358,12 +358,15 @@ internal fun CommentComposerBottomBar(
             thickness = 0.6.dp,
             color = palette.dividerColor
         )
-        AnimatedVisibility(
-            visible = replyTarget != null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
+        var lastReplyTarget by remember { mutableStateOf(replyTarget) }
+        if (replyTarget != null) {
+            lastReplyTarget = replyTarget
+        }
+        com.concept.music.ui.theme.ConceptSmoothCollapsible(
+            expanded = replyTarget != null,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            replyTarget?.let { (_, targetUser) ->
+            (replyTarget ?: lastReplyTarget)?.let { (_, targetUser) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -399,10 +402,9 @@ internal fun CommentComposerBottomBar(
             }
         }
 
-        AnimatedVisibility(
-            visible = showEmojiBar,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
+        com.concept.music.ui.theme.ConceptSmoothCollapsible(
+            expanded = showEmojiBar,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
