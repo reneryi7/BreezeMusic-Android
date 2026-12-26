@@ -1015,6 +1015,7 @@ fun AlbumDetailScreen(
                 // 顶部悬浮自适应顶栏：唱片盒尚在视野内时左上角隐藏标题，下滑浏览自然淡显并支持超长跑马灯
                 ConceptScrollAwareTopBarContainer(
                     isScrolled = isAlbumTopBarScrolled,
+                    matchStageBackdrop = !adaptiveInfo.useTwoPaneDetailLayout,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .zIndex(6f)

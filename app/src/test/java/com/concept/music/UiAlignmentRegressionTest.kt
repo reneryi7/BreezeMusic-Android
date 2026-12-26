@@ -4139,4 +4139,68 @@ class UiAlignmentRegressionTest {
                 settingsCode.contains("UsbExclusiveAudioManager")
         )
     }
+
+    @Test
+    fun testScrollAwareTopBarNoColorDarkening() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        val themeCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/theme/Theme.kt"
+        ).readText(Charsets.UTF_8)
+        val topBarIdx = themeCode.indexOf("fun ConceptScrollAwareTopBarContainer(")
+        assertTrue("Theme.kt 应包含 ConceptScrollAwareTopBarContainer 定义", topBarIdx > 0)
+        val topBarBlock = themeCode.substring(topBarIdx, (topBarIdx + 1700).coerceAtMost(themeCode.length))
+        assertFalse(
+            "ConceptScrollAwareTopBarContainer 严禁再绘制 0.90f/0.94f 滚动态底色加深矩形",
+            topBarBlock.contains("baseSurface.copy(") || topBarBlock.contains("0.90f") || topBarBlock.contains("0.94f")
+        )
+        assertTrue(
+            "ConceptScrollAwareTopBarContainer 应通过 matchStageBackdrop + drawSeamlessConceptStageTopSlice 实现无色差遮罩",
+            topBarBlock.contains("matchStageBackdrop: Boolean = false") &&
+                topBarBlock.contains("showScrolledDivider: Boolean = true") &&
+                topBarBlock.contains("drawSeamlessConceptStageTopSlice(")
+        )
+
+        val searchCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SearchScreen 在展示搜索结果分类栏时应关闭搜索框独立分隔线，避免顶栏局部割裂",
+            searchCode.contains("showScrolledDivider = !showSearchTabs")
+        )
+
+        val libraryCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertFalse(
+            "LibraryScreen 固定顶栏严禁继续使用纯色 topBarBaseColor 压暗覆盖舞台渐变",
+            libraryCode.contains("topBarBaseColor")
+        )
+        assertTrue(
+            "LibraryScreen 固定顶栏应使用 drawSeamlessConceptStageTopSlice 无色差遮挡滚过列表",
+            libraryCode.contains("drawSeamlessConceptStageTopSlice(")
+        )
+
+        val playlistCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "PlaylistDetailScreen 仅在沉浸式单栏重叠顶栏开启 matchStageBackdrop",
+            playlistCode.contains("matchStageBackdrop = useImmersiveSinglePane")
+        )
+
+        val albumCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt"
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "AlbumDetailScreen 仅在单栏重叠顶栏开启 matchStageBackdrop",
+            albumCode.contains("matchStageBackdrop = !adaptiveInfo.useTwoPaneDetailLayout")
+        )
+    }
 }

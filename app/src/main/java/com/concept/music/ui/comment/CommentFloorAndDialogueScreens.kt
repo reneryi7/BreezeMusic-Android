@@ -217,7 +217,6 @@ fun CommentFloorDetailScreen(
             topBar = {
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                     isScrolled = isFloorTopBarScrolled,
-                    scrolledSurfaceColor = palette.topBarScrolledBg,
                     scrolledDividerColor = palette.dividerColor
                 ) {
                 TopAppBar(
@@ -535,7 +534,6 @@ internal fun CommentConversationDetailScreen(
             topBar = {
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                     isScrolled = isConvTopBarScrolled,
-                    scrolledSurfaceColor = palette.topBarScrolledBg,
                     scrolledDividerColor = palette.dividerColor
                 ) {
                 TopAppBar(

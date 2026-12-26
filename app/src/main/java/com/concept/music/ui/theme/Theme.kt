@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalConfiguration
@@ -259,23 +261,27 @@ fun rememberIsReducedMotionEnabled(): Boolean {
 
 /**
  * 零重组滚动感知顶栏分隔容器（全站二级页统一标杆）：
- * - 列表位于顶部时完全透明无缝融入舞台背景；
- * - 滚动离开顶部后在绘制阶段平滑浮现主题半透明底托与底部 0.5dp 极细分隔线，避免列表内容与顶栏生硬切割。
+ * - 全程保持与舞台背景一致，绝不对顶栏底色做额外加深或独立色块覆盖，避免深浅主题与搜索页出现顶栏色差断层；
+ * - 非重叠布局（Scaffold / Column 顶栏）下保持完全透明无缝融入舞台背景，滚动离顶后仅在绘制阶段柔和浮现 0.6dp 极细分隔线；
+ * - 当列表内容会穿过顶栏下方（[matchStageBackdrop] = true，如沉浸式歌单/专辑详情单栏）时，
+ *   按完整舞台尺寸裁切叠加同源 `ConceptStageBackground` 顶部切片，实现无色差、无加深的自然遮罩。
  */
 @Composable
 fun ConceptScrollAwareTopBarContainer(
     isScrolled: Boolean,
     modifier: Modifier = Modifier,
-    scrolledSurfaceColor: Color? = null,
     scrolledDividerColor: Color? = null,
+    matchStageBackdrop: Boolean = false,
+    showScrolledDivider: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
-    val baseSurface = scrolledSurfaceColor ?: if (isDark) ConceptBackgroundDark else ConceptBackgroundLight
+    val baseBgArgb = MaterialTheme.colorScheme.background.toArgb()
+    val stageMetrics = LocalConceptStageBackgroundMetrics.current
     val dividerColor = scrolledDividerColor ?: if (isDark) {
         Color.White.copy(alpha = 0.08f)
     } else {
-        ConceptPrimary.copy(alpha = 0.10f)
+        ConceptPrimary.copy(alpha = 0.08f)
     }
     val progressState = animateFloatAsState(
         targetValue = if (isScrolled) 1f else 0f,
@@ -291,13 +297,21 @@ fun ConceptScrollAwareTopBarContainer(
                 onDrawBehind {
                     val p = progressState.value.coerceIn(0f, 1f)
                     if (p > 0.005f) {
-                        val bgAlpha = if (isDark) 0.90f * p else 0.94f * p
-                        drawRect(color = baseSurface.copy(alpha = bgAlpha))
-                        drawRect(
-                            color = dividerColor.copy(alpha = dividerColor.alpha * p),
-                            topLeft = Offset(0f, size.height - dividerH),
-                            size = Size(size.width, dividerH)
-                        )
+                        if (matchStageBackdrop) {
+                            drawSeamlessConceptStageTopSlice(
+                                stageMetrics = stageMetrics,
+                                isDark = isDark,
+                                baseBgArgb = baseBgArgb,
+                                alpha = p
+                            )
+                        }
+                        if (showScrolledDivider) {
+                            drawRect(
+                                color = dividerColor.copy(alpha = dividerColor.alpha * p),
+                                topLeft = Offset(0f, size.height - dividerH),
+                                size = Size(size.width, dividerH)
+                            )
+                        }
                     }
                 }
             }
@@ -999,6 +1013,50 @@ internal fun prewarmConceptStageBackground(context: Context) {
     )
 }
 
+internal class ConceptStageBackgroundMetrics(
+    var widthPx: Int = 0,
+    var heightPx: Int = 0,
+    var isDark: Boolean = true,
+    var baseBgArgb: Int = 0,
+    var bakedBg: ImageBitmap? = null
+)
+
+internal val LocalConceptStageBackgroundMetrics =
+    androidx.compose.runtime.staticCompositionLocalOf<ConceptStageBackgroundMetrics?> { null }
+
+/**
+ * 按宿主 `ConceptStageBackground` 的完整尺寸在顶栏局部区域裁切绘制同源背景切片：
+ * 与下方舞台画布逐像素对齐，既能完整遮挡滚过顶栏后方的列表内容，又彻底消除深浅主题顶栏加深色块。
+ */
+internal fun DrawScope.drawSeamlessConceptStageTopSlice(
+    stageMetrics: ConceptStageBackgroundMetrics?,
+    isDark: Boolean,
+    baseBgArgb: Int,
+    alpha: Float
+) {
+    val clampedAlpha = alpha.coerceIn(0f, 1f)
+    if (clampedAlpha <= 0.005f) return
+    val hostW = (stageMetrics?.widthPx?.takeIf { it > 0 } ?: size.width.roundToInt()).coerceAtLeast(1)
+    val hostH = (stageMetrics?.heightPx?.takeIf { it > 0 } ?: (size.width * 2f).roundToInt())
+        .coerceAtLeast(size.height.roundToInt().coerceAtLeast(1))
+    val matchedBg = stageMetrics?.takeIf {
+        it.isDark == isDark && it.baseBgArgb == baseBgArgb
+    }?.bakedBg
+    val bakedBg = matchedBg ?: getOrBakeConceptStageBg(
+        isDark = isDark,
+        baseBgArgb = baseBgArgb,
+        isLandscape = hostW > hostH
+    )
+    clipRect {
+        drawImage(
+            image = bakedBg,
+            dstSize = IntSize(hostW, hostH),
+            alpha = clampedAlpha,
+            filterQuality = FilterQuality.Medium
+        )
+    }
+}
+
 /**
  * 全局氛围画布容器（预烘焙 128×256 不可变 GPU Hardware Bitmap + 标准 SrcOver 零批处理打断双线性采样）
  */
@@ -1010,26 +1068,34 @@ fun ConceptStageBackground(
     val isDark = LocalIsDarkTheme.current
     val baseBg = MaterialTheme.colorScheme.background
     val baseBgArgb = baseBg.toArgb()
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .drawWithCache {
-                val dstW = size.width.roundToInt().coerceAtLeast(1)
-                val dstH = size.height.roundToInt().coerceAtLeast(1)
-                val bakedBg = getOrBakeConceptStageBg(
-                    isDark = isDark,
-                    baseBgArgb = baseBgArgb,
-                    isLandscape = dstW > dstH
-                )
-                val dstSize = IntSize(dstW, dstH)
-                onDrawBehind {
-                    drawImage(
-                        image = bakedBg,
-                        dstSize = dstSize,
-                        filterQuality = FilterQuality.Medium
+    val stageMetrics = remember { ConceptStageBackgroundMetrics() }
+    CompositionLocalProvider(LocalConceptStageBackgroundMetrics provides stageMetrics) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val dstW = size.width.roundToInt().coerceAtLeast(1)
+                    val dstH = size.height.roundToInt().coerceAtLeast(1)
+                    val bakedBg = getOrBakeConceptStageBg(
+                        isDark = isDark,
+                        baseBgArgb = baseBgArgb,
+                        isLandscape = dstW > dstH
                     )
-                }
-            },
-        content = content
-    )
+                    val dstSize = IntSize(dstW, dstH)
+                    stageMetrics.widthPx = dstW
+                    stageMetrics.heightPx = dstH
+                    stageMetrics.isDark = isDark
+                    stageMetrics.baseBgArgb = baseBgArgb
+                    stageMetrics.bakedBg = bakedBg
+                    onDrawBehind {
+                        drawImage(
+                            image = bakedBg,
+                            dstSize = dstSize,
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                },
+            content = content
+        )
+    }
 }

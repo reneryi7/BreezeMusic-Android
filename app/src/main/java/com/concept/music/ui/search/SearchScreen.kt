@@ -105,6 +105,7 @@ fun SearchScreen(
     val artistListState = rememberLazyListState()
     val albumListState = rememberLazyListState()
     val playlistListState = rememberLazyListState()
+    val guideListState = rememberLazyListState()
     val activeListState = when (selectedTab) {
         SearchTab.SONG -> songListState
         SearchTab.ARTIST -> artistListState
@@ -222,12 +223,14 @@ fun SearchScreen(
                     )
                 }
         ) {
-            // 顶部无边框搜索输入胶囊（列表滚离顶部时柔和浮现半透明底托与极细分隔线）
-            val isSearchTopBarScrolled by remember(activeListState) {
-                derivedStateOf { activeListState.canScrollBackward }
+            // 顶部无边框搜索输入胶囊（全程与舞台背景一致不做底色加深；搜索结果页由下方分类栏细线自然分隔，避免双线割裂）
+            val showSearchTabs = hasSearched && query.isNotEmpty()
+            val isSearchTopBarScrolled by remember(showSearchTabs, guideListState) {
+                derivedStateOf { !showSearchTabs && guideListState.canScrollBackward }
             }
             com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
-                isScrolled = isSearchTopBarScrolled
+                isScrolled = isSearchTopBarScrolled,
+                showScrolledDivider = !showSearchTabs
             ) {
             Row(
                 modifier = Modifier
@@ -727,6 +730,7 @@ fun SearchScreen(
                     // 4. 搜索历史与热搜引导页
                     else -> {
                         LazyColumn(
+                            state = guideListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(20.dp)

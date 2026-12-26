@@ -1222,6 +1222,7 @@ fun PlaylistDetailScreen(
                 // 顶部悬浮自适应顶栏（将颜色动画限制于独立顶栏重组域内，滚动跨阈值与溶色全程外层 LazyColumn 零重组）
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                     isScrolled = isTopBarSolid,
+                    matchStageBackdrop = useImmersiveSinglePane,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .zIndex(6f)

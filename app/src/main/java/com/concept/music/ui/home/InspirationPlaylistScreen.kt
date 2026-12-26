@@ -443,7 +443,10 @@ fun InspirationPlaylistScreen(
             Scaffold(
                 containerColor = Color.Transparent,
                 topBar = {
-                    ConceptScrollAwareTopBarContainer(isScrolled = isTopBarScrolled) {
+                    ConceptScrollAwareTopBarContainer(
+                        isScrolled = isTopBarScrolled,
+                        showScrolledDivider = false
+                    ) {
                         TopAppBar(
                             title = {
                                 Row(verticalAlignment = Alignment.Bottom) {

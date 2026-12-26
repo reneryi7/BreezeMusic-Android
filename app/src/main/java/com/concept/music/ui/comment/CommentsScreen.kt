@@ -205,7 +205,6 @@ fun CommentsScreen(
                 topBar = {
                     com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                         isScrolled = isCommentsTopBarScrolled,
-                        scrolledSurfaceColor = commentPalette.topBarScrolledBg,
                         scrolledDividerColor = commentPalette.dividerColor
                     ) {
                     TopAppBar(

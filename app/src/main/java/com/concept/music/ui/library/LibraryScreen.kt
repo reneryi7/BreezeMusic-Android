@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +76,7 @@ import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
+import com.concept.music.ui.theme.LocalConceptStageBackgroundMetrics
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
@@ -82,6 +84,7 @@ import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptCyanAccentColor
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
+import com.concept.music.ui.theme.drawSeamlessConceptStageTopSlice
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
@@ -1223,8 +1226,11 @@ fun LibraryScreen(
             )
         }
 
-        // 7. 固定沉浸式顶栏（100% Draw/Layer 阶段读取 scrollFractionState，上下滑动 0 重组、0 重排）
-        val topBarBaseColor = if (isDark) Color(0xFF0A0F1A) else Color(0xFFF3F8FF)
+        // 7. 固定沉浸式顶栏（100% Draw/Layer 阶段读取 scrollFractionState，上下滑动 0 重组、0 重排；
+        //    滑动离顶后裁切叠加同源 ConceptStageBackground 顶部切片遮挡滚过卡片，绝不对顶栏底色做额外加深）
+        val stageMetrics = LocalConceptStageBackgroundMetrics.current
+        val stageBaseBgArgb = MaterialTheme.colorScheme.background.toArgb()
+        val topBarDividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else ConceptPrimary.copy(alpha = 0.08f)
         val topAvatarModel = rememberOptimizedAsyncImageModel(rawUrl = profile?.avatarUrl, sizePx = 120, targetCdnSize = "150")
 
         Box(
@@ -1232,9 +1238,20 @@ fun LibraryScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .drawBehind {
-                    val sf = scrollFractionState.value
+                    val sf = scrollFractionState.value.coerceIn(0f, 1f)
                     if (sf > 0.005f) {
-                        drawRect(color = topBarBaseColor.copy(alpha = (sf * 0.96f).coerceIn(0f, 0.96f)))
+                        drawSeamlessConceptStageTopSlice(
+                            stageMetrics = stageMetrics,
+                            isDark = isDark,
+                            baseBgArgb = stageBaseBgArgb,
+                            alpha = 1f
+                        )
+                        val dividerH = 0.6.dp.toPx()
+                        drawRect(
+                            color = topBarDividerColor.copy(alpha = topBarDividerColor.alpha * sf),
+                            topLeft = Offset(0f, size.height - dividerH),
+                            size = Size(size.width, dividerH)
+                        )
                     }
                 }
         ) {
