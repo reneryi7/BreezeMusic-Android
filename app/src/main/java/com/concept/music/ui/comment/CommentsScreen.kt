@@ -87,9 +87,10 @@ fun CommentsScreen(
     onLikeComment: (commentId: String) -> Unit = {},
     onDeleteComment: ((commentId: String, tid: String?, onResult: (Boolean, String) -> Unit) -> Unit)? = null
 ) {
-    // 独立楼中楼详情页目标根评论 ID（仅以 ID 驱动页面开关，杜绝因 replies 异步刷新导致切换动画重复触发卡顿）
-    var activeFloorCommentId by remember { mutableStateOf<String?>(null) }
-    var lastOpenedFloorComment by remember { mutableStateOf<SongComment?>(null) }
+    // 独立楼中楼详情页目标根评论 ID（按 song?.id 隔离，防止复用容器切不同歌单/专辑评论时旧楼层状态残留覆盖）
+    val commentOwnerKey = song?.id.orEmpty()
+    var activeFloorCommentId by remember(commentOwnerKey) { mutableStateOf<String?>(null) }
+    var lastOpenedFloorComment by remember(commentOwnerKey) { mutableStateOf<SongComment?>(null) }
     val activeFloorRootComment = remember(comments, activeFloorCommentId) {
         activeFloorCommentId?.let { id -> comments.find { it.id == id } }
     }
@@ -99,7 +100,7 @@ fun CommentsScreen(
         }
     }
     // 超过四级评论点击「查看对话」进入的完整对话新页面（实时映射最新点赞与回复态）
-    var activeConversationChainRaw by remember { mutableStateOf<CommentConversationChain?>(null) }
+    var activeConversationChainRaw by remember(commentOwnerKey) { mutableStateOf<CommentConversationChain?>(null) }
     val activeConversationChain = remember(activeConversationChainRaw, comments, activeFloorRootComment) {
         val raw = activeConversationChainRaw ?: return@remember null
         val livePool = buildList {
@@ -117,7 +118,7 @@ fun CommentsScreen(
             dialogueList = raw.dialogueList.map { (item, level) -> (livePool[item.id] ?: item) to level }
         )
     }
-    var previewImageUrl by remember { mutableStateOf<String?>(null) }
+    var previewImageUrl by remember(commentOwnerKey) { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = isBackHandlerEnabled) {
         when {
@@ -140,10 +141,10 @@ fun CommentsScreen(
     val barBg = commentPalette.composerBarBg
     val coroutineScope = rememberCoroutineScope()
 
-    var replyTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var commentInputText by remember { mutableStateOf("") }
-    var showEmojiBar by remember { mutableStateOf(false) }
-    var pendingDeleteComment by remember { mutableStateOf<SongComment?>(null) }
+    var replyTarget by remember(commentOwnerKey) { mutableStateOf<Pair<String, String>?>(null) }
+    var commentInputText by remember(commentOwnerKey) { mutableStateOf("") }
+    var showEmojiBar by remember(commentOwnerKey) { mutableStateOf(false) }
+    var pendingDeleteComment by remember(commentOwnerKey) { mutableStateOf<SongComment?>(null) }
     // 按「最热 / 最新」分支各自独立持有 LazyListState，消除 AnimatedContent 转场双列表争抢滚动偏移
     val hotListState = rememberLazyListState()
     val newListState = rememberLazyListState()

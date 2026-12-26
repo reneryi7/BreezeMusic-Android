@@ -67,6 +67,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     private var fftConvolver: PartitionedFftConvolver? = null
     private var lastIrsAssetVersion: Long = -1L
     private var hasActiveConvolver: Boolean = false
+    private var activeConvolverIrId: String = ""
     private var cachedIrsWetMix: Double = 0.85
 
     private var lastConfigVersion: Long = -1L
@@ -145,6 +146,10 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     var isTelemetryPrimary: Boolean = true
     @Volatile
     var onPrimaryInputAudioFormatConfigured: ((sampleRateHz: Int, media3PcmEncoding: Int) -> Unit)? = null
+    @Volatile
+    private var lastReportedInputSampleRateHz: Int = 0
+    @Volatile
+    private var lastReportedInputPcmEncoding: Int = C.ENCODING_INVALID
     private val crossfadeCmdSeq = AtomicLong(0L)
     @Volatile
     private var pendingCrossfadeMode: Int = XFADE_NONE
@@ -214,12 +219,25 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val validChannels = inputAudioFormat.channelCount == 1 || inputAudioFormat.channelCount == 2
         return if (validEncoding && validChannels) {
             lastConfigVersion = -1L
+            lastReportedInputSampleRateHz = inputAudioFormat.sampleRate
+            lastReportedInputPcmEncoding = inputAudioFormat.encoding
             if (isTelemetryPrimary) {
                 onPrimaryInputAudioFormatConfigured?.invoke(inputAudioFormat.sampleRate, inputAudioFormat.encoding)
             }
             inputAudioFormat
         } else {
             AudioProcessor.AudioFormat.NOT_SET
+        }
+    }
+
+    /**
+     * 双轨交叉晋升主 Deck 时调用，补发该音轨已解码的真实采样率与位深，防止 USB 独占状态陈旧。
+     */
+    fun notifyCurrentInputFormatIfKnown() {
+        val sr = lastReportedInputSampleRateHz
+        val enc = lastReportedInputPcmEncoding
+        if (sr > 0 && enc != C.ENCODING_INVALID) {
+            onPrimaryInputAudioFormatConfigured?.invoke(sr, enc)
         }
     }
 
@@ -572,6 +590,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             fftConvolver?.release()
             fftConvolver = null
             hasActiveConvolver = false
+            activeConvolverIrId = ""
             lastIrsAssetVersion = -1L
         }
         cachedAntiClipForXfade = false
@@ -599,21 +618,29 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val dspActive = state.isEnabled && (state.currentPreset != EffectPreset.OFF || hasOfficialOnline) && !state.isAbBypassActive
         val carCabinActive = carOverlay.active && !state.isAbBypassActive
 
-        // 官方 `.irs` 分段 FFT 卷积引擎按需挂载与即时释放（频域预计算严格运行在后台线程，音频线程 O(1) 零阻塞切换）
-        val activeIr = if (dspActive && hasOfficialOnline) AudioEffectManager.activeImpulseResponse else null
-        val activeIrId = if (activeIr != null) AudioEffectManager.activeImpulseResponseId else ""
-        if (activeIr != null && activeIrId.isNotEmpty() && activeIrId == state.activeOfficialEffect?.effectId) {
+        // 官方 `.irs` 分段 FFT 卷积引擎按需挂载与即时释放（原子读取 ActiveIrBundle，频域预计算与 FDL 均在后台完成，音频线程 O(1) 零分配零阻塞切换）
+        val irBundle = if (dspActive && hasOfficialOnline) AudioEffectManager.activeIrBundle else null
+        val activeIrId = irBundle?.effectId.orEmpty()
+        if (irBundle != null && activeIrId.isNotEmpty() && activeIrId == state.activeOfficialEffect?.effectId) {
             val conv = fftConvolver ?: PartitionedFftConvolver().also { fftConvolver = it }
             if (!conv.isConfiguredFor(activeIrId, sr)) {
                 val precomputed = AudioEffectManager.getPrecomputedIrSpectra(activeIrId, sr)
                 if (precomputed != null) {
-                    hasActiveConvolver = conv.configureFromPrecomputed(precomputed)
+                    val configured = conv.configureFromPrecomputed(precomputed)
+                    hasActiveConvolver = configured
+                    activeConvolverIrId = if (configured) activeIrId else ""
+                    if (configured && hasProcessedFramesSinceFlush) {
+                        // 播放中途切入/切换官方卷积核：从 0.0 湿声沿卷积器自身 512 帧对齐干声平滑升起，零梳状滤波、零 10.7ms 跌落
+                        conv.primeWetMix(0.0)
+                    }
                 } else {
                     hasActiveConvolver = false
+                    activeConvolverIrId = ""
                     AudioEffectManager.requestPrecomputeActiveIrForSampleRate(sr)
                 }
             } else {
                 hasActiveConvolver = conv.isReady
+                activeConvolverIrId = if (conv.isReady) activeIrId else ""
             }
             cachedIrsWetMix = (state.irsWetMix / 1000.0).coerceIn(0.0, 1.0)
         } else {
@@ -622,6 +649,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 fftConvolver = null
             }
             hasActiveConvolver = false
+            activeConvolverIrId = ""
             cachedIrsWetMix = 0.0
         }
 
@@ -1390,23 +1418,25 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             val prevMode = lastPipelineMode
             updateDspCoefficientsIfNeeded(versionSnapshot, irsVersionSnapshot, state, carOverlay, sampleRate)
             val nextSpatialStage = channels == 2 && (cachedWidthFactor > 0.01f || cachedCrossfeedMix > 0.01f || cachedDepthMix > 0.01f)
-            val nextConvolverSig = if (hasActiveConvolver) AudioEffectManager.activeImpulseResponseId else ""
+            val nextConvolverSig = if (hasActiveConvolver) activeConvolverIrId else ""
             val modeEnteredFullDsp = hasProcessedFramesSinceFlush && (prevMode == PIPELINE_BYPASS || prevMode == PIPELINE_FAST_VOL_NORM)
+            val convolverToggled = nextConvolverSig != lastConvolverSignatureForXfade
             val majorTopologyToggled = hasProcessedFramesSinceFlush && prevMode == PIPELINE_FULL_DSP && (
                 carCabinActive != lastCarCabinActiveForXfade ||
                     nextSpatialStage != lastSpatialStageActiveForXfade ||
-                    nextConvolverSig != lastConvolverSignatureForXfade
+                    // 仅在退出卷积核时走管线 64ms 平滑过渡；进入/切换卷积核由卷积器自带的 512 帧相位对齐湿声斜坡完成，彻底消除 0 帧 vs 512 帧梳状滤波
+                    (convolverToggled && nextConvolverSig.isEmpty())
                 )
-            if (modeEnteredFullDsp) {
+            if (modeEnteredFullDsp && !hasActiveConvolver) {
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
             } else if (majorTopologyToggled) {
-                // 立体声拓宽器、官方 `.irs` 卷积核或车载声学中途热切换：平滑干湿过渡消除延迟线阶跃感
+                // 立体声拓宽器、退出官方 `.irs` 卷积核或车载声学中途热切换：平滑干湿过渡消除延迟线阶跃感
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
-            } else if (prevMode == PIPELINE_NONE) {
+            } else if (prevMode == PIPELINE_NONE || (modeEnteredFullDsp && hasActiveConvolver)) {
                 currentWetMix = 1.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = 0.0
@@ -1579,10 +1609,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             }
 
             if (dspPipelineEnabled) {
-                // 2.5 酷狗官方 `.irs`/`.wav` 分段 FFT 实时卷积（纯 64-bit UPOLS，相位对齐干湿混音）
+                // 2.5 酷狗官方 `.irs`/`.wav` 分段 FFT 实时卷积（纯 64-bit UPOLS，逐样本 512 帧相位对齐干湿斜坡，零拉链噪与梳状滤波）
                 val activeConv = fftConvolver
                 if (hasActiveConvolver && activeConv != null && activeConv.isReady) {
-                    activeConv.processBlockStereo(bL, bR, n, cachedIrsWetMix)
+                    val irTargetWet = if (fadingOutFromFullDsp) 0.0 else cachedIrsWetMix
+                    activeConv.processBlockStereo(bL, bR, n, irTargetWet, wetRampStepPerFrame = xfadeStep)
                 }
 
                 // 3. 连续运行全部活跃 64-bit Biquad 滤波器（纯双精度寄存器块主序级联）

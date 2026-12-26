@@ -100,11 +100,14 @@ class AppLanguageManagerTest {
 
     @Test
     fun `settings search catalog indexes high-frequency English keywords and language entry`() {
-        val langHits = SettingsSearchCatalog.filter("language", musicDownloadEnabled = true, isTabletFlavor = false)
-        assertTrue("searching 'language' should find app_language", langHits.any { it.id == "app_language" })
+        val langHits = SettingsSearchCatalog.filter("language", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = false)
+        assertTrue("searching 'language' should find app_language on phone/tablet", langHits.any { it.id == "app_language" })
 
-        val enHits = SettingsSearchCatalog.filter("english", musicDownloadEnabled = true, isTabletFlavor = false)
-        assertTrue("searching 'english' should find app_language", enHits.any { it.id == "app_language" })
+        val enHits = SettingsSearchCatalog.filter("english", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = false)
+        assertTrue("searching 'english' should find app_language on phone/tablet", enHits.any { it.id == "app_language" })
+
+        val carLangHits = SettingsSearchCatalog.filter("language", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = true)
+        assertFalse("car flavor hides language card and must not index app_language", carLangHits.any { it.id == "app_language" })
 
         val xfadeHits = SettingsSearchCatalog.filter("crossfade", musicDownloadEnabled = true, isTabletFlavor = false)
         assertTrue("searching 'crossfade' should find playback_transition", xfadeHits.any { it.id == "playback_transition" })

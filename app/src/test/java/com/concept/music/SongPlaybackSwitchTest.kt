@@ -836,6 +836,95 @@ class SongPlaybackSwitchTest {
         assertEquals(1, viewModel.uiState.value.currentIndex)
     }
 
+    @Test
+    fun testAutoTransitionAfterManualPrevious_ResetsDirectionAndSkipsUnavailableForward() = runTest(testDispatcher) {
+        val unavailableSong2 = Song(
+            id = "song_2_unavailable",
+            hash = "hash_2_unavailable",
+            title = "无版权歌曲",
+            artist = "歌手B",
+            durationMs = 180_000L,
+            copyrightUnavailable = true,
+            availableQualities = listOf(AudioQuality.STANDARD)
+        )
+        val song0 = Song(
+            id = "song_0",
+            hash = "hash_0",
+            title = "第零首歌",
+            artist = "歌手0",
+            durationMs = 190_000L,
+            availableQualities = listOf(AudioQuality.STANDARD)
+        )
+        VipManager.music.putPlaybackCacheForTest(
+            "hash_0_${AudioQuality.STANDARD.apiValue}",
+            PlaybackResult("http://audio.kugou.com/0.mp3", AudioQuality.STANDARD, 128, 4_000_000L)
+        )
+        VipManager.music.putPlaybackCacheForTest(
+            "hash_0_${AudioQuality.HIGH.apiValue}",
+            PlaybackResult("http://audio.kugou.com/0.mp3", AudioQuality.STANDARD, 128, 4_000_000L)
+        )
+
+        val queue = listOf(song0, song1, unavailableSong2, song3)
+        // 1. 先从 song1 手动点上一首切回 song0（此时 lastManualSkipDirection = -1）
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        viewModel.skipToPrevious()
+        testScheduler.advanceUntilIdle()
+        assertEquals(song0.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(-1, viewModel.lastManualSkipDirection)
+
+        // 2. song0 正常自动连播进入 song1（同步推进底层媒体项与跨曲 transition，必须将 lastManualSkipDirection 复位回 +1）
+        viewModel.songsByMediaId[song1.id] = song1
+        fakePlayerHolder.mediaItems.clear()
+        fakePlayerHolder.mediaItems.add(MediaItem.Builder().setMediaId(song1.id).build())
+        fakePlayerHolder.currentMediaItemIndex = 0
+        viewModel.handleSongTransition(song1.id, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        testScheduler.advanceUntilIdle()
+        assertEquals(song1.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals("跨曲自动流转必须将 lastManualSkipDirection 复位为 +1", 1, viewModel.lastManualSkipDirection)
+
+        // 3. song1 自然播完触发 STATE_ENDED 顺延进入无版权 unavailableSong2，必须沿正向 (+1) 跳过至 song3，绝不倒跳死循环
+        viewModel.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+        testScheduler.advanceUntilIdle()
+        var wait = 0
+        while (viewModel.uiState.value.currentSong?.id != song3.id && wait < 60) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+            wait++
+        }
+        assertEquals("自动连播遇到无版权曲必须正向跳过至 song3 而非倒跳死循环", song3.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(3, viewModel.uiState.value.currentIndex)
+    }
+
+    @Test
+    fun testRapidConsecutivePrefetchedFastSkip_AdvancesToThirdSongAndActivatesGraceWindow() = runTest(testDispatcher) {
+        val queue = listOf(song1, song2, song3)
+        viewModel.allowPrefetchedFastSwitchForTest = true
+        fakePlayerHolder.player.addListener(viewModel.listener)
+
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        var prefetchWait = 0
+        while (fakePlayerHolder.mediaItems.size < 2 && prefetchWait < 60) {
+            Thread.sleep(10)
+            testScheduler.advanceUntilIdle()
+            prefetchWait++
+        }
+        assertEquals(2, fakePlayerHolder.mediaItems.size)
+        assertEquals(song2.id, fakePlayerHolder.mediaItems[1].mediaId)
+
+        // 不等待中间异步收敛，快速连点两次下一首：第一次走预载快切乐观推进到 song2，第二次立即基于新索引推进至 song3
+        viewModel.skipToNext()
+        assertEquals("首次预载快切后应立即乐观对齐到 song2", song2.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(1, viewModel.uiState.value.currentIndex)
+
+        viewModel.skipToNext()
+        testScheduler.advanceUntilIdle()
+        assertEquals("快速连点两次下一首必须抵达 song3 绝不重播 song2", song3.id, viewModel.uiState.value.currentSong?.id)
+        assertEquals(2, viewModel.uiState.value.currentIndex)
+        assertEquals(song3.id, fakePlayerHolder.currentMediaItem?.mediaId)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"

@@ -769,42 +769,49 @@ internal fun ImmersivePortraitTopBar(
                 }
             } else if (showUsbExclusiveCapsule) {
                 val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
-                Surface(
-                    shape = capsuleShape,
-                    color = topAccentBg,
-                    modifier = Modifier.softCardClickable(
-                        shape = capsuleShape,
-                        onClick = {
-                            if (onOpenUsbControl != null) {
-                                onOpenUsbControl()
-                            } else {
-                                val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                                Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                Box(
+                    modifier = Modifier
+                        .softCardClickable(
+                            shape = capsuleShape,
+                            clip = false,
+                            onClick = {
+                                if (onOpenUsbControl != null) {
+                                    onOpenUsbControl()
+                                } else {
+                                    val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
+                                    Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    )
+                        )
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(
-                            horizontal = if (isLargeScreen) 10.dp else 7.5.dp,
-                            vertical = if (isLargeScreen) 3.5.dp else 2.dp
-                        )
+                    Surface(
+                        shape = capsuleShape,
+                        color = topAccentBg
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Usb,
-                            contentDescription = "USB 独占输出",
-                            tint = topAccent,
-                            modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = usbCapsuleText,
-                            color = topAccent,
-                            fontSize = if (isLargeScreen) 12.sp else 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(
+                                horizontal = if (isLargeScreen) 10.dp else 7.5.dp,
+                                vertical = if (isLargeScreen) 3.5.dp else 2.dp
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Usb,
+                                contentDescription = "USB 独占输出",
+                                tint = topAccent,
+                                modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = usbCapsuleText,
+                                color = topAccent,
+                                fontSize = if (isLargeScreen) 12.sp else 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
                     }
                 }
             } else {

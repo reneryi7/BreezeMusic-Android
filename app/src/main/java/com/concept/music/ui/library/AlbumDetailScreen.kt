@@ -45,7 +45,9 @@ import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.components.*
 import com.concept.music.ui.theme.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -87,18 +89,28 @@ fun AlbumDetailScreen(
     var album by remember(albumId) { mutableStateOf<AlbumItem?>(cachedPair?.first) }
     var songs by remember(albumId) { mutableStateOf<List<Song>>(cachedPair?.second ?: emptyList()) }
     var loading by remember(albumId) { mutableStateOf(cachedPair == null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(albumId) { mutableStateOf<String?>(null) }
     var albumCommentCount by remember(albumId) {
         mutableIntStateOf(albumCommentCountSessionCache[albumId] ?: 0)
     }
 
     var showIntroPopup by remember(albumId) { mutableStateOf(false) }
-    var searchExpanded by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortMode by remember { mutableStateOf(AlbumSortMode.TRACK_ORDER) }
-    var isMultiSelectMode by remember { mutableStateOf(false) }
-    var selectedSongKeys by remember { mutableStateOf(setOf<String>()) }
-    var showAlbumCoverPreview by remember { mutableStateOf(false) }
+    var searchExpanded by remember(albumId) { mutableStateOf(false) }
+    var searchQuery by remember(albumId) { mutableStateOf("") }
+    var sortMode by remember(albumId) { mutableStateOf(AlbumSortMode.TRACK_ORDER) }
+    var isMultiSelectMode by remember(albumId) { mutableStateOf(false) }
+    var selectedSongKeys by remember(albumId) { mutableStateOf(setOf<String>()) }
+    var showAlbumCoverPreview by remember(albumId) { mutableStateOf(false) }
+    var minVisibleAlbumSongs by remember(albumId, searchQuery, sortMode) { mutableIntStateOf(0) }
+    val loadJobRef = remember(albumId) { arrayOfNulls<Job>(1) }
+    val latestAlbumId by rememberUpdatedState(albumId)
+
+    DisposableEffect(albumId) {
+        onDispose {
+            loadJobRef[0]?.cancel()
+            loadJobRef[0] = null
+        }
+    }
 
     BackHandler(enabled = (isMultiSelectMode || searchExpanded) && !isCoveredByGlobalOverlay) {
         when {
@@ -114,14 +126,16 @@ fun AlbumDetailScreen(
     }
 
     fun loadData() {
-        coroutineScope.launch {
+        loadJobRef[0]?.cancel()
+        val requestAlbumId = albumId
+        loadJobRef[0] = coroutineScope.launch {
             loading = true
             error = null
             try {
                 val (resolvedAlbum, enrichedSongs) = withContext(Dispatchers.IO) {
                     val (detail, rawSongs) = coroutineScope {
-                        val detailDef = async { runCatching { VipManager.music.albumDetail(albumId) }.getOrNull() }
-                        val songsDef = async { runCatching { VipManager.music.albumSongs(albumId) }.getOrDefault(emptyList()) }
+                        val detailDef = async { runCatching { VipManager.music.albumDetail(requestAlbumId) }.getOrNull() }
+                        val songsDef = async { runCatching { VipManager.music.albumSongs(requestAlbumId) }.getOrDefault(emptyList()) }
                         detailDef.await() to songsDef.await()
                     }
                     val firstSong = rawSongs.firstOrNull()
@@ -137,7 +151,7 @@ fun AlbumDetailScreen(
                             songCount = if (rawSongs.isNotEmpty()) rawSongs.size else detail.songCount
                         )
                         firstSong != null -> AlbumItem(
-                            id = albumId,
+                            id = requestAlbumId,
                             name = firstSong.album.takeIf { it.isNotBlank() && it != "单曲" } ?: "精选专辑",
                             artist = firstSong.artist.ifBlank { "未知歌手" },
                             coverUrl = firstSong.coverUrl,
@@ -148,20 +162,24 @@ fun AlbumDetailScreen(
                     val enriched = rawSongs.map { s ->
                         s.copy(
                             album = s.album.takeIf { it.isNotBlank() && it != "单曲" } ?: resolved?.name.orEmpty(),
-                            albumId = s.albumId.ifBlank { albumId },
+                            albumId = s.albumId.ifBlank { requestAlbumId },
                             coverUrl = s.coverUrl.ifBlank { resolved?.coverUrl.orEmpty() },
                             artist = s.artist.takeIf { it.isNotBlank() && it != "未知歌手" && it != "群星" } ?: resolved?.artist.orEmpty()
                         )
                     }
                     if (resolved != null || enriched.isNotEmpty()) {
-                        albumSessionCache[albumId] = resolved to enriched
+                        albumSessionCache[requestAlbumId] = resolved to enriched
                     }
                     resolved to enriched
                 }
+                if (latestAlbumId != requestAlbumId) return@launch
                 album = resolvedAlbum
                 songs = enrichedSongs
                 loading = false
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
+                if (latestAlbumId != requestAlbumId) return@launch
                 error = e.message ?: "加载专辑信息失败"
                 loading = false
             }
@@ -215,8 +233,8 @@ fun AlbumDetailScreen(
         coverUrl = effectiveCoverUrl,
         fallbackDominant = ConceptAmberAccent
     )
-    val accentColor = albumCoverPalette.dominant.value
-    val secondaryAccentColor = albumCoverPalette.secondary.value
+    val introPopupWidth = minOf(304.dp, (adaptiveInfo.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
+    val sideIntroPopupWidth = minOf(272.dp, (adaptiveInfo.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
 
     val artistAnchorSong = remember(album, songs) {
         val artistName = album?.artist?.takeIf { it.isNotBlank() && it != "未知歌手" && it != "群星" }
@@ -301,6 +319,8 @@ fun AlbumDetailScreen(
 
     @Composable
     fun AlbumHeroActionBar(modifier: Modifier = Modifier) {
+        val accentColor = albumCoverPalette.dominant.value
+        val secondaryAccentColor = albumCoverPalette.secondary.value
         val softCommentBg = accentColor.copy(alpha = if (isDark) 0.18f else 0.12f)
         val commentLabel = if (commentCompactCount != null) "评论 $commentCompactCount" else "评论"
         Row(
@@ -340,6 +360,14 @@ fun AlbumDetailScreen(
         }
     }
 
+    val displayedAlbumSongs by rememberProgressiveSongList(
+        sourceSongs = filteredAndSortedSongs,
+        listState = listState,
+        resetKey = "${albumId}_${searchQuery}_${sortMode.name}",
+        initialBatchSize = 20,
+        microBatchSize = 15,
+        minVisibleCount = minVisibleAlbumSongs
+    )
     Box(modifier = modifier.fillMaxSize()) {
         // 背景渐变严格限定于标题区内部（albumHeaderOnlyGradientBackdrop），页面主舞台保持纯净主题底色
         ConceptStageBackground(
@@ -351,17 +379,11 @@ fun AlbumDetailScreen(
                 )
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val displayedAlbumSongs by rememberProgressiveSongList(
-                    sourceSongs = filteredAndSortedSongs,
-                    listState = listState,
-                    resetKey = "${albumId}_${searchQuery}_${sortMode.name}",
-                    initialBatchSize = 20,
-                    microBatchSize = 15
-                )
                 val latestFilteredAlbumSongs by rememberUpdatedState(filteredAndSortedSongs)
 
                 @Composable
                 fun AlbumTrackToolbar() {
+                    val accentColor = albumCoverPalette.dominant.value
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -483,6 +505,7 @@ fun AlbumDetailScreen(
                         )
                     val songKey = song.albumSelectionKey()
                     if (isMultiSelectMode) {
+                        val accentColor = albumCoverPalette.dominant.value
                         val isSelected = selectedSongKeys.contains(songKey)
                         val toggle = {
                             selectedSongKeys = if (isSelected) selectedSongKeys - songKey else selectedSongKeys + songKey
@@ -559,6 +582,7 @@ fun AlbumDetailScreen(
                                     .padding(22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                val accentColor = albumCoverPalette.dominant.value
                                 AlbumJewelCaseIridescentDisc(
                                     albumId = albumId,
                                     coverUrl = effectiveCoverUrl,
@@ -683,7 +707,7 @@ fun AlbumDetailScreen(
                                             introText = album!!.intro,
                                             accentColor = accentColor,
                                             anchorOffsetY = 30.dp,
-                                            popupWidth = 272.dp,
+                                            popupWidth = sideIntroPopupWidth,
                                             onDismiss = { showIntroPopup = false }
                                         )
                                     }
@@ -714,7 +738,7 @@ fun AlbumDetailScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 16.dp, vertical = 8.dp),
-                                            color = accentColor
+                                            color = albumCoverPalette.dominant.value
                                         )
                                     }
                                 }
@@ -774,6 +798,7 @@ fun AlbumDetailScreen(
                         ) {
                             // 1. 独家专辑唱片盒 + 封面主色炫彩唱片 + 仅限标题区渐变 + 定宽简介弹窗 + 方案 A 双键栏
                             item(key = "album_header", contentType = "album_header") {
+                                val accentColor = albumCoverPalette.dominant.value
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -914,7 +939,7 @@ fun AlbumDetailScreen(
                                                 introText = album!!.intro,
                                                 accentColor = accentColor,
                                                 anchorOffsetY = 30.dp,
-                                                popupWidth = 304.dp,
+                                                popupWidth = introPopupWidth,
                                                 onDismiss = { showIntroPopup = false }
                                             )
                                         }
@@ -945,7 +970,7 @@ fun AlbumDetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        color = accentColor
+                                        color = albumCoverPalette.dominant.value
                                     )
                                 }
                             }
@@ -995,6 +1020,7 @@ fun AlbumDetailScreen(
                         .align(Alignment.TopCenter)
                         .zIndex(6f)
                 ) {
+                    val accentColor = albumCoverPalette.dominant.value
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1051,7 +1077,8 @@ fun AlbumDetailScreen(
                         }
 
                         if (isMultiSelectMode) {
-                            val allSelected = filteredAndSortedSongs.isNotEmpty() && selectedSongKeys.size == filteredAndSortedSongs.size
+                            val allSelected = filteredAndSortedSongs.isNotEmpty() &&
+                                filteredAndSortedSongs.all { selectedSongKeys.contains(it.albumSelectionKey()) }
                             IconButton(
                                 onClick = {
                                     selectedSongKeys = if (allSelected) {
@@ -1123,10 +1150,13 @@ fun AlbumDetailScreen(
                             }
 
                             var albumRefreshSpin by remember { mutableIntStateOf(0) }
-                            IconButton(onClick = {
-                                albumRefreshSpin += 1
-                                loadData()
-                            }) {
+                            IconButton(
+                                enabled = !loading,
+                                onClick = {
+                                    albumRefreshSpin += 1
+                                    loadData()
+                                }
+                            ) {
                                 ConceptFluidRefreshIcon(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     isRefreshing = loading,
@@ -1149,9 +1179,10 @@ fun AlbumDetailScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val fabAccentColor = albumCoverPalette.dominant.value
             FloatingScrollToTopButton(
                 visible = showScrollToTop,
-                accentColor = accentColor,
+                accentColor = fabAccentColor,
                 backdropState = albumBackdropState,
                 onClick = {
                     coroutineScope.launch {
@@ -1161,11 +1192,15 @@ fun AlbumDetailScreen(
             )
             FloatingLocateCurrentSongButton(
                 visible = showLocateButton,
-                accentColor = accentColor,
+                accentColor = fabAccentColor,
                 backdropState = albumBackdropState,
                 onClick = {
                     if (playingSongIndex >= 0) {
                         coroutineScope.launch {
+                            if (playingSongIndex >= displayedAlbumSongs.size) {
+                                minVisibleAlbumSongs = maxOf(minVisibleAlbumSongs, playingSongIndex + 24)
+                                withFrameNanos { }
+                            }
                             val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
                             val targetIdx = (headerOffset + playingSongIndex - 2).coerceAtLeast(0)
                             listState.smoothFastScrollToItem(targetIdx)
@@ -1184,6 +1219,7 @@ fun AlbumDetailScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 90.dp)
         ) { progressProvider ->
+            val accentColor = albumCoverPalette.dominant.value
             val chosenSongs = remember(filteredAndSortedSongs, selectedSongKeys) {
                 filteredAndSortedSongs.filter { selectedSongKeys.contains(it.albumSelectionKey()) }
             }
@@ -1213,7 +1249,8 @@ fun AlbumDetailScreen(
                             backdropState = albumBackdropState,
                             shape = RoundedCornerShape(24.dp),
                             isDark = dockDark,
-                            variant = FrostedGlassVariant.FLOATING_CAPSULE
+                            variant = FrostedGlassVariant.FLOATING_CAPSULE,
+                            freezeBackdrop = !isMultiSelectMode
                         )
                 ) {
                     Row(
@@ -1280,7 +1317,7 @@ fun AlbumDetailScreen(
                 subtitle = album?.artist.orEmpty(),
                 category = ArtworkDownloadCategory.ALBUM_COVER,
                 iconOnlySaveButton = false,
-                accentColor = accentColor,
+                accentColor = albumCoverPalette.dominant.value,
                 onDismiss = { showAlbumCoverPreview = false }
             )
         }

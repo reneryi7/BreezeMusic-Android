@@ -1,5 +1,6 @@
 package com.concept.music.ui.library
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -54,6 +55,7 @@ import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptBackdropSource
@@ -489,6 +491,12 @@ fun ArtistDetailScreen(
 
     val isArtistTopBarScrolled by remember { derivedStateOf { listState.canScrollBackward } }
     var artistSearchExpanded by remember(artistId) { mutableStateOf(false) }
+    var minVisibleArtistSongs by remember(artistId, sortMethod, songSearchQuery) { mutableIntStateOf(0) }
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    BackHandler(enabled = artistSearchExpanded && !isCoveredByGlobalOverlay) {
+        songSearchQuery = ""
+        artistSearchExpanded = false
+    }
     val isDarkArtist = com.concept.music.ui.theme.LocalIsDarkTheme.current
     val artistAmbientAccentState = rememberDetailAmbientAccentColor(
         coverUrl = effectiveAvatarUrl,
@@ -511,6 +519,15 @@ fun ArtistDetailScreen(
     }
     val artistBackdropState = rememberConceptBackdropState()
 
+    val displayedArtistSongs by rememberProgressiveSongList(
+        sourceSongs = filteredSongs,
+        listState = listState,
+        resetKey = "${artistId}_${sortMethod}_$songSearchQuery",
+        initialBatchSize = 20,
+        microBatchSize = 15,
+        minVisibleCount = minVisibleArtistSongs
+    )
+    val chunkedAlbums = remember(albums) { albums.chunked(2) }
     Box(modifier = modifier.fillMaxSize()) {
         ConceptStageBackground(
             modifier = Modifier
@@ -568,13 +585,6 @@ fun ArtistDetailScreen(
                     }
                 }
             ) { innerPadding ->
-                val displayedArtistSongs by rememberProgressiveSongList(
-                    sourceSongs = filteredSongs,
-                    listState = listState,
-                    resetKey = "${artistId}_${sortMethod}_$songSearchQuery",
-                    initialBatchSize = 20,
-                    microBatchSize = 15
-                )
                 val latestFilteredArtistSongs by rememberUpdatedState(filteredSongs)
                 val curArtistPlayingId = currentSong?.id
                 val curArtistPlayingHash = currentSong?.hash.orEmpty()
@@ -898,7 +908,6 @@ fun ArtistDetailScreen(
                                             }
                                         }
                                         1 -> {
-                                            val chunkedAlbums = albums.chunked(2)
                                             itemsIndexed(
                                                 items = chunkedAlbums,
                                                 key = { idx, pair -> "art_alb_pair_${pair.first().id}_$idx" },
@@ -1237,7 +1246,6 @@ fun ArtistDetailScreen(
                                             }
                                         }
                                     } else if (adaptiveInfo.useTwoColumnSongOrCardGrid) {
-                                        val chunkedAlbums = albums.chunked(2)
                                         itemsIndexed(
                                             items = chunkedAlbums,
                                             key = { idx, pair -> "art_alb_pair_${pair.first().id}_$idx" },
@@ -1343,6 +1351,10 @@ fun ArtistDetailScreen(
                 onClick = {
                     if (playingArtistSongIndex >= 0) {
                         coroutineScope.launch {
+                            if (playingArtistSongIndex >= displayedArtistSongs.size) {
+                                minVisibleArtistSongs = maxOf(minVisibleArtistSongs, playingArtistSongIndex + 24)
+                                withFrameNanos { }
+                            }
                             val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
                             val targetIdx = (headerOffset + playingArtistSongIndex - 2).coerceAtLeast(0)
                             listState.smoothFastScrollToItem(targetIdx)

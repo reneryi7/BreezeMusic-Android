@@ -309,7 +309,9 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
-            runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
+            // 退入后台保留最近 24 条热封面色板，避免切回前台反复重跑 64x64 OKLab K-Means++
+            runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.trimToSize(24) }
+            runCatching { com.concept.music.service.AudioEffectManager.trimMemoryCaches(fullTrim = false) }
             runCatching { VipManager.trimMemoryCaches(fullTrim = false, isPlaybackActive = isPlaybackActive) }
             if (!isPlaybackActive) {
                 runCatching { VipManager.music.trimNonEssentialRuntimeCaches() }
@@ -319,6 +321,11 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         // 仅在真正面临前台内存紧张或后台中/重度回收压力时清空全量图片、SWR 内存副本、小组件位图缓存与空闲 TLS 连接池，真正保留切后台播放态豁免。
         if (shouldClearFullRuntimeCachesOnTrimMemory(level)) {
             runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
+            runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
+            runCatching { com.concept.music.ui.components.clearFailedCoverPaletteCache() }
+            runCatching { com.concept.music.ui.theme.clearCoverColorRolesCache() }
+            runCatching { com.concept.music.ui.components.clearCoverBlurScrimCache() }
+            runCatching { com.concept.music.service.AudioEffectManager.trimMemoryCaches(fullTrim = true) }
             runCatching { imageLoader.memoryCache?.clear() }
             runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }
             runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }
@@ -334,6 +341,10 @@ class ConceptMusicApp : Application(), ImageLoaderFactory {
         val isPlaybackActive = com.concept.music.service.PlaybackService.isAppPlaybackActive
         runCatching { com.concept.music.service.PlaybackService.onAppTrimMemory(releaseSecondaryIfIdle = true) }
         runCatching { com.concept.music.ui.components.coverPaletteMemoryCache.clear() }
+        runCatching { com.concept.music.ui.components.clearFailedCoverPaletteCache() }
+        runCatching { com.concept.music.ui.theme.clearCoverColorRolesCache() }
+        runCatching { com.concept.music.ui.components.clearCoverBlurScrimCache() }
+        runCatching { com.concept.music.service.AudioEffectManager.trimMemoryCaches(fullTrim = true) }
         runCatching { imageLoader.memoryCache?.clear() }
         runCatching { com.concept.music.ui.components.clearBakedSoftShadowCache() }
         runCatching { VipManager.trimMemoryCaches(fullTrim = true, isPlaybackActive = isPlaybackActive) }

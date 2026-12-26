@@ -92,6 +92,13 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountResultImpl(song: So
     val session = accounts.context()?.session
     var hadTransportSuccess = false
 
+    fun isValidCommentTransportResponse(resp: ApiResponse): Boolean {
+        if (resp.httpCode !in 200..299) return false
+        if (resp.code != null && resp.code != 0) return false
+        if (resp.status == 0) return false
+        return true
+    }
+
     suspend fun querySumEndpoint(
         extraParamKey: String,
         extraParamValue: String,
@@ -114,6 +121,7 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountResultImpl(song: So
                 includeDefaultParams = false,
                 idempotent = true
             )
+            if (!isValidCommentTransportResponse(response)) return@suspendRunCatching null
             hadTransportSuccess = true
             extractCommentCountFromSummaryJson(response.body, lookupHash, knownMixId)
         }.getOrNull()
@@ -162,6 +170,7 @@ internal suspend fun MusicApiRepository.fetchSongCommentCountResultImpl(song: So
                 ),
                 idempotent = true
             )
+            if (!isValidCommentTransportResponse(response)) return@suspendRunCatching null
             hadTransportSuccess = true
             val d = response.data
             listOfNotNull(

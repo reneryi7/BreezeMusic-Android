@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -38,7 +39,9 @@ import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
 import com.concept.music.ui.components.ConceptListDragReorderState
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.theme.ConceptMintAccent
+import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -109,32 +112,47 @@ internal fun InlineDraggableSongRow(
     }
 
     // 对标 PlayQueueBottomSheet：每行独立 Animatable 弹簧平滑让位，告别生硬阶跃
-    val neighborOffsetAnim = remember(entry.stableKey) { Animatable(0f) }
-    LaunchedEffect(isActiveReorder, targetNeighborShiftPx) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val neighborOffsetAnim = remember(entry.stableKey) {
+        Animatable(0f, visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD)
+    }
+    LaunchedEffect(isActiveReorder, targetNeighborShiftPx, reducedMotion) {
         if (!isActiveReorder) {
             neighborOffsetAnim.snapTo(0f)
+        } else if (reducedMotion) {
+            neighborOffsetAnim.animateTo(targetNeighborShiftPx, tween(90))
         } else {
             neighborOffsetAnim.animateTo(
                 targetValue = targetNeighborShiftPx,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                    stiffness = Spring.StiffnessMediumLow,
+                    visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                 )
             )
         }
     }
 
-    val dragScale by animateFloatAsState(
-        targetValue = if (isDragged && !reorderState.isSettlingDrop) 1.028f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+    val dragScaleState = animateFloatAsState(
+        targetValue = if (isDragged && !reorderState.isSettlingDrop && !reducedMotion) 1.028f else 1f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 80)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "playlistInlineDragScale"
     )
-    val dragElevation by animateDpAsState(
+    val dragElevationState = animateDpAsState(
         targetValue = if (isDragged && !reorderState.isSettlingDrop) 14.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 80)
+        } else {
+            spring(stiffness = Spring.StiffnessMedium, visibilityThreshold = 0.5.dp)
+        },
         label = "playlistInlineDragElevation"
     )
 
@@ -148,9 +166,10 @@ internal fun InlineDraggableSongRow(
                     isDragged -> reorderState.activeDragTranslationY()
                     else -> neighborOffsetAnim.value
                 }
-                scaleX = dragScale
-                scaleY = dragScale
-                shadowElevation = dragElevation.toPx()
+                val s = dragScaleState.value
+                scaleX = s
+                scaleY = s
+                shadowElevation = dragElevationState.value.toPx()
                 shape = RoundedCornerShape(16.dp)
                 clip = false
             }
@@ -269,15 +288,27 @@ internal fun PlaylistManageBottomSheet(
     val cardBg = conceptElevatedSurfaceColor()
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     ConceptAdaptiveBottomSheetContainer(
-        onDismiss = onDismiss,
+        onDismiss = {
+            val action = pendingAction
+            pendingAction = null
+            onDismiss()
+            action?.invoke()
+        },
         onDismissStart = onDismissStart,
         zIndex = 90f,
         portraitMinHeight = 160.dp,
         portraitMaxHeight = 460.dp,
         wrapContentHeight = true
     ) { _ ->
+        val dismissAndRun: (() -> Unit) -> Unit = { action ->
+            if (pendingAction == null) {
+                pendingAction = action
+                requestDismiss()
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -316,7 +347,7 @@ internal fun PlaylistManageBottomSheet(
                     title = "分享歌单",
                     subtitle = "生成精美的分享卡片或复制链接",
                     cardBg = cardBg,
-                    onClick = onShare
+                    onClick = { dismissAndRun(onShare) }
                 )
             }
             PlaylistManageActionItem(
@@ -325,7 +356,7 @@ internal fun PlaylistManageBottomSheet(
                 title = if (isRefreshing) "正在刷新歌单..." else "刷新歌单曲目",
                 subtitle = if (isPureLocalPlaylist) "刷新本机曲目封面与歌词信息" else "从云端重新同步最新歌曲列表",
                 cardBg = cardBg,
-                onClick = onRefresh
+                onClick = { dismissAndRun(onRefresh) }
             )
             if (isCustomCreated && onCheckDuplicates != null) {
                 PlaylistManageActionItem(
@@ -338,7 +369,7 @@ internal fun PlaylistManageBottomSheet(
                         "快速扫描当前歌单是否存在相同曲目"
                     },
                     cardBg = cardBg,
-                    onClick = onCheckDuplicates
+                    onClick = { dismissAndRun(onCheckDuplicates) }
                 )
             }
             if (isCustomCreated) {
@@ -354,7 +385,7 @@ internal fun PlaylistManageBottomSheet(
                     subtitle = if (isPureLocalPlaylist) "仅删除本机歌单记录，不删除手机原文件" else "永久删除此自建歌单，云端不可恢复",
                     titleColor = MaterialTheme.colorScheme.error,
                     cardBg = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
-                    onClick = onDeletePlaylist
+                    onClick = { dismissAndRun(onDeletePlaylist) }
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))

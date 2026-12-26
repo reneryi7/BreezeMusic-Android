@@ -201,6 +201,13 @@ class ComprehensiveOptimizationRegressionTest {
         )
         assertFalse("音效页已移除搜索入口与搜索容器", soundCenterSrc.contains("Icons.Rounded.Search") || soundCenterSrc.contains("SoundCenterSearchHost"))
         assertFalse("音效中心不应使用 BorderStroke", soundCenterSrc.contains("BorderStroke"))
+        assertTrue(
+            "音效中心主三栏应使用 HorizontalPager 纯水平物理跟手 + L2 零离屏 FBO 纯推滑，杜绝全屏动态模糊与 fadeIn/fadeOut 离屏显存暴涨",
+            soundCenterSrc.contains("HorizontalPager(") &&
+                soundCenterSrc.contains("soundCenterZeroFboSlideTransition(") &&
+                !soundCenterSrc.contains("horizontalCategorySwipe(") &&
+                !soundCenterSrc.contains("conceptCategoryContentTransition(")
+        )
 
         val officialApiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/KugouOfficialEffectsApi.kt").readText(Charsets.UTF_8)
         assertTrue("官方耳机接口应支持拉取 classify=6 热门耳机榜单（含 AirPods 等主流型号）", officialApiSrc.contains("fun MusicApiRepository.fetchHotOfficialEarphoneEffects(") && officialApiSrc.contains("\"airpods\""))
@@ -325,5 +332,85 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("专辑页不应在整页舞台背景施加全局 detailAmbientHeaderWash", albumSrc.contains(".detailAmbientHeaderWash("))
         assertTrue("专辑页顶栏应接入动态滚动跑马灯标题与定宽简介弹窗", albumSrc.contains("DetailScrollRevealedMarqueeTitle(") && albumSrc.contains("DetailIntroAnchoredPopup("))
         assertFalse("专辑页不应再保留旧内联展开简介或随机播放按钮", albumSrc.contains("isIntroExpanded") || albumSrc.contains("DetailShuffleIconButton"))
+    }
+
+    @Test
+    fun testOptimizationContracts_ProguardCommentsHttpErrorAndUiMotionCompliance() = runBlocking {
+        // 1. 评论计数 HTTP 429/500 必须返回 null（不误存 0 评论），真实 0 评论写入新鲜缓存并命中
+        var nextHttpCode = 429
+        var callCount = 0
+        val transport = object : KugouTransport {
+            override suspend fun call(
+                path: String,
+                session: KugouSession?,
+                query: Map<String, String>,
+                body: JsonObject?,
+                host: String,
+                method: String,
+                web: Boolean,
+                headers: Map<String, String>,
+                device: DeviceIdentity?
+            ): ApiResponse {
+                callCount++
+                return if (nextHttpCode != 200) {
+                    ApiResponse(JsonObject().apply { addProperty("err_code", nextHttpCode) }, httpCode = nextHttpCode)
+                } else {
+                    val h = query["hash"].orEmpty()
+                    val obj = JsonObject()
+                    if (h.isNotBlank()) obj.addProperty(h, 0)
+                    ApiResponse(obj, httpCode = 200)
+                }
+            }
+        }
+        val store = MemoryStore()
+        val auth = AuthRepository(transport, store)
+        val accounts = AccountRepository(store, auth, transport)
+        val repo = MusicApiRepository(transport, accounts)
+        val song = Song(id = "s_zero_1", title = "冷门新曲", artist = "独立音乐人", hash = "hash_zero_1")
+
+        nextHttpCode = 429
+        assertNull("HTTP 429 限流应返回 null 而不是 0 评论", repo.fetchSongCommentCountResult(song))
+        assertNull("HTTP 429 后不得污染新鲜期评论缓存", repo.getFreshSongCommentCount(song))
+
+        nextHttpCode = 500
+        assertNull("HTTP 500 服务端错误应返回 null 而不是 0 评论", repo.fetchSongCommentCountResult(song))
+        assertNull("HTTP 500 后不得污染新鲜期评论缓存", repo.getFreshSongCommentCount(song))
+
+        nextHttpCode = 200
+        assertEquals("合法 200 返回真实 0 评论应返回 0", 0, repo.fetchSongCommentCountResult(song))
+        assertEquals("真实 0 评论应写入 5 分钟新鲜缓存避免重复击穿", 0, repo.getFreshSongCommentCount(song))
+        assertTrue(callCount >= 3)
+
+        // 2. ProGuard / 缓存管理 / 动效合规静态契约
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/proguard-rules.pro").exists() }
+
+        val proguard = java.io.File(root, "app/proguard-rules.pro").readText(Charsets.UTF_8)
+        assertTrue(proguard.contains("OfficialSoundEffectItem"))
+        assertTrue(proguard.contains("OfficialEffectSourceCategory"))
+        assertTrue(proguard.contains("SoundEffectSourceType"))
+        assertTrue(proguard.contains("SavedCustomSoundEffect"))
+
+        val cacheMgr = java.io.File(root, "app/src/main/java/com/concept/music/service/AudioCacheManager.kt").readText(Charsets.UTF_8)
+        assertTrue("官方音效磁盘缓存目录应纳入统一管理", cacheMgr.contains("\"official_sound_effects\"") && cacheMgr.contains("OfficialEffectAssetStore.clearCache"))
+
+        val tuningSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/SoundEffectTuningScreen.kt").readText(Charsets.UTF_8)
+        val collapsiblePart = tuningSrc.substring(tuningSrc.indexOf("fun SmoothCollapsibleSectionContainer("))
+        val clipIdx = collapsiblePart.indexOf(".clipToBounds()")
+        val layoutIdx = collapsiblePart.indexOf(".layout {")
+        assertTrue("SmoothCollapsibleSectionContainer 必须先 .clipToBounds() 再 .layout", clipIdx in 0 until layoutIdx)
+
+        val plSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readText(Charsets.UTF_8)
+        val albSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        assertTrue("PlaylistDetailScreen 多选磨砂坞应补齐 freezeBackdrop", plSrc.contains("freezeBackdrop = !isMultiSelectMode"))
+        assertTrue("AlbumDetailScreen 多选磨砂坞应补齐 freezeBackdrop", albSrc.contains("freezeBackdrop = !isMultiSelectMode"))
+
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val rankGridPart = rankSrc.substring(rankSrc.indexOf("fun RankGridPickerSheet("))
+        assertTrue("RankGridPickerSheet 应使用 conceptSoftPopupShadow", rankGridPart.contains("conceptSoftPopupShadow("))
+        assertFalse("RankGridPickerSheet 严禁使用 shadowElevation = 24.dp", rankGridPart.contains("shadowElevation = 24.dp"))
+
+        val popupSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt").readText(Charsets.UTF_8)
+        assertTrue("ConceptAnchoredPopup 应监听 LocalGlobalOverlayCoversNavContent 防穿透", popupSrc.contains("LocalGlobalOverlayCoversNavContent"))
     }
 }

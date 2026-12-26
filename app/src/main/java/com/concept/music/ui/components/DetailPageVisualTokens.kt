@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -113,34 +115,33 @@ internal fun Modifier.detailAmbientHeaderWash(
     accentColorState: State<Color>,
     isDark: Boolean,
     maxHeightDp: Dp = 320.dp
-): Modifier = this.drawBehind {
+): Modifier = this.drawWithCache {
     val accent = accentColorState.value
     val washHeight = minOf(size.height, maxHeightDp.toPx()).coerceAtLeast(1f)
+    val washSize = androidx.compose.ui.geometry.Size(size.width, washHeight)
     val topAlpha = if (isDark) 0.24f else 0.14f
     val midAlpha = if (isDark) 0.09f else 0.05f
-    drawRect(
-        brush = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to accent.copy(alpha = topAlpha),
-                0.52f to accent.copy(alpha = midAlpha),
-                1.0f to Color.Transparent
-            ),
-            startY = 0f,
-            endY = washHeight
+    val verticalBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to accent.copy(alpha = topAlpha),
+            0.52f to accent.copy(alpha = midAlpha),
+            1.0f to Color.Transparent
         ),
-        size = androidx.compose.ui.geometry.Size(size.width, washHeight)
+        startY = 0f,
+        endY = washHeight
     )
-    drawRect(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                accent.copy(alpha = if (isDark) 0.14f else 0.08f),
-                Color.Transparent
-            ),
-            center = Offset(size.width * 0.26f, washHeight * 0.24f),
-            radius = maxOf(size.width * 0.68f, washHeight * 0.85f)
+    val radialBrush = Brush.radialGradient(
+        colors = listOf(
+            accent.copy(alpha = if (isDark) 0.14f else 0.08f),
+            Color.Transparent
         ),
-        size = androidx.compose.ui.geometry.Size(size.width, washHeight)
+        center = Offset(size.width * 0.26f, washHeight * 0.24f),
+        radius = maxOf(size.width * 0.68f, washHeight * 0.85f)
     )
+    onDrawBehind {
+        drawRect(brush = verticalBrush, size = washSize)
+        drawRect(brush = radialBrush, size = washSize)
+    }
 }
 
 /**
@@ -338,13 +339,14 @@ internal fun DetailExpandableInlineSearchBar(
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = LocalReducedMotionEnabled.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
 
     AnimatedVisibility(
         visible = visible,
-        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-        exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+        enter = expandVertically(tween(if (reducedMotion) 90 else 180)) + fadeIn(tween(if (reducedMotion) 80 else 150)),
+        exit = shrinkVertically(tween(if (reducedMotion) 80 else 150)) + fadeOut(tween(if (reducedMotion) 70 else 120)),
         modifier = modifier
     ) {
         Surface(
@@ -542,7 +544,9 @@ internal fun DetailScrollRevealedMarqueeTitle(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = LocalReducedMotionEnabled.current
-    val lifecycleStarted = rememberIsLifecycleStarted()
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    val isScreenActive = rememberIsScreenActiveAndVisible()
+    val density = LocalDensity.current
     val revealProgressState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(
@@ -570,7 +574,7 @@ internal fun DetailScrollRevealedMarqueeTitle(
         contentAlignment = Alignment.CenterStart
     ) {
         val availableWidthPx = constraints.maxWidth
-        val measuredWidthPx = remember(title, textStyle.fontSize, textStyle.fontWeight) {
+        val measuredWidthPx = remember(title, textStyle.fontSize, textStyle.fontWeight, density) {
             if (title.isEmpty()) 0
             else textMeasurer.measure(
                 text = title,
@@ -580,7 +584,7 @@ internal fun DetailScrollRevealedMarqueeTitle(
             ).size.width
         }
         val isOverflowing = availableWidthPx > 0 && measuredWidthPx > availableWidthPx
-        val marqueeActive = visible && isOverflowing && lifecycleStarted && !reducedMotion
+        val marqueeActive = visible && isOverflowing && isScreenActive && !isCoveredByGlobalOverlay && !reducedMotion
 
         if (!isOverflowing) {
             Text(
@@ -593,7 +597,14 @@ internal fun DetailScrollRevealedMarqueeTitle(
         } else {
             Box(
                 modifier = Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .graphicsLayer {
+                        val isShown = visible || revealProgressState.value > 0.01f
+                        compositingStrategy = if (isShown) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
+                    }
                     .drawWithContent {
                         drawContent()
                         val leftFadePx = minOf(10.dp.toPx(), size.width * 0.14f)
@@ -781,6 +792,14 @@ internal fun DetailCenterPlayOrbButton(
     Box(
         modifier = modifier
             .size(size)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled,
+                clip = false
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .drawBehind {
                 if (haloAlpha > 0f) {
                     drawCircle(
@@ -798,24 +817,23 @@ internal fun DetailCenterPlayOrbButton(
                 cornerRadius = size / 2,
                 isDark = isDark,
                 ambientAlphaMultiplier = if (enabled) 0.92f else 0.25f
-            )
-            .clip(CircleShape)
-            .background(playBrush)
-            .softCardClickable(
-                shape = CircleShape,
-                enabled = enabled
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.PlayArrow,
-            contentDescription = contentDescription,
-            tint = contentInk,
-            modifier = Modifier.size(size * 0.52f)
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(playBrush),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = contentDescription,
+                tint = contentInk,
+                modifier = Modifier.size(size * 0.52f)
+            )
+        }
     }
 }
 
@@ -908,42 +926,49 @@ internal fun DetailWidePrimaryPlayButton(
     Box(
         modifier = modifier
             .height(height)
+            .softCardClickable(
+                shape = CircleShape,
+                enabled = enabled,
+                clip = false
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .conceptSoftPopupShadow(
                 cornerRadius = height / 2,
                 isDark = isDark,
                 ambientAlphaMultiplier = if (enabled) 0.85f else 0.25f
-            )
-            .clip(CircleShape)
-            .background(playBrush)
-            .softCardClickable(
-                shape = CircleShape,
-                enabled = enabled
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(playBrush),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = contentInk,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = contentInk,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                softWrap = false
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = contentInk,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    color = contentInk,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }

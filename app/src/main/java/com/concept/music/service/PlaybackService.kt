@@ -1776,12 +1776,15 @@ class PlaybackService : MediaLibraryService() {
             postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
         }
         if (!isStandaloneCar) {
-            UsbExclusiveAudioManager.onRoutingStateChanged = { preferredDevice, exclusiveActive ->
+            UsbExclusiveAudioManager.onRoutingStateChanged = { preferredDevice, exclusiveActive, requiresAudioTrackRebind ->
                 runOnMainThread {
                     val activeP = player ?: return@runOnMainThread
                     activeP.setPreferredAudioDevice(preferredDevice)
                     activeP.setUsbExclusiveActive(exclusiveActive)
                     syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
+                    if (requiresAudioTrackRebind) {
+                        activeP.rebindPrimaryAudioTrackForUsbExclusive()
+                    }
                 }
             }
             serviceIoScope.launch {

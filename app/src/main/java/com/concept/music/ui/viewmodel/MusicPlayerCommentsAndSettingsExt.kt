@@ -824,12 +824,17 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
             } else cur
         }
     }
-    // 若预取/缓存已处于 5 分钟新鲜期内且非强制刷新，无需重复发请求，直接确认同步完成
-    if (!forceNetworkRefresh && freshCount != null && freshCount > 0) {
+    // 若预取/缓存已处于 5 分钟新鲜期内（包含已确认的真实 0 评论）且非强制刷新，无需重复发请求，直接确认同步完成
+    if (!forceNetworkRefresh && freshCount != null) {
         commentCountJob?.cancel()
         commentCountConfirmedSongId = targetId
         commentCountNeedsRetry = false
         return
+    }
+
+    fun matchesTargetSong(candidate: Song?): Boolean {
+        if (candidate == null) return false
+        return candidate.id == targetId || (targetHash.isNotBlank() && candidate.hash == targetHash)
     }
 
     commentCountJob?.cancel()
@@ -837,31 +842,31 @@ internal fun MusicPlayerViewModel.refreshCurrentSongCommentCountImpl(
         if (delayMs > 0L) delay(delayMs)
         val activeBefore = mutableState.value
         if (activeBefore.commentTargetSong != null) return@launch
-        val activeSongBefore = activeBefore.currentSong
-        if (activeSongBefore == null || (activeSongBefore.id != targetId && activeSongBefore.hash != targetHash)) {
+        if (!matchesTargetSong(activeBefore.currentSong)) {
             return@launch
         }
-        val fetched = runCatching { VipManager.music.fetchSongCommentCountResult(target) }.getOrNull()
+        val fetched = try {
+            VipManager.music.fetchSongCommentCountResult(target)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
         if (fetched == null) {
-            if (mutableState.value.currentSong?.id == targetId) {
+            if (matchesTargetSong(mutableState.value.currentSong)) {
                 commentCountNeedsRetry = true
             }
             return@launch
         }
         val stillActive = mutableState.value
         if (stillActive.commentTargetSong != null) return@launch
-        val curSongNow = stillActive.currentSong
-        if (curSongNow == null || (curSongNow.id != targetId && curSongNow.hash != targetHash)) {
+        if (!matchesTargetSong(stillActive.currentSong)) {
             return@launch
         }
         commentCountConfirmedSongId = targetId
         commentCountNeedsRetry = false
         mutableState.update { cur ->
-            val curActive = cur.currentSong
-            if (cur.commentTargetSong != null ||
-                curActive == null ||
-                (curActive.id != targetId && curActive.hash != targetHash)
-            ) {
+            if (cur.commentTargetSong != null || !matchesTargetSong(cur.currentSong)) {
                 cur
             } else {
                 val nextCount = maxOf(cur.commentCount, fetched)

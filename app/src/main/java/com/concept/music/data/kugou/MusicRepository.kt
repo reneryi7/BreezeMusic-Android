@@ -425,7 +425,7 @@ class MusicApiRepository(
         collectedPlaylistMetaCache.clear()
         commentResolvedResourceCache.clear()
         synchronized(songCommentCountLock) {
-            songCommentCountCache.clear()
+            songCommentCountEntryCache.clear()
             latestCommentSongKey = null
         }
         KugouCsccReporter.onAccountChanged()
@@ -507,8 +507,7 @@ class MusicApiRepository(
         sceneSubTagCatalogCache.clear()
         commentResolvedResourceCache.clear()
         synchronized(songCommentCountLock) {
-            songCommentCountCache.clear()
-            songCommentCountSavedAtMs.clear()
+            songCommentCountEntryCache.clear()
         }
         commentSpecialChildIdCache.clear()
         commentMixSongIdCache.clear()
@@ -695,28 +694,31 @@ class MusicApiRepository(
         "S8"     // 乡村
     )
 
+    private data class TimedCommentCount(
+        val count: Int,
+        val savedAtMs: Long
+    )
+
     private val songCommentCountLock = Any()
     @Volatile
     private var latestCommentSongKey: String? = null
-    internal val songCommentCountCache = com.concept.music.util.BoundedLruCache<String, Int>(600)
-    internal val songCommentCountSavedAtMs = com.concept.music.util.BoundedLruCache<String, Long>(600)
+    private val songCommentCountEntryCache = com.concept.music.util.BoundedLruCache<String, TimedCommentCount>(600)
     private val songCommentCountFreshTtlMs = 5 * 60 * 1000L
 
     internal fun songCommentCountKey(song: Song): String =
         "${song.id.trim()}_${song.hash.trim()}".lowercase(java.util.Locale.ROOT)
 
     fun getSongCommentCount(song: Song): Int = synchronized(songCommentCountLock) {
-        songCommentCountCache[songCommentCountKey(song)] ?: 0
+        songCommentCountEntryCache[songCommentCountKey(song)]?.count ?: 0
     }
 
     /**
      * 获取仍在新鲜期（5 分钟内）内的已确认评论计数（可区分“未拉取过/已过期” `null` 与“真实 0 评论” `0`）。
      */
     fun getFreshSongCommentCount(song: Song): Int? = synchronized(songCommentCountLock) {
-        val key = songCommentCountKey(song)
-        val savedAt = songCommentCountSavedAtMs[key] ?: return null
-        if (System.currentTimeMillis() - savedAt > songCommentCountFreshTtlMs) return null
-        songCommentCountCache[key]
+        val entry = songCommentCountEntryCache[songCommentCountKey(song)] ?: return null
+        if (System.currentTimeMillis() - entry.savedAtMs > songCommentCountFreshTtlMs) return null
+        entry.count
     }
 
     internal fun markActiveCommentSong(songKey: String) {
@@ -730,13 +732,13 @@ class MusicApiRepository(
         if (songKey.isBlank()) return 0
         val sanitized = count.coerceAtLeast(0)
         return synchronized(songCommentCountLock) {
+            val prev = songCommentCountEntryCache[songKey]?.count ?: 0
             val next = if (resetIfZero && sanitized == 0) {
                 0
             } else {
-                maxOf(songCommentCountCache[songKey] ?: 0, sanitized)
+                maxOf(prev, sanitized)
             }
-            songCommentCountCache[songKey] = next
-            songCommentCountSavedAtMs[songKey] = System.currentTimeMillis()
+            songCommentCountEntryCache[songKey] = TimedCommentCount(next, System.currentTimeMillis())
             next
         }
     }
@@ -744,7 +746,7 @@ class MusicApiRepository(
     val lastSongCommentCount: Int
         get() {
             val key = latestCommentSongKey ?: return 0
-            return synchronized(songCommentCountLock) { songCommentCountCache[key] ?: 0 }
+            return synchronized(songCommentCountLock) { songCommentCountEntryCache[key]?.count ?: 0 }
         }
     internal val commentSpecialChildIdCache = com.concept.music.util.BoundedLruCache<String, String>(800)
     internal val commentMixSongIdCache = com.concept.music.util.BoundedLruCache<String, Long>(600)
@@ -765,8 +767,9 @@ class MusicApiRepository(
         albumPublishDateCache.trimToSize(300)
         albumCompanyCache.trimToSize(200)
         albumLanguageCache.trimToSize(200)
-        songCommentCountCache.trimToSize(120)
-        songCommentCountSavedAtMs.trimToSize(120)
+        synchronized(songCommentCountLock) {
+            songCommentCountEntryCache.trimToSize(120)
+        }
         commentSpecialChildIdCache.trimToSize(160)
         sceneSubTagCatalogCache.trimToSize(8)
     }

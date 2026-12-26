@@ -785,7 +785,8 @@ object AudioCacheManager {
         "share_posters",
         "cover_crop",
         "audio_recognize",
-        "okhttp_cache"
+        "okhttp_cache",
+        "official_sound_effects"
     )
 
     @Volatile
@@ -1105,6 +1106,7 @@ object AudioCacheManager {
                 runCatching { VipManager.discoverCache.clearAll() }
                 runCatching { VipManager.lyric.clearCache() }
                 runCatching { VipManager.music.clearRuntimeMetadataCache() }
+                runCatching { OfficialEffectAssetStore.clearCache(appCtx) }
                 runCatching {
                     val swrDir = File(appCtx.cacheDir, SWR_CACHE_DIR_NAME)
                     if (swrDir.exists()) {

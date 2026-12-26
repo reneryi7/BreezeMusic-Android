@@ -4,19 +4,29 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,23 +40,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.concept.music.BuildConfig
 import com.concept.music.service.*
 import com.concept.music.ui.theme.*
 import com.concept.music.util.LocalIsEnglishUi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -99,7 +118,7 @@ private val COMMUNITY_TAG_FILTERS = listOf("全部", "重低音", "环绕", "人
  * - 完整保留全部新增生态能力：精选 / 内置风格 / 官方社区 `.irs/.vpf` / 耳机品牌型号适配 / 我的收藏与自制均衡 /
  *   全局按需搜索 / 一键原声对比 / USB 独占自动旁路提示，采用统一流派色块图标卡语言呈现。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ViperSoundEffectScreen(
     onBack: () -> Unit,
@@ -107,8 +126,24 @@ fun ViperSoundEffectScreen(
 ) {
     val isEn = LocalIsEnglishUi.current
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val density = LocalDensity.current
+    val tabSwitchScope = rememberCoroutineScope()
 
     var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(
+        initialPage = selectedMainTab.coerceIn(0, SoundEffectMainTab.entries.lastIndex),
+        pageCount = { SoundEffectMainTab.entries.size }
+    )
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (selectedMainTab != page) {
+                    selectedMainTab = page
+                }
+            }
+    }
     var selectedLibrarySubKey by rememberSaveable { mutableStateOf(EffectLibrarySubTab.FEATURED.key) }
     val selectedLibrarySub = remember(selectedLibrarySubKey) {
         EffectLibrarySubTab.entries.firstOrNull { it.key == selectedLibrarySubKey }
@@ -149,13 +184,65 @@ fun ViperSoundEffectScreen(
         }
     }
 
-    val state by AudioEffectManager.state.collectAsState()
+    val state by AudioEffectManager.state.collectAsStateWithLifecycle()
     val primaryText = MaterialTheme.colorScheme.onSurface
     val adaptive = LocalConceptAdaptiveInfo.current
     val gridColumns = if (adaptive.isLargeScreenDevice) 3 else 2
 
     val jumpToTab: (Int) -> Unit = { idx ->
-        selectedMainTab = idx.coerceIn(0, SoundEffectMainTab.entries.lastIndex)
+        val target = idx.coerceIn(0, SoundEffectMainTab.entries.lastIndex)
+        selectedMainTab = target
+        tabSwitchScope.launch {
+            if (reducedMotion) {
+                pagerState.scrollToPage(target)
+            } else {
+                pagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = ConceptMotion.categoryContentSpring()
+                )
+            }
+        }
+    }
+
+    // 首栏边缘右滑返回守卫：零离屏 FBO、零模糊 RenderEffect，仅承接 HorizontalPager 首栏未消费的右滑超距
+    val latestOnBack by rememberUpdatedState(onBack)
+    val edgeBackThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+    val edgeBackConnection = remember(pagerState, edgeBackThresholdPx) {
+        object : NestedScrollConnection {
+            private var rightOverscrollPx = 0f
+            private var backTriggered = false
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.Drag &&
+                    pagerState.currentPage == 0 &&
+                    pagerState.currentPageOffsetFraction <= 0.001f
+                ) {
+                    if (available.x > 0f && !backTriggered) {
+                        rightOverscrollPx += available.x
+                        if (rightOverscrollPx >= edgeBackThresholdPx) {
+                            backTriggered = true
+                            rightOverscrollPx = 0f
+                            latestOnBack()
+                        }
+                    } else if (available.x < 0f) {
+                        rightOverscrollPx = 0f
+                    }
+                } else {
+                    rightOverscrollPx = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                rightOverscrollPx = 0f
+                backTriggered = false
+                return Velocity.Zero
+            }
+        }
     }
 
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
@@ -168,56 +255,61 @@ fun ViperSoundEffectScreen(
                         state = state,
                         isEn = isEn,
                         isLargeScreen = adaptive.isLargeScreenDevice,
-                        selectedMainTab = selectedMainTab,
+                        selectedMainTabProvider = { pagerState.targetPage },
+                        pagerFractionProvider = {
+                            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                .coerceIn(0f, SoundEffectMainTab.entries.lastIndex.toFloat())
+                        },
                         onBack = onBack,
-                        onSelectMainTab = { selectedMainTab = it }
+                        onSelectMainTab = jumpToTab
                     )
                 }
             ) { innerPadding ->
-                Box(
+                // 主三栏改用原生 HorizontalPager（纯水平矩阵滑移 + 12.dp 呼吸间距 + 胶囊 1:1 实时跟手）：
+                // 彻底消除原 horizontalCategorySwipe 动态全屏模糊与 AnimatedContent 整页 fadeIn/fadeOut
+                // 产生的 118 MB Skia 离屏 RenderTarget，同时获得零重影、零叠透、保留滚位的旗舰级跟手体验。
+                HorizontalPager(
+                    state = pagerState,
+                    beyondBoundsPageCount = 0,
+                    pageSpacing = 12.dp,
+                    key = { it },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                         .clipToBounds()
-                        .horizontalCategorySwipe(
-                            currentIndex = selectedMainTab,
-                            itemCount = SoundEffectMainTab.entries.size,
-                            onSelectIndex = { selectedMainTab = it },
-                            onSwipeRightAtStart = onBack
-                        ),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    AnimatedContent(
-                        targetState = selectedMainTab,
-                        modifier = Modifier
-                            .then(
-                                if (adaptive.isLargeScreenDevice) Modifier.widthIn(max = 960.dp) else Modifier
-                            )
-                            .fillMaxSize(),
-                        transitionSpec = {
-                            conceptCategoryContentTransition(if (targetState >= initialState) 1 else -1)
-                        },
-                        label = "viperThreeTabSwitch"
-                    ) { page ->
-                        when (page) {
-                            SoundEffectMainTab.EFFECT_LIBRARY.index -> EffectLibraryHost(
-                                state = state,
-                                columns = gridColumns,
-                                selectedSub = selectedLibrarySub,
-                                onSelectSub = { selectedLibrarySubKey = it.key },
-                                selectedCommunityTag = selectedCommunityTag,
-                                onSelectCommunityTag = { selectedCommunityTag = it },
-                                selectedEarphoneBrandId = selectedEarphoneBrandId,
-                                onSelectEarphoneBrandId = { selectedEarphoneBrandId = it },
-                                onJumpToAcoustic = { jumpToTab(SoundEffectMainTab.ACOUSTIC_TUNING.index) },
-                                onJumpToEq = { jumpToTab(SoundEffectMainTab.PARAMETRIC_EQ.index) }
-                            )
-                            SoundEffectMainTab.ACOUSTIC_TUNING.index -> AcousticFieldTuningTab(
-                                state = state
-                            )
-                            else -> ProfessionalEqualizerPage(
-                                state = state
-                            )
+                        .nestedScroll(edgeBackConnection)
+                ) { page ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .then(
+                                    if (adaptive.isLargeScreenDevice) Modifier.widthIn(max = 960.dp) else Modifier
+                                )
+                                .fillMaxSize()
+                        ) {
+                            when (page) {
+                                SoundEffectMainTab.EFFECT_LIBRARY.index -> EffectLibraryHost(
+                                    state = state,
+                                    columns = gridColumns,
+                                    selectedSub = selectedLibrarySub,
+                                    onSelectSub = { selectedLibrarySubKey = it.key },
+                                    selectedCommunityTag = selectedCommunityTag,
+                                    onSelectCommunityTag = { selectedCommunityTag = it },
+                                    selectedEarphoneBrandId = selectedEarphoneBrandId,
+                                    onSelectEarphoneBrandId = { selectedEarphoneBrandId = it },
+                                    onJumpToAcoustic = { jumpToTab(SoundEffectMainTab.ACOUSTIC_TUNING.index) },
+                                    onJumpToEq = { jumpToTab(SoundEffectMainTab.PARAMETRIC_EQ.index) }
+                                )
+                                SoundEffectMainTab.ACOUSTIC_TUNING.index -> AcousticFieldTuningTab(
+                                    state = state
+                                )
+                                else -> ProfessionalEqualizerPage(
+                                    state = state
+                                )
+                            }
                         }
                     }
                 }
@@ -237,10 +329,14 @@ private fun SoundCenterConsoleTopBar(
     state: AudioEffectState,
     isEn: Boolean,
     isLargeScreen: Boolean,
-    selectedMainTab: Int,
+    selectedMainTabProvider: () -> Int,
+    pagerFractionProvider: (() -> Float)? = null,
     onBack: () -> Unit,
     onSelectMainTab: (Int) -> Unit
 ) {
+    val selectedMainTab by remember(selectedMainTabProvider) {
+        derivedStateOf { selectedMainTabProvider() }
+    }
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
     val reducedMotion = LocalReducedMotionEnabled.current
@@ -248,7 +344,7 @@ private fun SoundCenterConsoleTopBar(
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val elevatedBg = conceptElevatedSurfaceColor()
 
-    val usbState by UsbExclusiveAudioManager.state.collectAsState()
+    val usbState by UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(state.officialAssetError) {
         val err = state.officialAssetError ?: return@LaunchedEffect
@@ -460,12 +556,22 @@ private fun SoundCenterConsoleTopBar(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 3. 心流舱同源三栏弹性滑动胶囊导航栏（音效库 / 声场调音 / 参量均衡）
-            val pillFraction by animateFloatAsState(
-                targetValue = selectedMainTab.toFloat(),
-                animationSpec = ConceptMotion.expressiveSpring(),
-                label = "viperTabSlidingPill"
-            )
+            // 3. 心流舱同源三栏弹性滑动胶囊导航栏（优先 1:1 实时跟手 HorizontalPager，无 Pager 时回退弹簧动画）
+            val fallbackPillFractionState = if (pagerFractionProvider == null) {
+                animateFloatAsState(
+                    targetValue = selectedMainTab.toFloat(),
+                    animationSpec = if (reducedMotion) {
+                        tween(durationMillis = 100)
+                    } else {
+                        ConceptMotion.expressiveSpring(
+                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                        )
+                    },
+                    label = "viperTabSlidingPill"
+                )
+            } else {
+                null
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = elevatedBg,
@@ -480,20 +586,23 @@ private fun SoundCenterConsoleTopBar(
                     val tabCount = SoundEffectMainTab.entries.size.coerceAtLeast(1)
                     val tabGap = 6.dp
                     val singleTabWidth = (maxWidth - tabGap * (tabCount - 1)) / tabCount
-                    val fractionalPart = abs(pillFraction - pillFraction.roundToInt().toFloat())
-                    val stretchScaleX = if (reducedMotion) {
-                        1f
-                    } else {
-                        1f + 0.08f * kotlin.math.sin(fractionalPart * Math.PI.toFloat())
-                    }
 
                     Box(
                         modifier = Modifier
                             .width(singleTabWidth)
                             .height(36.dp)
                             .graphicsLayer {
-                                translationX = pillFraction * (singleTabWidth.toPx() + tabGap.toPx())
-                                scaleX = stretchScaleX
+                                val frac = (pagerFractionProvider?.invoke()
+                                    ?: fallbackPillFractionState?.value
+                                    ?: selectedMainTab.toFloat())
+                                    .coerceIn(0f, (tabCount - 1).toFloat())
+                                val fractionalPart = abs(frac - frac.roundToInt().toFloat())
+                                translationX = frac * (singleTabWidth.toPx() + tabGap.toPx())
+                                scaleX = if (reducedMotion) {
+                                    1f
+                                } else {
+                                    1f + 0.08f * kotlin.math.sin(fractionalPart * Math.PI.toFloat())
+                                }
                             }
                             .clip(RoundedCornerShape(12.dp))
                             .background(ConceptPrimary)
@@ -510,9 +619,15 @@ private fun SoundCenterConsoleTopBar(
                                 animationSpec = tween(200),
                                 label = "soundMainTabTxt_${tab.index}"
                             )
-                            val tabScale by animateFloatAsState(
+                            val tabScaleState = animateFloatAsState(
                                 targetValue = if (selected && !reducedMotion) 1.03f else 1f,
-                                animationSpec = ConceptMotion.expressiveSpring(),
+                                animationSpec = if (reducedMotion) {
+                                    tween(durationMillis = 90)
+                                } else {
+                                    ConceptMotion.expressiveSpring(
+                                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                    )
+                                },
                                 label = "soundMainTabScale_${tab.index}"
                             )
                             Row(
@@ -524,8 +639,9 @@ private fun SoundCenterConsoleTopBar(
                                     .clip(RoundedCornerShape(12.dp))
                                     .softClickable { onSelectMainTab(tab.index) }
                                     .graphicsLayer {
-                                        scaleX = tabScale
-                                        scaleY = tabScale
+                                        val s = tabScaleState.value
+                                        scaleX = s
+                                        scaleY = s
                                     }
                                     .padding(horizontal = 6.dp)
                             ) {
@@ -613,6 +729,42 @@ private fun CompactAcousticSummaryStrip(
 }
 
 /**
+ * 音效中心 L2 子分类纯水平整幅无缝推滑过渡（全程 `alpha = 1f`）：
+ * - 不使用 `fadeIn/fadeOut`（避免 Compose 对整屏 `LazyColumn` 自动分配全屏 `Offscreen` FBO），
+ *   亦不使用会产生卡片重叠脏透的 `ModulateAlpha`；
+ * - 两页如实体画纸首尾无缝沿临界阻尼弹簧接轨推滑，零文字重影、零离屏显存开销；
+ * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)，开启时即时切换。
+ */
+private fun soundCenterZeroFboSlideTransition(
+    direction: Int,
+    reducedMotion: Boolean
+): ContentTransform {
+    if (reducedMotion) {
+        return ContentTransform(
+            targetContentEnter = EnterTransition.None,
+            initialContentExit = ExitTransition.None,
+            sizeTransform = SizeTransform(
+                clip = false,
+                sizeAnimationSpec = { _, _ -> snap() }
+            )
+        )
+    }
+    val dir = if (direction >= 0) 1 else -1
+    return ContentTransform(
+        targetContentEnter = slideInHorizontally(
+            animationSpec = ConceptMotion.categoryContentSpring()
+        ) { fullWidth -> dir * fullWidth },
+        initialContentExit = slideOutHorizontally(
+            animationSpec = ConceptMotion.categoryContentSpring()
+        ) { fullWidth -> -dir * fullWidth },
+        sizeTransform = SizeTransform(
+            clip = false,
+            sizeAnimationSpec = { _, _ -> snap() }
+        )
+    )
+}
+
+/**
  * 专区一：音效库（L1 灵动滑动子分类条：精选 / 内置风格 / 社区广场 / 耳机适配 / 我的 + L2 严格隔离内容区）
  */
 @Composable
@@ -660,11 +812,15 @@ private fun EffectLibraryHost(
             modifier = Modifier.padding(horizontal = 16.dp)
         )
 
-        // L2 子分类内容区（严格 clipToBounds 隔离，切换顺滑无双位移）
+        // L2 子分类内容区（纯水平整幅无缝推滑，全程 alpha = 1f 零离屏 FBO、零文字重影与叠透）
+        val reducedMotion = LocalReducedMotionEnabled.current
         AnimatedContent(
             targetState = selectedSub,
             transitionSpec = {
-                conceptCategoryContentTransition(if (targetState.ordinal >= initialState.ordinal) 1 else -1)
+                soundCenterZeroFboSlideTransition(
+                    direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1,
+                    reducedMotion = reducedMotion
+                )
             },
             modifier = Modifier
                 .weight(1f)
@@ -724,6 +880,8 @@ private fun FeaturedEffectsList(
         }
     }
     val topCommunity = remember(state.communityEffects) { state.communityEffects.take(6) }
+    val presetRows = remember(flagshipPresets, columns) { flagshipPresets.chunked(columns) }
+    val topCommunityRows = remember(topCommunity, columns) { topCommunity.chunked(columns) }
     val favIds = remember(state.favoriteOfficialEffects) {
         state.favoriteOfficialEffects.mapTo(HashSet()) { it.effectId }
     }
@@ -774,11 +932,14 @@ private fun FeaturedEffectsList(
             }
         }
 
-        item(key = "feat_flagship_hdr") {
+        item(key = "feat_flagship_hdr", contentType = "section_header") {
             ConsoleSectionHeader(title = "旗舰精选", accentColor = VipGold)
         }
-        val presetRows = flagshipPresets.chunked(columns)
-        items(presetRows, key = { row -> "feat_pre_" + row.joinToString("_") { it.name } }) { row ->
+        items(
+            items = presetRows,
+            key = { row -> "feat_pre_" + row.joinToString("_") { it.name } },
+            contentType = { "preset_row" }
+        ) { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -821,8 +982,11 @@ private fun FeaturedEffectsList(
                     LoadingInlineCard(text = "正在加载社区音效…")
                 }
             } else {
-                val rows = topCommunity.chunked(columns)
-                items(rows, key = { row -> "feat_comm_" + row.joinToString("_") { it.effectId } }) { row ->
+                items(
+                    items = topCommunityRows,
+                    key = { row -> "feat_comm_" + row.joinToString("_") { it.effectId } },
+                    contentType = { "official_row" }
+                ) { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -875,17 +1039,26 @@ private fun BuiltinStylesList(
         }
     }
 
+    val groupedSectionRows = remember(groupedSections, columns) {
+        groupedSections.map { (title, accent, presets) ->
+            Triple(title, accent, presets.chunked(columns))
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        groupedSections.forEach { (sectionTitle, sectionAccent, presets) ->
-            item(key = "style_hdr_$sectionTitle") {
+        groupedSectionRows.forEach { (sectionTitle, sectionAccent, rows) ->
+            item(key = "style_hdr_$sectionTitle", contentType = "section_header") {
                 ConsoleSectionHeader(title = sectionTitle, accentColor = sectionAccent)
             }
-            val rows = presets.chunked(columns)
-            items(rows, key = { row -> "sty_${sectionTitle}_" + row.joinToString("_") { it.name } }) { row ->
+            items(
+                items = rows,
+                key = { row -> "sty_${sectionTitle}_" + row.joinToString("_") { it.name } },
+                contentType = { "preset_row" }
+            ) { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1045,7 +1218,11 @@ private fun CommunityEffectsList(
                     )
                 }
             } else {
-                items(rows, key = { row -> "comm_" + row.joinToString("_") { it.effectId } }) { row ->
+                items(
+                    items = rows,
+                    key = { row -> "comm_" + row.joinToString("_") { it.effectId } },
+                    contentType = { "official_row" }
+                ) { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1127,8 +1304,20 @@ private fun EarphoneEffectsHost(
     val brandModels = remember(state.earphoneModelsByBrand, selectedBrand) {
         selectedBrand?.let { state.earphoneModelsByBrand[it.brandId] }.orEmpty()
     }
+    val hotRows = remember(state.hotEarphoneEffects, columns) { state.hotEarphoneEffects.chunked(columns) }
+    val brandModelRows = remember(brandModels, columns) { brandModels.chunked(columns) }
     val localEarphonePresets = remember {
         listOf(EffectPreset.VIPER_IEM, EffectPreset.VIPER_HEADPHONE, EffectPreset.VIPER_TWS)
+    }
+    val localRows = remember(localEarphonePresets, columns) { localEarphonePresets.chunked(columns) }
+
+    // 进程重建后恢复已选品牌时，若该品牌型号列表尚未拉取则自动补拉
+    LaunchedEffect(selectedBrand?.brandId, state.hotEarphoneBrands.size) {
+        val brand = selectedBrand ?: return@LaunchedEffect
+        val existing = state.earphoneModelsByBrand[brand.brandId]
+        if (existing.isNullOrEmpty() && state.loadingEarphoneBrandId != brand.brandId) {
+            AudioEffectManager.loadEarphoneBrandModels(brand)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1214,8 +1403,11 @@ private fun EarphoneEffectsHost(
                         )
                     }
                 } else {
-                    val hotRows = state.hotEarphoneEffects.chunked(columns)
-                    items(hotRows, key = { row -> "hot_ear_" + row.joinToString("_") { it.effectId } }) { row ->
+                    items(
+                        items = hotRows,
+                        key = { row -> "hot_ear_" + row.joinToString("_") { it.effectId } },
+                        contentType = { "official_row" }
+                    ) { row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1282,8 +1474,11 @@ private fun EarphoneEffectsHost(
                         )
                     }
                 } else {
-                    val rows = brandModels.chunked(columns)
-                    items(rows, key = { row -> "ear_" + row.joinToString("_") { it.effectId } }) { row ->
+                    items(
+                        items = brandModelRows,
+                        key = { row -> "ear_" + row.joinToString("_") { it.effectId } },
+                        contentType = { "official_row" }
+                    ) { row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1315,8 +1510,11 @@ private fun EarphoneEffectsHost(
                 Spacer(modifier = Modifier.height(4.dp))
                 ConsoleSectionHeader(title = "离线通用耳机", accentColor = ConceptMintAccent)
             }
-            val localRows = localEarphonePresets.chunked(columns)
-            items(localRows, key = { row -> "ear_loc_" + row.joinToString("_") { it.name } }) { row ->
+            items(
+                items = localRows,
+                key = { row -> "ear_loc_" + row.joinToString("_") { it.name } },
+                contentType = { "preset_row" }
+            ) { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1356,6 +1554,8 @@ private fun MyEffectsList(
     val cardBg = conceptFloatingCardColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
+    val customRows = remember(state.savedCustomEffects, columns) { state.savedCustomEffects.chunked(columns) }
+    val favRows = remember(state.favoriteOfficialEffects, columns) { state.favoriteOfficialEffects.chunked(columns) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1426,8 +1626,11 @@ private fun MyEffectsList(
                 }
             }
         } else {
-            val customRows = state.savedCustomEffects.chunked(columns)
-            items(customRows, key = { row -> "my_cust_" + row.joinToString("_") { it.id } }) { row ->
+            items(
+                items = customRows,
+                key = { row -> "my_cust_" + row.joinToString("_") { it.id } },
+                contentType = { "custom_row" }
+            ) { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1493,19 +1696,27 @@ private fun MyEffectsList(
                                             }
                                             Spacer(modifier = Modifier.width(4.dp))
                                         }
-                                        IconButton(
-                                            onClick = {
-                                                AudioEffectManager.deleteSavedCustomEffect(custom.id)
-                                                Toast.makeText(context, "已删除「${custom.name}」", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.size(26.dp)
+                                        Box(
+                                            modifier = Modifier.size(26.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "删除 ${custom.name}",
-                                                tint = subText.copy(alpha = 0.72f),
-                                                modifier = Modifier.size(15.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .requiredSize(42.dp)
+                                                    .clip(CircleShape)
+                                                    .softClickable {
+                                                        AudioEffectManager.deleteSavedCustomEffect(custom.id)
+                                                        Toast.makeText(context, "已删除「${custom.name}」", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "删除 ${custom.name}",
+                                                    tint = subText.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1558,8 +1769,11 @@ private fun MyEffectsList(
                 }
             }
         } else {
-            val favRows = state.favoriteOfficialEffects.chunked(columns)
-            items(favRows, key = { row -> "my_fav_" + row.joinToString("_") { it.effectId } }) { row ->
+            items(
+                items = favRows,
+                key = { row -> "my_fav_" + row.joinToString("_") { it.effectId } },
+                contentType = { "official_row" }
+            ) { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1936,16 +2150,24 @@ private fun OfficialViperEffectCard(
                         }
                     }
 
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier.size(26.dp)
+                    Box(
+                        modifier = Modifier.size(26.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (isFavorite) "取消收藏" else "收藏音效",
-                            tint = if (isFavorite) ConceptCoralAccent else subText.copy(alpha = 0.55f),
-                            modifier = Modifier.size(15.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(42.dp)
+                                .clip(CircleShape)
+                                .softClickable(onClick = onToggleFavorite),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = if (isFavorite) "取消收藏" else "收藏音效",
+                                tint = if (isFavorite) ConceptCoralAccent else subText.copy(alpha = 0.55f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }

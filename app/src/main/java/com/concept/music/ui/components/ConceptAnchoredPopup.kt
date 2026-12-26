@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptSheetContainerColor
@@ -485,6 +486,7 @@ fun ConceptAnchoredPopup(
 ) {
     val isDark = LocalIsDarkTheme.current
     val reducedMotion = LocalReducedMotionEnabled.current
+    val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -544,6 +546,12 @@ fun ConceptAnchoredPopup(
                     afterClosed?.invoke()
                 }
             }
+        }
+    }
+
+    LaunchedEffect(isCoveredByGlobalOverlay) {
+        if (isCoveredByGlobalOverlay && (expanded || mounted) && !isClosing) {
+            runAnimatedClose(true, null)
         }
     }
 

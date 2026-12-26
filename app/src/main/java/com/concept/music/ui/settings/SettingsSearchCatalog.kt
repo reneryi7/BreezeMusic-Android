@@ -49,6 +49,7 @@ internal object SettingsSearchCatalog {
             targetSectionIndex = 0,
             icon = Icons.Rounded.Language,
             accentColor = ConceptVioletAccent,
+            hideOnCarFlavor = true,
             englishTitle = "Language (语言)",
             englishBreadcrumb = "Appearance"
         ),
@@ -434,7 +435,7 @@ internal object SettingsSearchCatalog {
         if (tokens.isEmpty()) return emptyList()
 
         return entries.filter { entry ->
-            if ((entry.phoneOnly && isTabletFlavor) ||
+            if ((entry.phoneOnly && (isTabletFlavor || isCarFlavor)) ||
                 (entry.hideOnCarFlavor && isCarFlavor) ||
                 (entry.requiresDownloadEnabled && !musicDownloadEnabled)
             ) {
@@ -456,6 +457,13 @@ internal object SettingsSearchCatalog {
                     }
                 }
                 tokens.all { token -> haystack.contains(token) }
+            }
+        }.map { entry ->
+            when {
+                isCarFlavor && entry.id == "headset_ctrl" -> entry.copy(targetSectionIndex = 3)
+                isCarFlavor && entry.category == SettingsCategory.APPEARANCE && entry.targetSectionIndex > 0 ->
+                    entry.copy(targetSectionIndex = entry.targetSectionIndex - 1)
+                else -> entry
             }
         }
     }

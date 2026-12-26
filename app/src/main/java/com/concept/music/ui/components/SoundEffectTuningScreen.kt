@@ -79,6 +79,7 @@ internal fun SoundEffectTuningScreen(
 
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val isEn = LocalIsEnglishUi.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     val primaryText = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val adaptive = LocalConceptAdaptiveInfo.current
@@ -159,10 +160,16 @@ internal fun SoundEffectTuningScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            // L1 轻量双栏弹性滑动胶囊（保留全站同源 ExpressiveMicroSpring）
-                            val pillFraction by animateFloatAsState(
+                            // L1 轻量双栏弹性滑动胶囊（保留全站同源 ExpressiveMicroSpring，延迟至绘制期读取实现零重组）
+                            val pillFractionState = animateFloatAsState(
                                 targetValue = selectedTab.toFloat(),
-                                animationSpec = ConceptMotion.expressiveSpring(),
+                                animationSpec = if (reducedMotion) {
+                                    tween(durationMillis = 100)
+                                } else {
+                                    ConceptMotion.expressiveSpring(
+                                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                    )
+                                },
                                 label = "viperTabSlidingPill"
                             )
                             Surface(
@@ -179,16 +186,20 @@ internal fun SoundEffectTuningScreen(
                                     val tabCount = SoundStudioTab.entries.size
                                     val tabGap = 6.dp
                                     val singleTabWidth = (maxWidth - tabGap * (tabCount - 1)) / tabCount
-                                    val fractionalPart = abs(pillFraction - pillFraction.roundToInt().toFloat())
-                                    val stretchScaleX = 1f + 0.06f * kotlin.math.sin(fractionalPart * Math.PI.toFloat())
 
                                     Box(
                                         modifier = Modifier
                                             .width(singleTabWidth)
                                             .height(44.dp)
                                             .graphicsLayer {
-                                                translationX = pillFraction * (singleTabWidth.toPx() + tabGap.toPx())
-                                                scaleX = stretchScaleX
+                                                val frac = pillFractionState.value
+                                                val fractionalPart = abs(frac - frac.roundToInt().toFloat())
+                                                translationX = frac * (singleTabWidth.toPx() + tabGap.toPx())
+                                                scaleX = if (reducedMotion) {
+                                                    1f
+                                                } else {
+                                                    1f + 0.06f * kotlin.math.sin(fractionalPart * Math.PI.toFloat())
+                                                }
                                             }
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(ConceptPrimary)
@@ -341,20 +352,25 @@ internal fun SmoothCollapsibleSectionContainer(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clipToBounds()
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints.copy(minHeight = 0))
                 val p = progress.value.coerceIn(0f, 1f)
                 val currentH = (placeable.height * p).roundToInt().coerceAtLeast(0)
+                val slideOffsetPx = 5.dp.toPx()
                 layout(placeable.width, currentH) {
                     if (currentH > 0) {
-                        placeable.placeWithLayer(0, 0) {
-                            alpha = (p * 1.25f).coerceIn(0f, 1f)
-                            translationY = -(1f - p) * 14f
+                        if (p >= 0.999f) {
+                            placeable.place(0, 0)
+                        } else {
+                            placeable.placeWithLayer(0, 0) {
+                                alpha = (p * 1.25f).coerceIn(0f, 1f)
+                                translationY = if (reducedMotion) 0f else -(1f - p) * slideOffsetPx
+                            }
                         }
                     }
                 }
             }
-            .clipToBounds()
     ) {
         content()
     }

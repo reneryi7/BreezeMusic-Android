@@ -315,4 +315,51 @@ class UsbExclusiveAndCommentsParityTest {
         val postedContent = replyCall.second["content"].orEmpty()
         assertTrue("二级楼层回复应自动携带 //@ 引文以供树状挂接", postedContent.contains("//@一级回复者:"))
     }
+
+    @Test
+    fun testUsbExclusiveManifestPermissionsStereoPriorityAndCarSearchCatalog() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/phone/AndroidManifest.xml").exists() }
+
+        // 1. phone / tablet 均声明 MODIFY_AUDIO_SETTINGS，car 变体物理隔离不声明
+        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertTrue("phone Manifest 必须声明 MODIFY_AUDIO_SETTINGS", phoneManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
+        assertTrue("tablet Manifest 必须声明 MODIFY_AUDIO_SETTINGS", tabletManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
+        assertFalse("car Manifest 不应声明多余的 MODIFY_AUDIO_SETTINGS", carManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
+
+        // 2. 多声道与立体声均支持 Bit-Perfect 时严格优先立体声掩码
+        val multiChannelPool = listOf(
+            UsbMixerCandidate(96_000, AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.CHANNEL_OUT_5POINT1, isBitPerfect = true),
+            UsbMixerCandidate(96_000, AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.CHANNEL_OUT_STEREO, isBitPerfect = true)
+        )
+        val picked = UsbExclusiveAudioManager.resolveBestUsbMixerSelection(
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            candidates = multiChannelPool,
+            trackSampleRateHz = 96_000,
+            trackPcmEncoding = AudioFormat.ENCODING_PCM_24BIT_PACKED
+        )
+        assertEquals(UsbExclusiveActiveMode.BIT_PERFECT_API34, picked.mode)
+        assertEquals(AudioFormat.CHANNEL_OUT_STEREO, picked.selectedCandidate?.channelMask)
+
+        // 3. UsbExclusiveAudioManager 状态发布定序契约：先发布 _state 再通知旁路/路由回调，确保 Offload 同步读到最新态
+        val usbMgrSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/UsbExclusiveAudioManager.kt").readText(Charsets.UTF_8)
+        assertTrue("UsbExclusiveAudioManager 应使用单线程串行执行器", usbMgrSrc.contains("usbSerialExecutor"))
+        assertTrue("UsbExclusiveAudioManager 应具备三参 onRoutingStateChanged 支持热重配", usbMgrSrc.contains("requiresAudioTrackRebind: Boolean"))
+
+        // 4. 车机设置搜索过滤：隐藏 app_language / car_interconnect / usb_exclusive，且 headset_ctrl 动态校准索引
+        val carLangHits = SettingsSearchCatalog.filter("语言", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = true)
+        assertFalse("车机版应隐藏语言切换入口", carLangHits.any { it.id == "app_language" })
+        val carInterconnectHits = SettingsSearchCatalog.filter("车载", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = true)
+        assertFalse("车机版应隐藏 phoneOnly 车载互联入口", carInterconnectHits.any { it.id == "car_interconnect" })
+        val phoneHeadset = SettingsSearchCatalog.filter("线控", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = false)
+            .firstOrNull { it.id == "headset_ctrl" }
+        val carHeadset = SettingsSearchCatalog.filter("线控", musicDownloadEnabled = true, isTabletFlavor = false, isCarFlavor = true)
+            .firstOrNull { it.id == "headset_ctrl" }
+        assertNotNull(phoneHeadset)
+        assertNotNull(carHeadset)
+        assertEquals(4, phoneHeadset!!.targetSectionIndex)
+        assertEquals(3, carHeadset!!.targetSectionIndex)
+    }
 }

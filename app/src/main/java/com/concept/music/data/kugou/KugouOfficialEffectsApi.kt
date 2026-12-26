@@ -217,7 +217,7 @@ suspend fun MusicApiRepository.fetchCommunitySoundEffects(
                 parseCommunityEffectItem(el.asJsonObject)?.let(::add)
             }
         }
-    }
+    }.distinctBy { it.effectId }
     maxOf(total, list.size) to list
 }
 
@@ -376,7 +376,7 @@ suspend fun MusicApiRepository.fetchHotEarphoneBrands(limit: Int = 24): List<Off
             )
         }
     }
-    parsed.sortedWith(
+    parsed.distinctBy { it.brandId }.sortedWith(
         compareBy<OfficialEarphoneBrand> {
             HOT_EARPHONE_BRAND_PRIORITY[it.brandName.lowercase(Locale.ROOT)] ?: 999
         }.thenByDescending { it.modelCount }
@@ -418,7 +418,7 @@ suspend fun MusicApiRepository.fetchEarphoneBrandModels(
                 )?.let(::add)
             }
         }
-    }.sortedWith(
+    }.distinctBy { it.effectId }.sortedWith(
         compareBy<OfficialSoundEffectItem> { resolveHotEarphonePriority(it.name) }
             .thenByDescending { if (it.irsUrls.isNotEmpty()) 1 else 0 }
             .thenByDescending { it.userCount }

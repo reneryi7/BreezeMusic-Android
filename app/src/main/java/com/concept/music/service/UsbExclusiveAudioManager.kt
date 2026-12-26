@@ -9,12 +9,15 @@ import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import com.concept.music.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 enum class UsbExclusiveActiveMode {
@@ -38,6 +41,7 @@ data class UsbMixerSelection(
     val reason: String
 )
 
+@Immutable
 data class UsbDacDeviceSnapshot(
     val deviceId: Int,
     val productName: String,
@@ -47,6 +51,7 @@ data class UsbDacDeviceSnapshot(
     val supportsHardwareBitPerfect: Boolean = false
 )
 
+@Immutable
 data class UsbExclusiveAudioState(
     val isSupportedOnFlavor: Boolean = !BuildConfig.IS_CAR_FLAVOR,
     val isPreferenceEnabled: Boolean = false,
@@ -77,6 +82,10 @@ object UsbExclusiveAudioManager {
     private const val KEY_ENABLED = "usb_exclusive_enabled_v1"
 
     private val lock = Any()
+    private val usbSerialExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "breeze-usb-audio-serial").apply { isDaemon = true }
+    }
+    private val evaluationGen = AtomicLong(0L)
     private var prefs: SharedPreferences? = null
     @Volatile
     private var initialized = false
@@ -84,6 +93,8 @@ object UsbExclusiveAudioManager {
     private var activeUsbDeviceInfo: AudioDeviceInfo? = null
     @Volatile
     private var appliedMixerDeviceInfo: AudioDeviceInfo? = null
+    @Volatile
+    private var appliedMixerSignature: String = ""
     @Volatile
     private var lastTrackSampleRateHz: Int = 0
     @Volatile
@@ -95,10 +106,11 @@ object UsbExclusiveAudioManager {
     /**
      * 路由与旁路变更回调（由 `PlaybackService` 注册）：
      * - `preferredDevice`: 需绑定给 ExoPlayer 的 USB 音频设备（退出独占时为 `null` 恢复系统自动路由）；
-     * - `exclusiveActive`: 当前是否处于 USB 独占生效态（用于门控交叉淡入淡出与熄屏 Offload）。
+     * - `exclusiveActive`: 当前是否处于 USB 独占生效态（用于门控交叉淡入淡出与熄屏 Offload）；
+     * - `requiresAudioTrackRebind`: Android 14+ 硬件 `AudioMixerAttributes` 发生实质切换，需要轻量重配 `AudioTrack` 立即生效。
      */
     @Volatile
-    var onRoutingStateChanged: ((preferredDevice: AudioDeviceInfo?, exclusiveActive: Boolean) -> Unit)? = null
+    var onRoutingStateChanged: ((preferredDevice: AudioDeviceInfo?, exclusiveActive: Boolean, requiresAudioTrackRebind: Boolean) -> Unit)? = null
 
     fun isFlavorSupported(): Boolean = !BuildConfig.IS_CAR_FLAVOR
 
@@ -126,30 +138,54 @@ object UsbExclusiveAudioManager {
 
     fun setPreferenceEnabled(context: Context, enabled: Boolean) {
         if (!isFlavorSupported()) return
-        init(context)
-        prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
-        _state.update { it.copy(isPreferenceEnabled = enabled) }
-        reevaluate(context.applicationContext)
+        val appCtx = context.applicationContext
+        // 乐观即时更新开关态供 UI 零延迟反馈，磁盘持久化与 AudioManager Binder IPC 全部串行下沉至专用单线程执行器
+        _state.update { it.copy(isSupportedOnFlavor = true, isPreferenceEnabled = enabled) }
+        val gen = evaluationGen.incrementAndGet()
+        usbSerialExecutor.execute {
+            runCatching {
+                init(appCtx)
+                prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
+                _state.update { it.copy(isPreferenceEnabled = enabled) }
+                reevaluateSerial(appCtx, expectedGen = gen, allowHotRebind = true)
+            }
+        }
     }
 
     fun onAudioDevicesChanged(context: Context, outputs: Array<AudioDeviceInfo>?) {
         if (!isFlavorSupported()) return
-        init(context)
+        val appCtx = context.applicationContext
         val matched = selectPreferredUsbOutputDevice(outputs)
-        synchronized(lock) {
-            activeUsbDeviceInfo = matched
+        val gen = evaluationGen.incrementAndGet()
+        usbSerialExecutor.execute {
+            runCatching {
+                init(appCtx)
+                synchronized(lock) {
+                    activeUsbDeviceInfo = matched
+                }
+                reevaluateSerial(appCtx, expectedGen = gen, allowHotRebind = true)
+            }
         }
-        reevaluate(context.applicationContext)
     }
 
     fun refreshConnectedDevices(context: Context) {
         if (!isFlavorSupported()) return
-        init(context)
-        val am = runCatching {
-            context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        }.getOrNull() ?: return
-        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
-        onAudioDevicesChanged(context, outputs)
+        val appCtx = context.applicationContext
+        val gen = evaluationGen.incrementAndGet()
+        usbSerialExecutor.execute {
+            runCatching {
+                init(appCtx)
+                val am = runCatching {
+                    appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                }.getOrNull() ?: return@runCatching
+                val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+                val matched = selectPreferredUsbOutputDevice(outputs)
+                synchronized(lock) {
+                    activeUsbDeviceInfo = matched
+                }
+                reevaluateSerial(appCtx, expectedGen = gen, allowHotRebind = false)
+            }
+        }
     }
 
     fun onTrackAudioFormatChanged(
@@ -163,8 +199,15 @@ object UsbExclusiveAudioManager {
         if (safeRate == lastTrackSampleRateHz && platformEnc == lastTrackPcmEncoding) return
         lastTrackSampleRateHz = safeRate
         lastTrackPcmEncoding = platformEnc
+        val appCtx = context.applicationContext
         if (_state.value.isPreferenceEnabled && activeUsbDeviceInfo != null) {
-            reevaluate(context.applicationContext)
+            val gen = evaluationGen.incrementAndGet()
+            usbSerialExecutor.execute {
+                runCatching {
+                    init(appCtx)
+                    reevaluateSerial(appCtx, expectedGen = gen, allowHotRebind = true)
+                }
+            }
         } else {
             _state.update {
                 it.copy(
@@ -177,28 +220,38 @@ object UsbExclusiveAudioManager {
 
     fun releaseAndClear(context: Context?) {
         if (!isFlavorSupported()) return
+        val appCtx = context?.applicationContext
+        // 立即递增代数使所有在途异步重评估失效，先发布非激活态再关闭硬件旁路与路由回调
+        evaluationGen.incrementAndGet()
         val prevMixerDevice: AudioDeviceInfo?
         synchronized(lock) {
             prevMixerDevice = appliedMixerDeviceInfo
             appliedMixerDeviceInfo = null
+            appliedMixerSignature = ""
+            activeUsbDeviceInfo = null
+            lastTrackSampleRateHz = 0
+            lastTrackPcmEncoding = AudioFormat.ENCODING_INVALID
         }
-        if (context != null && prevMixerDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val am = runCatching {
-                context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            }.getOrNull()
-            if (am != null) {
-                Api34UsbMixerBridge.clearPreferredMixer(am, prevMixerDevice)
-            }
-        }
-        AudioEffectManager.setUsbExclusiveHardwareBypass(false)
-        onRoutingStateChanged?.invoke(null, false)
         _state.update {
             it.copy(
+                connectedUsbDevice = null,
                 activeMode = UsbExclusiveActiveMode.INACTIVE,
                 negotiatedSampleRateHz = 0,
                 negotiatedEncodingLabel = "",
                 isDspBypassedByUsb = false
             )
+        }
+        AudioEffectManager.setUsbExclusiveHardwareBypass(false)
+        onRoutingStateChanged?.invoke(null, false, false)
+        if (appCtx != null && prevMixerDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            usbSerialExecutor.execute {
+                val am = runCatching {
+                    appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                }.getOrNull()
+                if (am != null) {
+                    Api34UsbMixerBridge.clearPreferredMixer(am, prevMixerDevice)
+                }
+            }
         }
     }
 
@@ -210,39 +263,54 @@ object UsbExclusiveAudioManager {
         return usbSinks.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE } ?: usbSinks.first()
     }
 
-    private fun reevaluate(appCtx: Context) {
-        if (!isFlavorSupported()) return
+    /**
+     * 严格运行在 `usbSerialExecutor` 单线程中：
+     * - 杜绝跨 5 线程并发覆写 `usbExclusiveHardwareBypass` 或向已拔出设备写入混音器；
+     * - 严格执行「先 `_state.update` 发布最新激活态，再触发 DSP 旁路与 `onRoutingStateChanged` 回调」，
+     *   确保主线程同步检测 `syncDynamicAudioOffloadInternal()` 时 100% 读到最新 `isExclusiveActive`。
+     */
+    private fun reevaluateSerial(
+        appCtx: Context,
+        expectedGen: Long,
+        allowHotRebind: Boolean
+    ) {
+        if (!isFlavorSupported() || evaluationGen.get() != expectedGen) return
         val am = runCatching {
             appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }.getOrNull()
 
         val currentDevice: AudioDeviceInfo?
         val previousMixerDevice: AudioDeviceInfo?
+        val previousSignature: String
         synchronized(lock) {
             currentDevice = activeUsbDeviceInfo
             previousMixerDevice = appliedMixerDeviceInfo
+            previousSignature = appliedMixerSignature
         }
         val prefEnabled = _state.value.isPreferenceEnabled
         val trackRate = lastTrackSampleRateHz
         val trackEnc = lastTrackPcmEncoding
 
         // 若此前绑定过其它 USB 设备或即将关闭独占，先清理旧设备的系统混音器偏好
+        var clearedOldMixer = false
         if (am != null &&
             previousMixerDevice != null &&
             (!prefEnabled || currentDevice == null || previousMixerDevice.id != currentDevice.id) &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         ) {
             Api34UsbMixerBridge.clearPreferredMixer(am, previousMixerDevice)
+            clearedOldMixer = true
             synchronized(lock) {
                 if (appliedMixerDeviceInfo?.id == previousMixerDevice.id) {
                     appliedMixerDeviceInfo = null
+                    appliedMixerSignature = ""
                 }
             }
         }
 
+        if (evaluationGen.get() != expectedGen) return
+
         if (currentDevice == null) {
-            AudioEffectManager.setUsbExclusiveHardwareBypass(false)
-            onRoutingStateChanged?.invoke(null, false)
             _state.update {
                 it.copy(
                     connectedUsbDevice = null,
@@ -255,6 +323,8 @@ object UsbExclusiveAudioManager {
                     isDspBypassedByUsb = false
                 )
             }
+            AudioEffectManager.setUsbExclusiveHardwareBypass(false)
+            onRoutingStateChanged?.invoke(null, false, allowHotRebind && clearedOldMixer)
             return
         }
 
@@ -263,6 +333,8 @@ object UsbExclusiveAudioManager {
         } else {
             emptyList()
         }
+        if (evaluationGen.get() != expectedGen) return
+
         val hasHardwareBitPerfect = candidates.any { it.isBitPerfect }
         val hwRates = runCatching { currentDevice.sampleRates.toList().filter { it > 0 }.distinct().sorted() }
             .getOrDefault(emptyList())
@@ -282,8 +354,6 @@ object UsbExclusiveAudioManager {
         )
 
         if (!prefEnabled) {
-            AudioEffectManager.setUsbExclusiveHardwareBypass(false)
-            onRoutingStateChanged?.invoke(null, false)
             _state.update {
                 it.copy(
                     connectedUsbDevice = deviceSnapshot,
@@ -300,6 +370,8 @@ object UsbExclusiveAudioManager {
                     isDspBypassedByUsb = false
                 )
             }
+            AudioEffectManager.setUsbExclusiveHardwareBypass(false)
+            onRoutingStateChanged?.invoke(null, false, allowHotRebind && clearedOldMixer)
             return
         }
 
@@ -316,24 +388,34 @@ object UsbExclusiveAudioManager {
         var appliedRate = selection.negotiatedSampleRateHz
         var appliedEnc = selection.negotiatedEncoding
         var appliedReason = selection.reason
+        var mixerBindingChanged = false
 
         if (am != null &&
             selection.selectedCandidate != null &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         ) {
-            val appliedOk = Api34UsbMixerBridge.applyPreferredMixer(am, currentDevice, selection.selectedCandidate)
-            if (appliedOk) {
-                synchronized(lock) { appliedMixerDeviceInfo = currentDevice }
-            } else if (appliedMode == UsbExclusiveActiveMode.BIT_PERFECT_API34) {
-                appliedMode = UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
-                appliedReason = "系统拒绝切换 Bit-Perfect 独占混音器，已自动回退至 USB 专属高精度直连"
+            val cand = selection.selectedCandidate
+            val nextSig = "${currentDevice.id}_${cand.sampleRateHz}_${cand.encoding}_${cand.channelMask}_${cand.isBitPerfect}"
+            if (nextSig != previousSignature) {
+                val appliedOk = Api34UsbMixerBridge.applyPreferredMixer(am, currentDevice, cand)
+                if (appliedOk) {
+                    synchronized(lock) {
+                        appliedMixerDeviceInfo = currentDevice
+                        appliedMixerSignature = nextSig
+                    }
+                    mixerBindingChanged = true
+                } else if (appliedMode == UsbExclusiveActiveMode.BIT_PERFECT_API34) {
+                    appliedMode = UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
+                    appliedRate = effectiveTrackRate
+                    appliedEnc = effectiveTrackEnc
+                    appliedReason = "系统拒绝切换 Bit-Perfect 独占混音器，已自动回退至 USB 专属高精度直连"
+                }
             }
         }
 
-        // 生效态原子旁路软件 DSP（非破坏性标记，不覆写用户配置），拔出或关闭时瞬时恢复
-        AudioEffectManager.setUsbExclusiveHardwareBypass(true)
-        onRoutingStateChanged?.invoke(currentDevice, true)
+        if (evaluationGen.get() != expectedGen) return
 
+        // 先原子发布最新激活状态，再旁路软件 DSP 与通知 PlaybackService，保证 Offload / UI 读到严格一致状态
         _state.update {
             it.copy(
                 connectedUsbDevice = deviceSnapshot,
@@ -346,17 +428,21 @@ object UsbExclusiveAudioManager {
                 isDspBypassedByUsb = true
             )
         }
+        AudioEffectManager.setUsbExclusiveHardwareBypass(true)
+        onRoutingStateChanged?.invoke(currentDevice, true, allowHotRebind && mixerBindingChanged)
     }
 
     internal fun resetForTest() {
+        evaluationGen.incrementAndGet()
         synchronized(lock) {
             activeUsbDeviceInfo = null
             appliedMixerDeviceInfo = null
+            appliedMixerSignature = ""
             lastTrackSampleRateHz = 0
             lastTrackPcmEncoding = AudioFormat.ENCODING_INVALID
         }
-        AudioEffectManager.setUsbExclusiveHardwareBypass(false)
         _state.value = UsbExclusiveAudioState(isSupportedOnFlavor = isFlavorSupported())
+        AudioEffectManager.setUsbExclusiveHardwareBypass(false)
     }
 
     /**
@@ -413,7 +499,10 @@ object UsbExclusiveAudioManager {
         targetEnc: Int
     ): UsbMixerCandidate {
         return pool.sortedWith(
-            compareByDescending<UsbMixerCandidate> { it.sampleRateHz == targetRate && it.encoding == targetEnc }
+            compareByDescending<UsbMixerCandidate> {
+                it.channelMask == AudioFormat.CHANNEL_OUT_STEREO || it.channelMask == 0
+            }
+                .thenByDescending { it.sampleRateHz == targetRate && it.encoding == targetEnc }
                 .thenByDescending { it.sampleRateHz == targetRate }
                 .thenByDescending {
                     it.sampleRateHz >= targetRate &&

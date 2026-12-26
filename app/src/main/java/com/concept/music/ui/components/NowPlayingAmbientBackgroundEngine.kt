@@ -151,6 +151,15 @@ private val coverBlurScrimCache = object : LinkedHashMap<String, ImageBitmap>(16
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 12
 }
 
+/**
+ * 内存回收时清空背景虚化暗幕缓存表引用（不主动 recycle，由 GC 安全释放）。
+ */
+internal fun clearCoverBlurScrimCache() {
+    synchronized(coverBlurScrimCacheLock) {
+        coverBlurScrimCache.clear()
+    }
+}
+
 private fun getOrBakeCoverBlurScrim(
     meshPrimaryArgb: Int,
     meshSecondaryArgb: Int,
@@ -3089,11 +3098,12 @@ internal fun NowPlayingSelectableBackground(
     }
 
     // 采用 AnimatedContent + 零 FBO 硬件 Scissor clipToBounds() 包裹四种背景预设，彻底消除退场越界色彩层
+    val bgStyleTransitionMs = if (com.concept.music.ui.theme.LocalReducedMotionEnabled.current) 100 else 420
     AnimatedContent(
         targetState = backgroundStyle,
         transitionSpec = {
-            fadeIn(animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing))
-                .togetherWith(fadeOut(animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)))
+            fadeIn(animationSpec = tween(durationMillis = bgStyleTransitionMs, easing = FastOutSlowInEasing))
+                .togetherWith(fadeOut(animationSpec = tween(durationMillis = bgStyleTransitionMs, easing = FastOutSlowInEasing)))
         },
         modifier = Modifier
             .fillMaxSize()

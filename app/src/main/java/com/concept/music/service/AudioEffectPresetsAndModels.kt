@@ -1,6 +1,7 @@
 package com.concept.music.service
 
 import android.media.audiofx.PresetReverb
+import androidx.compose.runtime.Immutable
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ReverbMode(
@@ -517,6 +518,7 @@ enum class OfficialEffectSourceCategory {
 /**
  * 酷狗官方在线音效条目（携带 .irs/.wav 脉冲响应直链与/或 814 字节 .vpf 声学配置直链）
  */
+@Immutable
 data class OfficialSoundEffectItem(
     val effectId: String,
     val name: String,
@@ -539,6 +541,7 @@ data class OfficialSoundEffectItem(
 /**
  * 酷狗官方耳机品牌目录项
  */
+@Immutable
 data class OfficialEarphoneBrand(
     val brandId: Int,
     val brandName: String,
@@ -561,6 +564,7 @@ enum class SoundEffectSourceType {
 /**
  * 用户在「参数均衡」工坊命名保存的自制专属音效（同步展示于「音效中心 → 我的」）
  */
+@Immutable
 data class SavedCustomSoundEffect(
     val id: String,
     val name: String,
@@ -649,7 +653,8 @@ data class AudioEffectState(
     val loadingEarphoneCatalog: Boolean = false,
     val loadingEarphoneBrandId: Int? = null,
     val loadingOfficialAssetId: String? = null,
-    val officialAssetError: String? = null
+    val officialAssetError: String? = null,
+    val activeIrsLoadedEffectId: String = ""
 ) {
     val activeDisplayName: String
         get() = when {
@@ -667,8 +672,11 @@ data class AudioEffectState(
         get() = isEnabled &&
             activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE &&
             activeOfficialEffect != null &&
-            AudioEffectManager.activeImpulseResponse != null &&
-            AudioEffectManager.activeImpulseResponseId == activeOfficialEffect.effectId
+            (
+                activeIrsLoadedEffectId == activeOfficialEffect.effectId ||
+                    (AudioEffectManager.activeImpulseResponse != null &&
+                        AudioEffectManager.activeImpulseResponseId == activeOfficialEffect.effectId)
+                )
 }
 
 /**

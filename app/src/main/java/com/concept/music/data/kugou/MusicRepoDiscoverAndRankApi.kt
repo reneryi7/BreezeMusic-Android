@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withPermit
 
 internal suspend fun MusicApiRepository.dailyRecommendImpl(): List<Song> {
     val initialCtx = accounts.context()
@@ -536,7 +537,7 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
     val baseList = if (sortedRawRanks.isNotEmpty()) sortedRawRanks else defaultRanks()
 
     // 对缺失 1/2/3 首预览曲目的可播榜单（如特色热榜下的华语流行音乐原创榜 / Vemus原创榜 / 中国原创音乐榜）
-    // 按需并发轻量补齐前 3 首预览（上限 8 个避免首屏请求过多）
+    // 仅针对缺失项以有界并发 (Semaphore(3)) 轻量补齐前 3 首预览，既保证 8 榜完整回填，又避免 16-24 路 N+1 并发风暴
     val missingPreviewIds = baseList
         .asSequence()
         .filter { it.topSongsPreview.isEmpty() }
@@ -544,35 +545,44 @@ internal suspend fun MusicApiRepository.rankListImpl(): List<RankItem> = corouti
         .map { it.rankId }
         .toHashSet()
 
-    baseList.map { item ->
-        async {
-            if (item.rankId in missingPreviewIds) {
-                val liveTop = suspendRunCatching {
-                    rankSongs(
-                        rankId = item.rankId,
-                        page = 1,
-                        pageSize = 5,
-                        enrichPrivilege = false,
-                        apiRankType = item.apiRankType
-                    )
-                }.getOrDefault(emptyList())
-                if (liveTop.isNotEmpty()) {
-                    val previewLines = liveTop.take(3).map { s ->
-                        if (s.artist.isNotBlank() && !s.title.contains(s.artist)) {
-                            "${s.title} - ${s.artist}"
-                        } else {
-                            s.title
+    if (missingPreviewIds.isEmpty()) return@coroutineScope baseList
+
+    val previewSem = kotlinx.coroutines.sync.Semaphore(permits = 3)
+    val patchedById = baseList
+        .filter { it.rankId in missingPreviewIds }
+        .map { item ->
+            async {
+                previewSem.withPermit {
+                    val liveTop = suspendRunCatching {
+                        rankSongs(
+                            rankId = item.rankId,
+                            page = 1,
+                            pageSize = 5,
+                            enrichPrivilege = false,
+                            apiRankType = item.apiRankType
+                        )
+                    }.getOrDefault(emptyList())
+                    if (liveTop.isNotEmpty()) {
+                        val previewLines = liveTop.take(3).map { s ->
+                            if (s.artist.isNotBlank() && !s.title.contains(s.artist)) {
+                                "${s.title} - ${s.artist}"
+                            } else {
+                                s.title
+                            }
                         }
-                    }
-                    val liveCover = liveTop.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
-                    item.copy(
-                        topSongsPreview = previewLines,
-                        coverUrl = if (liveCover.isNotBlank() && (item.coverUrl.isBlank() || item.coverUrl.contains("20210729"))) liveCover else item.coverUrl
-                    )
-                } else item
-            } else item
+                        val liveCover = liveTop.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
+                        item.rankId to item.copy(
+                            topSongsPreview = previewLines,
+                            coverUrl = if (liveCover.isNotBlank() && (item.coverUrl.isBlank() || item.coverUrl.contains("20210729"))) liveCover else item.coverUrl
+                        )
+                    } else null
+                }
+            }
         }
-    }.map { it.await() }
+        .mapNotNull { it.await() }
+        .toMap()
+
+    baseList.map { item -> patchedById[item.rankId] ?: item }
 }
 
 private fun MusicApiRepository.captureRankSongTrends(
@@ -806,6 +816,7 @@ internal suspend fun MusicApiRepository.rankSongsAllImpl(
             }
         }
         if (added > 0) {
+            currentCoroutineContext().ensureActive()
             onProgress?.invoke(allSongs.take(maxSongs))
         }
         if (allSongs.size >= maxSongs || added == 0 || batch.size < 20) break

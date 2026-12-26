@@ -27,6 +27,10 @@
 -keep enum com.concept.music.service.EffectPreset { *; }
 -keep enum com.concept.music.service.ReverbMode { *; }
 -keep enum com.concept.music.service.PeqFilterType { *; }
+-keep class com.concept.music.service.OfficialSoundEffectItem { *; }
+-keep enum com.concept.music.service.OfficialEffectSourceCategory { *; }
+-keep enum com.concept.music.service.SoundEffectSourceType { *; }
+-keep class com.concept.music.service.SavedCustomSoundEffect { *; }
 -keep enum com.concept.music.service.AudioFocusMode { *; }
 -keep enum com.concept.music.service.BluetoothDeviceCategory { *; }
 -keep class com.concept.music.ui.viewmodel.SavedPlayQueue { *; }

@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -74,6 +76,7 @@ import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
+import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptCyanAccentColor
@@ -81,8 +84,6 @@ import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun PlaylistToolbarSection(
@@ -207,28 +208,29 @@ private fun PlaylistSortPopupButton(
     onEnterCustomSort: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    val reducedMotion = LocalReducedMotionEnabled.current
     val cyanAccent = conceptCyanAccentColor()
 
     var showPopup by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
-    var isSelectingTransition by remember { mutableStateOf(false) }
     var displaySelectedMode by remember { mutableStateOf(sortMode) }
 
     LaunchedEffect(sortMode, showPopup) {
-        if (showPopup) {
-            isSelectingTransition = false
-        }
         if (!showPopup) {
             displaySelectedMode = sortMode
-            isSelectingTransition = false
         }
     }
 
     val isExpanded = showPopup && !isClosing
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 90)
+        } else {
+            ConceptMotion.expressiveSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "playlistSortArrowRotate"
     )
     val isAccentActive = sortMode != PlaylistSortMode.DEFAULT || isExpanded
@@ -298,7 +300,7 @@ private fun PlaylistSortPopupButton(
                     tint = buttonContentColor,
                     modifier = Modifier
                         .size(16.dp)
-                        .graphicsLayer { rotationZ = arrowRotation }
+                        .graphicsLayer { rotationZ = arrowRotationState.value }
                 )
             }
         }
@@ -307,7 +309,6 @@ private fun PlaylistSortPopupButton(
             expanded = showPopup,
             onDismissRequest = {
                 showPopup = false
-                isSelectingTransition = false
             },
             width = if (canCustomSortTracks) 168.dp else 148.dp,
             alignment = Alignment.TopEnd,
@@ -319,9 +320,13 @@ private fun PlaylistSortPopupButton(
             val modes = PlaylistSortMode.entries
             val rowHeight = 40.dp
             val selectedIdx = modes.indexOf(displaySelectedMode).coerceAtLeast(0)
-            val highlightOffsetY by animateDpAsState(
+            val highlightOffsetYState = animateDpAsState(
                 targetValue = rowHeight * selectedIdx,
-                animationSpec = ConceptMotion.expressiveSpring(),
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 80)
+                } else {
+                    ConceptMotion.expressiveSpring(visibilityThreshold = 0.5.dp)
+                },
                 label = "playlistSortHighlightSlide"
             )
 
@@ -331,10 +336,10 @@ private fun PlaylistSortPopupButton(
                     .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // 底层流体滑动高亮胶囊：选中切换时弹簧顺滑滑至目标行
+                    // 底层流体滑动高亮胶囊：延迟至布局阶段读取位移，避免动画期重组
                     Box(
                         modifier = Modifier
-                            .offset(y = highlightOffsetY)
+                            .offset { IntOffset(0, highlightOffsetYState.value.roundToPx()) }
                             .fillMaxWidth()
                             .height(rowHeight)
                             .clip(RoundedCornerShape(12.dp))
@@ -346,12 +351,12 @@ private fun PlaylistSortPopupButton(
                             val isSelected = mode == displaySelectedMode
                             val itemColor by animateColorAsState(
                                 targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurface,
-                                animationSpec = tween(180),
+                                animationSpec = tween(if (reducedMotion) 80 else 180),
                                 label = "sortOptionColor_${mode.name}"
                             )
                             val iconTint by animateColorAsState(
                                 targetValue = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                animationSpec = tween(180),
+                                animationSpec = tween(if (reducedMotion) 80 else 180),
                                 label = "sortOptionIcon_${mode.name}"
                             )
                             Row(
@@ -360,21 +365,17 @@ private fun PlaylistSortPopupButton(
                                     .height(rowHeight)
                                     .clip(RoundedCornerShape(12.dp))
                                     .softClickable(
-                                        enabled = !isClosing && !isSelectingTransition,
+                                        enabled = !isClosing,
                                         pressScale = 0.97f
                                     ) {
-                                        if (isSelectingTransition || isClosing) return@softClickable
-                                        isSelectingTransition = true
+                                        if (isClosing) return@softClickable
                                         val changed = mode != displaySelectedMode
                                         if (changed) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             displaySelectedMode = mode
                                             onSortModeChange(mode)
                                         }
-                                        scope.launch {
-                                            delay(if (changed) 145L else 45L)
-                                            requestAnimatedDismiss(null)
-                                        }
+                                        requestAnimatedDismiss(null)
                                     }
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -397,14 +398,24 @@ private fun PlaylistSortPopupButton(
                                 )
                                 AnimatedVisibility(
                                     visible = isSelected,
-                                    enter = scaleIn(
-                                        initialScale = 0.45f,
-                                        animationSpec = ConceptMotion.expressiveSpring()
-                                    ) + fadeIn(tween(150)),
-                                    exit = scaleOut(
-                                        targetScale = 0.55f,
-                                        animationSpec = tween(110)
-                                    ) + fadeOut(tween(100))
+                                    enter = if (reducedMotion) {
+                                        fadeIn(tween(80))
+                                    } else {
+                                        scaleIn(
+                                            initialScale = 0.45f,
+                                            animationSpec = ConceptMotion.expressiveSpring(
+                                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                            )
+                                        ) + fadeIn(tween(150))
+                                    },
+                                    exit = if (reducedMotion) {
+                                        fadeOut(tween(70))
+                                    } else {
+                                        scaleOut(
+                                            targetScale = 0.55f,
+                                            animationSpec = tween(110)
+                                        ) + fadeOut(tween(100))
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
@@ -430,7 +441,7 @@ private fun PlaylistSortPopupButton(
                             .clip(RoundedCornerShape(12.dp))
                             .background(cyanAccent.copy(alpha = 0.10f))
                             .softClickable(
-                                enabled = !isClosing && !isSelectingTransition,
+                                enabled = !isClosing,
                                 pressScale = 0.97f
                             ) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -506,9 +517,16 @@ internal fun PlaylistHeroActionDock(
             ) {
                 if (isExternal && playlist != null) {
                     val isFavorite = playlist.isFavorite
-                    val favScale by animateFloatAsState(
-                        targetValue = if (isFavorite) 1.03f else 1f,
-                        animationSpec = ConceptMotion.expressiveSpring(),
+                    val reducedMotion = LocalReducedMotionEnabled.current
+                    val favScaleState = animateFloatAsState(
+                        targetValue = if (isFavorite && !reducedMotion) 1.03f else 1f,
+                        animationSpec = if (reducedMotion) {
+                            tween(durationMillis = 80)
+                        } else {
+                            ConceptMotion.expressiveSpring(
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                            )
+                        },
                         label = "playlistDockCollectScale"
                     )
                     DetailSoftFlankPillButton(
@@ -530,8 +548,9 @@ internal fun PlaylistHeroActionDock(
                         modifier = Modifier
                             .widthIn(min = 84.dp, max = 104.dp)
                             .graphicsLayer {
-                                scaleX = favScale
-                                scaleY = favScale
+                                val s = favScaleState.value
+                                scaleX = s
+                                scaleY = s
                             }
                     )
                 } else {
@@ -680,10 +699,9 @@ internal fun PlaylistImmersiveHeaderCard(
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
     val reducedMotion = LocalReducedMotionEnabled.current
+    val adaptiveInfo = LocalConceptAdaptiveInfo.current
     var showIntroPopup by remember(playlist?.id) { mutableStateOf(false) }
 
-    val accentColor = palette.dominant.value
-    val secondaryAccentColor = palette.secondary.value
     val localCoverFile = remember(effectiveCoverUrl) {
         PlaylistCoverOverrideRepository.resolveVerifiedManagedCoverFile(context, effectiveCoverUrl)
     }
@@ -691,13 +709,16 @@ internal fun PlaylistImmersiveHeaderCard(
         localCoverFile?.let { file ->
             coil.request.ImageRequest.Builder(context)
                 .data(file)
+                .memoryCacheKey("playlist_local_cover_${file.absolutePath}_${file.lastModified()}_720")
                 .size(720, 720)
                 .precision(coil.size.Precision.INEXACT)
+                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                 .crossfade(false)
                 .build()
         }
     }
     val coverZoneHeight = statusBarTopDp + 258.dp
+    val introPopupWidth = minOf(304.dp, (adaptiveInfo.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
     val creatorLabel = remember(playlist?.creatorName, isCustomCreated) {
         val raw = playlist?.creatorName?.trim().orEmpty()
         when {
@@ -742,15 +763,12 @@ internal fun PlaylistImmersiveHeaderCard(
                 sizePx = 720,
                 targetCdnSize = "480"
             )
+            // 外层固定不平移的 DstIn 溶边蒙版盒：封面内部做视差下移时底部永远无缝柔化归零，杜绝水平硬切缝
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.Offscreen
-                        if (!reducedMotion) {
-                            val scrollPx = scrollOffsetProvider().coerceAtLeast(0).toFloat()
-                            translationY = (scrollPx * 0.32f).coerceAtMost(140f)
-                        }
                     }
                     .drawWithContent {
                         drawContent()
@@ -770,34 +788,48 @@ internal fun PlaylistImmersiveHeaderCard(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (heroCoverModel != null) {
-                    AsyncImage(
-                        model = heroCoverModel,
-                        contentDescription = playlist?.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        accentColor.copy(alpha = 0.85f),
-                                        secondaryAccentColor.copy(alpha = 0.65f),
-                                        ConceptPrimaryDark.copy(alpha = 0.78f)
-                                    )
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(64.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (!reducedMotion) {
+                                val scrollPx = scrollOffsetProvider().coerceAtLeast(0).toFloat()
+                                translationY = (scrollPx * 0.32f).coerceAtMost(140f)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (heroCoverModel != null) {
+                        AsyncImage(
+                            model = heroCoverModel,
+                            contentDescription = playlist?.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                palette.dominant.value.copy(alpha = 0.85f),
+                                                palette.secondary.value.copy(alpha = 0.65f),
+                                                ConceptPrimaryDark.copy(alpha = 0.78f)
+                                            )
+                                        )
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.size(64.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -822,7 +854,9 @@ internal fun PlaylistImmersiveHeaderCard(
             )
         }
 
-        // 2. 封面下方居中标题、创建者与定宽弹窗简介
+        // 2. 封面下方居中标题、创建者与定宽弹窗简介（将色板动画色读取收拢到局部区域）
+        val accentColor = palette.dominant.value
+        val secondaryAccentColor = palette.secondary.value
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -905,7 +939,7 @@ internal fun PlaylistImmersiveHeaderCard(
                         introText = introText,
                         accentColor = accentColor,
                         anchorOffsetY = 30.dp,
-                        popupWidth = 304.dp,
+                        popupWidth = introPopupWidth,
                         onDismiss = { showIntroPopup = false }
                     )
                 }
@@ -1023,6 +1057,7 @@ private fun SpecialEditorialPeekPlate(
     dimAlpha: Float,
     fallbackAlpha: Float,
     isDark: Boolean,
+    contentAlphaProvider: () -> Float = { 1f },
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -1034,70 +1069,81 @@ private fun SpecialEditorialPeekPlate(
         )
     } else null
 
+    // 外层仅负责空间位置与同帧衰减柔影，绝不施加 alpha < 1f 避免触发离屏 FBO 裁切柔影
     Box(
         modifier = modifier
             .conceptSoftPopupShadow(
                 cornerRadius = cornerRadius,
                 isDark = isDark,
-                ambientAlphaMultiplier = 0.72f
-            )
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        accentColor.copy(alpha = fallbackAlpha),
-                        secondaryAccentColor.copy(alpha = fallbackAlpha * 0.68f)
-                    )
-                )
+                ambientAlphaMultiplier = 0.72f,
+                progressProvider = contentAlphaProvider
             )
     ) {
-        if (peekModel != null) {
-            AsyncImage(
-                model = peekModel,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            color = if (isDark) {
-                                Color(0xFF0C1018).copy(alpha = dimAlpha)
-                            } else {
-                                Color.White.copy(alpha = dimAlpha * 0.72f)
-                            }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = contentAlphaProvider().coerceIn(0f, 1f)
+                }
+                .clip(shape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = fallbackAlpha),
+                            secondaryAccentColor.copy(alpha = fallbackAlpha * 0.68f)
                         )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.20f else 0.34f),
-                                    Color.Transparent
+                    )
+                )
+        ) {
+            if (peekModel != null) {
+                AsyncImage(
+                    model = peekModel,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Low,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                color = if (isDark) {
+                                    Color(0xFF0C1018).copy(alpha = dimAlpha)
+                                } else {
+                                    Color.White.copy(alpha = dimAlpha * 0.72f)
+                                }
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (isDark) 0.20f else 0.34f),
+                                        Color.Transparent
+                                    ),
+                                    startY = 0f,
+                                    endY = 2.dp.toPx()
                                 ),
-                                startY = 0f,
-                                endY = 2.dp.toPx()
-                            ),
-                            size = Size(size.width, 2.dp.toPx())
-                        )
-                    }
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.22f else 0.36f),
-                                    Color.Transparent
+                                size = Size(size.width, 2.dp.toPx())
+                            )
+                        }
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (isDark) 0.22f else 0.36f),
+                                        Color.Transparent
+                                    ),
+                                    startY = 0f,
+                                    endY = 2.5.dp.toPx()
                                 ),
-                                startY = 0f,
-                                endY = 2.5.dp.toPx()
-                            ),
-                            size = Size(size.width, 2.5.dp.toPx())
-                        )
-                    }
-            )
+                                size = Size(size.width, 2.5.dp.toPx())
+                            )
+                        }
+                )
+            }
         }
     }
 }
@@ -1174,6 +1220,10 @@ internal fun SpecialPlaylistEditorialArtwork(
                 dimAlpha = 0.44f,
                 fallbackAlpha = if (isDark) 0.26f else 0.20f,
                 isDark = isDark,
+                contentAlphaProvider = {
+                    if (reducedMotion) 1f
+                    else 1f - 0.28f * (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .size(backSize)
@@ -1184,7 +1234,6 @@ internal fun SpecialPlaylistEditorialArtwork(
                             val s = 1f - 0.05f * t
                             scaleX = s
                             scaleY = s
-                            alpha = 1f - 0.28f * t
                         }
                     }
             )
@@ -1199,6 +1248,10 @@ internal fun SpecialPlaylistEditorialArtwork(
                 dimAlpha = 0.24f,
                 fallbackAlpha = if (isDark) 0.40f else 0.30f,
                 isDark = isDark,
+                contentAlphaProvider = {
+                    if (reducedMotion) 1f
+                    else 1f - 0.20f * (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = 10.dp)
@@ -1210,7 +1263,6 @@ internal fun SpecialPlaylistEditorialArtwork(
                             val s = 1f - 0.05f * t
                             scaleX = s
                             scaleY = s
-                            alpha = 1f - 0.20f * t
                         }
                     }
             )
@@ -1227,6 +1279,10 @@ internal fun SpecialPlaylistEditorialArtwork(
                 dimAlpha = 0.34f,
                 fallbackAlpha = if (isDark) 0.32f else 0.24f,
                 isDark = isDark,
+                contentAlphaProvider = {
+                    if (reducedMotion) 1f
+                    else 1f - 0.26f * (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(sideSize)
@@ -1236,7 +1292,6 @@ internal fun SpecialPlaylistEditorialArtwork(
                         val s = 1f - 0.06f * t
                         scaleX = s
                         scaleY = s
-                        alpha = 1f - 0.26f * t
                     }
             )
 
@@ -1248,6 +1303,10 @@ internal fun SpecialPlaylistEditorialArtwork(
                 dimAlpha = 0.34f,
                 fallbackAlpha = if (isDark) 0.28f else 0.20f,
                 isDark = isDark,
+                contentAlphaProvider = {
+                    if (reducedMotion) 1f
+                    else 1f - 0.26f * (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(sideSize)
@@ -1257,12 +1316,11 @@ internal fun SpecialPlaylistEditorialArtwork(
                         val s = 1f - 0.06f * t
                         scaleX = s
                         scaleY = s
-                        alpha = 1f - 0.26f * t
                     }
             )
         }
 
-        // 前景核心主封面（与点击高清预览 100% 同源，保持纯净画面叠加轻量晶体高光）
+        // 前景核心主封面（外层仅缩放 + 同帧柔影，内容内层施加 alpha 渐隐，彻底根治滚动 1px 柔影硬切）
         Box(
             modifier = Modifier
                 .align(if (isLikedPlaylist) Alignment.BottomCenter else Alignment.Center)
@@ -1274,22 +1332,37 @@ internal fun SpecialPlaylistEditorialArtwork(
                         val s = 1f - 0.06f * t
                         scaleX = s
                         scaleY = s
-                        alpha = 1f - 0.14f * t
                     }
                 }
                 .conceptSoftPopupShadow(
                     cornerRadius = SPECIAL_EDITORIAL_CORNER,
                     isDark = isDark,
-                    ambientAlphaMultiplier = 1.28f
+                    ambientAlphaMultiplier = 1.28f,
+                    progressProvider = {
+                        if (reducedMotion) 1f
+                        else 1f - 0.14f * (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                    }
                 )
-                .clip(SPECIAL_EDITORIAL_SHAPE)
                 .softCardClickable(
                     shape = SPECIAL_EDITORIAL_SHAPE,
                     enabled = canClick,
+                    clip = false,
                     onClick = onClick
                 ),
             contentAlignment = Alignment.Center
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (!reducedMotion) {
+                            val t = (scrollOffsetProvider().coerceIn(0, 420) / 420f).coerceIn(0f, 1f)
+                            alpha = 1f - 0.14f * t
+                        }
+                    }
+                    .clip(SPECIAL_EDITORIAL_SHAPE),
+                contentAlignment = Alignment.Center
+            ) {
             // 基底流体渐变画布（加载瞬态过渡 & 空歌单时的精美默认封面，配色与「播放全部」按钮 100% 同源）
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
@@ -1430,6 +1503,7 @@ internal fun SpecialPlaylistEditorialArtwork(
                         }
                 )
             }
+            }
         }
     }
 }
@@ -1568,7 +1642,9 @@ internal fun PlaylistSideHeroPane(
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val adaptiveInfo = LocalConceptAdaptiveInfo.current
     var showIntroPopup by remember(playlist?.id) { mutableStateOf(false) }
+    val sideIntroPopupWidth = minOf(272.dp, (adaptiveInfo.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
     val isLikedPlaylist = playlist?.id == "like" || playlist?.isLiked == true
     val isHistoryPlaylist = playlist?.id == "history"
     val isOrdinaryPlaylist = !isLikedPlaylist && !isHistoryPlaylist
@@ -1590,8 +1666,10 @@ internal fun PlaylistSideHeroPane(
         localCoverFile?.let { file ->
             coil.request.ImageRequest.Builder(context)
                 .data(file)
+                .memoryCacheKey("playlist_local_cover_${file.absolutePath}_${file.lastModified()}_280")
                 .size(280, 280)
                 .precision(coil.size.Precision.INEXACT)
+                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
                 .crossfade(false)
                 .build()
         }
@@ -1764,7 +1842,7 @@ internal fun PlaylistSideHeroPane(
                             introText = playlist.description,
                             accentColor = accentColor,
                             anchorOffsetY = 30.dp,
-                            popupWidth = 272.dp,
+                            popupWidth = sideIntroPopupWidth,
                             onDismiss = { showIntroPopup = false }
                         )
                     }

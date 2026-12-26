@@ -15,6 +15,7 @@ import com.concept.music.data.kugou.fetchHotOfficialEarphoneEffects
 import com.concept.music.data.vip.VipManager
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,8 +26,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
@@ -58,62 +61,99 @@ object AudioEffectManager {
     val dspConfigVersion = AtomicLong(1L)
 
     /**
+     * 不可变官方 `.irs` 脉冲响应活跃资产包：
+     * - 将 `effectId`、`ParsedImpulseResponse` 与最多 2 个采样率槽位的预计算半谱打包为单一原子引用，
+     *   消除双 Deck 异采样率交叉淡入淡出时的预计算任务互掐及切换瞬间的撕裂发布。
+     */
+    internal class ActiveIrBundle(
+        val effectId: String,
+        val impulseResponse: ParsedImpulseResponse,
+        val spectraByRate: Map<Int, PrecomputedIrSpectra> = emptyMap()
+    )
+
+    @Volatile
+    internal var activeIrBundle: ActiveIrBundle? = null
+        private set
+
+    /**
      * 官方 `.irs` / `.wav` 脉冲响应活跃资产快照（仅在 `activeSourceType == OFFICIAL_ONLINE` 且存在真实 `.irs` 时驻留内存）
      */
-    @Volatile
-    var activeImpulseResponse: ParsedImpulseResponse? = null
-        private set
+    val activeImpulseResponse: ParsedImpulseResponse?
+        get() = activeIrBundle?.impulseResponse
 
-    @Volatile
-    var activeImpulseResponseId: String = ""
-        private set
-
-    @Volatile
-    internal var activePrecomputedIrSpectra: PrecomputedIrSpectra? = null
-        private set
+    val activeImpulseResponseId: String
+        get() = activeIrBundle?.effectId.orEmpty()
 
     @Volatile
     private var lastKnownOutputSampleRateHz: Int = 48_000
 
-    @Volatile
-    private var irPrecomputeJob: Job? = null
-
-    @Volatile
-    private var irPrecomputeInFlightKey: String = ""
+    private val irPrecomputeLock = Any()
+    private val irPrecomputeJobs = HashMap<String, Job>(4)
 
     private val dspComputeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val prefsPersistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "breeze-dsp-prefs-persist").apply { isDaemon = true }
+    }
+    private val persistSeq = AtomicLong(0L)
+    private val officialAssetLoadGen = AtomicLong(0L)
+
+    @Volatile
+    private var communityLoadJob: Job? = null
 
     val irsAssetVersion = AtomicLong(0L)
 
     internal fun getPrecomputedIrSpectra(irId: String, sampleRateHz: Int): PrecomputedIrSpectra? {
         val sr = sampleRateHz.coerceIn(8_000, 384_000)
         lastKnownOutputSampleRateHz = sr
-        val cur = activePrecomputedIrSpectra ?: return null
-        return if (cur.irId == irId && cur.sampleRateHz == sr) cur else null
+        val bundle = activeIrBundle ?: return null
+        if (bundle.effectId != irId) return null
+        return bundle.spectraByRate[sr]
     }
 
     internal fun requestPrecomputeActiveIrForSampleRate(sampleRateHz: Int) {
         val sr = sampleRateHz.coerceIn(8_000, 384_000)
         lastKnownOutputSampleRateHz = sr
-        val ir = activeImpulseResponse ?: return
-        val irId = activeImpulseResponseId
-        if (irId.isBlank()) return
-        val existing = activePrecomputedIrSpectra
-        if (existing != null && existing.irId == irId && existing.sampleRateHz == sr) return
+        val bundle = activeIrBundle ?: return
+        val irId = bundle.effectId
+        val ir = bundle.impulseResponse
+        if (irId.isBlank() || bundle.spectraByRate.containsKey(sr)) return
         val reqKey = "${irId}_$sr"
-        if (irPrecomputeInFlightKey == reqKey && irPrecomputeJob?.isActive == true) return
-        irPrecomputeInFlightKey = reqKey
-        irPrecomputeJob?.cancel()
-        irPrecomputeJob = dspComputeScope.launch {
-            val computed = runCatching {
-                PartitionedFftConvolver.precompute(irId, ir, sr)
-            }.getOrNull()
-            if (computed != null && activeImpulseResponseId == irId && activeImpulseResponse === ir) {
-                activePrecomputedIrSpectra = computed
-                irsAssetVersion.incrementAndGet()
-            }
-            if (irPrecomputeInFlightKey == reqKey) {
-                irPrecomputeInFlightKey = ""
+        synchronized(irPrecomputeLock) {
+            if (irPrecomputeJobs[reqKey]?.isActive == true) return
+            // 仅保留与当前 irId 相关的在途任务，支持双 Deck 异采样率并发预计算互不打架
+            val staleKeys = irPrecomputeJobs.keys.filter { !it.startsWith("${irId}_") }
+            staleKeys.forEach { k -> irPrecomputeJobs.remove(k)?.cancel() }
+            irPrecomputeJobs[reqKey] = dspComputeScope.launch {
+                try {
+                    val computed = runCatching {
+                        PartitionedFftConvolver.precompute(irId, ir, sr)
+                    }.getOrNull()
+                    if (computed != null) {
+                        var updated = false
+                        synchronized(irPrecomputeLock) {
+                            val curBundle = activeIrBundle
+                            if (curBundle != null && curBundle.effectId == irId && curBundle.impulseResponse === ir) {
+                                val nextMap = LinkedHashMap<Int, PrecomputedIrSpectra>(3)
+                                curBundle.spectraByRate.forEach { (k, v) -> nextMap[k] = v }
+                                nextMap[sr] = computed
+                                // 最多保留最近 2 个活跃采样率（覆盖双 Deck 异采样率交叉），控制内存有界
+                                while (nextMap.size > 2) {
+                                    val oldestKey = nextMap.keys.firstOrNull { it != sr } ?: break
+                                    nextMap.remove(oldestKey)
+                                }
+                                activeIrBundle = ActiveIrBundle(irId, ir, nextMap)
+                                updated = true
+                            }
+                        }
+                        if (updated) {
+                            irsAssetVersion.incrementAndGet()
+                        }
+                    }
+                } finally {
+                    synchronized(irPrecomputeLock) {
+                        irPrecomputeJobs.remove(reqKey)
+                    }
+                }
             }
         }
     }
@@ -123,6 +163,46 @@ object AudioEffectManager {
 
     @Volatile
     private var officialAssetLoadJob: Job? = null
+
+    private fun cancelPendingOfficialAssetLoad(clearLoadingUi: Boolean = true) {
+        officialAssetLoadGen.incrementAndGet()
+        officialAssetLoadJob?.cancel()
+        officialAssetLoadJob = null
+        if (clearLoadingUi && _state.value.loadingOfficialAssetId != null) {
+            _state.update { it.copy(loadingOfficialAssetId = null) }
+        }
+    }
+
+    /**
+     * 系统内存压力回调钩子（接入 `ConceptMusicApp.onTrimMemory` / `onLowMemory`）：
+     * - 显著内存压力下释放可重新拉取的在线音效目录（社区广场列表与各品牌型号缓存）；
+     * - 若当前未启用音效或非官方 `.irs` 激活态，同步释放闲置脉冲响应与预计算频谱。
+     */
+    fun trimMemoryCaches(fullTrim: Boolean) {
+        val st = _state.value
+        val irNeeded = st.isEnabled && st.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && st.activeOfficialEffect != null
+        if (!irNeeded && activeIrBundle != null) {
+            clearActiveImpulseResponseInternal()
+        }
+        if (fullTrim) {
+            communityLoadJob?.cancel()
+            communityLoadJob = null
+            _state.update { cur ->
+                if (cur.communityEffects.isEmpty() && cur.earphoneModelsByBrand.isEmpty()) {
+                    cur
+                } else {
+                    cur.copy(
+                        communityEffects = emptyList(),
+                        communityPage = 0,
+                        communityHasMore = true,
+                        loadingCommunityEffects = false,
+                        earphoneModelsByBrand = emptyMap(),
+                        loadingEarphoneBrandId = null
+                    )
+                }
+            }
+        }
+    }
 
     private const val MAX_SAVED_CUSTOM_EFFECTS = 12
     private const val MAX_FAVORITE_OFFICIAL_EFFECTS = 60
@@ -252,7 +332,10 @@ object AudioEffectManager {
         if (!shouldReset && !cur.communityHasMore) return
 
         val nextPage = if (shouldReset) 1 else cur.communityPage + 1
-        ioScope.launch {
+        if (shouldReset) {
+            communityLoadJob?.cancel()
+        }
+        val launched = ioScope.launch {
             _state.update {
                 it.copy(
                     communitySort = sort,
@@ -260,9 +343,14 @@ object AudioEffectManager {
                     officialAssetError = null
                 )
             }
-            val (total, items) = runCatching {
+            val (total, rawItems) = try {
                 VipManager.music.fetchCommunitySoundEffects(page = nextPage, pageSize = 30, sort = sort)
-            }.getOrDefault(0 to emptyList())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                0 to emptyList()
+            }
+            val items = rawItems.distinctBy { it.effectId }
 
             _state.update { stateNow ->
                 if (stateNow.communitySort != sort) {
@@ -285,6 +373,7 @@ object AudioEffectManager {
                 }
             }
         }
+        communityLoadJob = launched
     }
 
     /**
@@ -307,10 +396,12 @@ object AudioEffectManager {
             }.getOrDefault(Triple(null, emptyList(), emptyList()))
 
             _state.update { st ->
+                val uniqueHot = hotModels.distinctBy { it.effectId }
+                val uniqueBrands = brands.distinctBy { it.brandId }
                 st.copy(
                     commonEarphoneEffect = commonItem ?: st.commonEarphoneEffect,
-                    hotEarphoneEffects = if (hotModels.isNotEmpty()) hotModels else st.hotEarphoneEffects,
-                    hotEarphoneBrands = if (brands.isNotEmpty()) brands else st.hotEarphoneBrands,
+                    hotEarphoneEffects = if (uniqueHot.isNotEmpty()) uniqueHot else st.hotEarphoneEffects,
+                    hotEarphoneBrands = if (uniqueBrands.isNotEmpty()) uniqueBrands else st.hotEarphoneBrands,
                     loadingEarphoneCatalog = false
                 )
             }
@@ -354,13 +445,13 @@ object AudioEffectManager {
     }
 
     private fun clearActiveImpulseResponseInternal() {
-        val hadIr = activeImpulseResponse != null || activeImpulseResponseId.isNotEmpty() || activePrecomputedIrSpectra != null
-        irPrecomputeJob?.cancel()
-        irPrecomputeJob = null
-        irPrecomputeInFlightKey = ""
-        activeImpulseResponse = null
-        activeImpulseResponseId = ""
-        activePrecomputedIrSpectra = null
+        val hadIr: Boolean
+        synchronized(irPrecomputeLock) {
+            hadIr = activeIrBundle != null
+            irPrecomputeJobs.values.forEach { it.cancel() }
+            irPrecomputeJobs.clear()
+            activeIrBundle = null
+        }
         activeOfficialVpfBaseline = null
         if (hadIr) {
             irsAssetVersion.incrementAndGet()
@@ -372,6 +463,7 @@ object AudioEffectManager {
      */
     fun selectOfficialEffect(context: Context?, item: OfficialSoundEffectItem) {
         val resolvedCtx = context?.applicationContext ?: appContext
+        val myGen = officialAssetLoadGen.incrementAndGet()
         officialAssetLoadJob?.cancel()
         _state.update {
             it.copy(
@@ -380,22 +472,40 @@ object AudioEffectManager {
             )
         }
         officialAssetLoadJob = ioScope.launch {
-            val loaded = OfficialEffectAssetStore.loadOfficialAsset(
-                context = resolvedCtx,
-                effectId = item.effectId,
-                irsUrls = item.irsUrls,
-                vpfUrls = item.vpfUrls
-            )
+            val loaded = try {
+                OfficialEffectAssetStore.loadOfficialAsset(
+                    context = resolvedCtx,
+                    effectId = item.effectId,
+                    irsUrls = item.irsUrls,
+                    vpfUrls = item.vpfUrls
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            // 严格代际与取消守卫：若加载期间用户关闭总开关或切至其它音效/自制 EQ，彻底丢弃过期结果杜绝“幽灵回跳”
+            if (!isActive || officialAssetLoadGen.get() != myGen || _state.value.loadingOfficialAssetId != item.effectId) {
+                return@launch
+            }
             if (loaded == null || !loaded.hasPlayablePayload) {
                 _state.update { st ->
-                    st.copy(
+                    if (officialAssetLoadGen.get() != myGen) st
+                    else st.copy(
                         loadingOfficialAssetId = if (st.loadingOfficialAssetId == item.effectId) null else st.loadingOfficialAssetId,
                         officialAssetError = "音效「${item.name}」加载失败，请检查网络后重试"
                     )
                 }
                 return@launch
             }
-            applyLoadedOfficialEffectInternal(item, loaded, persist = true)
+            // 在后台线程预先完成主采样率半谱预计算，避免阻塞主线程并在原子发布前就绪
+            val precomputed = loaded.impulseResponse?.let { ir ->
+                runCatching { PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz) }.getOrNull()
+            }
+            if (!isActive || officialAssetLoadGen.get() != myGen || _state.value.loadingOfficialAssetId != item.effectId) {
+                return@launch
+            }
+            applyLoadedOfficialEffectInternal(item, loaded, persist = true, precomputedSpectra = precomputed)
         }
     }
 
@@ -403,41 +513,44 @@ object AudioEffectManager {
         item: OfficialSoundEffectItem,
         asset: LoadedOfficialEffectAsset
     ) {
-        applyLoadedOfficialEffectInternal(item, asset, persist = false)
+        val precomputed = asset.impulseResponse?.let { ir ->
+            runCatching { PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz) }.getOrNull()
+        }
+        applyLoadedOfficialEffectInternal(item, asset, persist = false, precomputedSpectra = precomputed)
     }
 
     private fun applyLoadedOfficialEffectInternal(
         item: OfficialSoundEffectItem,
         asset: LoadedOfficialEffectAsset,
-        persist: Boolean
+        persist: Boolean,
+        precomputedSpectra: PrecomputedIrSpectra? = null
     ) {
         val ir = asset.impulseResponse
         val vpf = asset.vpfProfile
-        if (ir != null) {
-            irPrecomputeJob?.cancel()
-            irPrecomputeJob = null
-            irPrecomputeInFlightKey = ""
-            activeImpulseResponse = ir
-            activeImpulseResponseId = item.effectId
-            activePrecomputedIrSpectra = runCatching {
+        val spectraReady = if (ir != null) {
+            precomputedSpectra ?: runCatching {
                 PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz)
             }.getOrNull()
-            activeOfficialVpfBaseline = null
-            irsAssetVersion.incrementAndGet()
-        } else {
-            irPrecomputeJob?.cancel()
-            irPrecomputeJob = null
-            irPrecomputeInFlightKey = ""
-            activeImpulseResponse = null
-            activeImpulseResponseId = ""
-            activePrecomputedIrSpectra = null
-            activeOfficialVpfBaseline = vpf
-            irsAssetVersion.incrementAndGet()
-        }
+        } else null
 
         lastActivePresetBeforeDisable = EffectPreset.CUSTOM
         lastActiveSourceTypeBeforeDisable = SoundEffectSourceType.OFFICIAL_ONLINE
         hasPreservedStateBeforeDisable = false
+
+        // 1. 先原子更新不可变 IR 包（尚未递增版本号），紧接着更新 _state，最后统一递增版本哨兵，
+        //    确保音频线程读取到的 (activeIrBundle, _state) 始终 100% 同源匹配、绝不出现中间撕裂态销毁卷积器。
+        synchronized(irPrecomputeLock) {
+            irPrecomputeJobs.values.forEach { it.cancel() }
+            irPrecomputeJobs.clear()
+            activeIrBundle = if (ir != null) {
+                ActiveIrBundle(
+                    effectId = item.effectId,
+                    impulseResponse = ir,
+                    spectraByRate = if (spectraReady != null) mapOf(spectraReady.sampleRateHz to spectraReady) else emptyMap()
+                )
+            } else null
+        }
+        activeOfficialVpfBaseline = if (ir == null) vpf else null
 
         _state.update { cur ->
             if (ir != null) {
@@ -477,7 +590,8 @@ object AudioEffectManager {
                     highPassCutoffHz = 0,
                     lowPassCutoffHz = 20000,
                     loadingOfficialAssetId = if (cur.loadingOfficialAssetId == item.effectId) null else cur.loadingOfficialAssetId,
-                    officialAssetError = null
+                    officialAssetError = null,
+                    activeIrsLoadedEffectId = item.effectId
                 )
             } else {
                 val p = vpf!!
@@ -517,10 +631,12 @@ object AudioEffectManager {
                     highPassCutoffHz = 0,
                     lowPassCutoffHz = 20000,
                     loadingOfficialAssetId = if (cur.loadingOfficialAssetId == item.effectId) null else cur.loadingOfficialAssetId,
-                    officialAssetError = null
+                    officialAssetError = null,
+                    activeIrsLoadedEffectId = ""
                 )
             }
         }
+        irsAssetVersion.incrementAndGet()
         applyCurrentState()
         if (persist) {
             saveToPrefs(immediate = true)
@@ -827,6 +943,7 @@ object AudioEffectManager {
     fun saveNamedCustomEffect(name: String, overwriteId: String? = null): SavedCustomSoundEffect {
         val trimmed = name.trim().take(24)
         var savedItem: SavedCustomSoundEffect? = null
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         lastActivePresetBeforeDisable = EffectPreset.CUSTOM
         lastActiveSourceTypeBeforeDisable = SoundEffectSourceType.CUSTOM_EQ
@@ -855,6 +972,8 @@ object AudioEffectManager {
                 activeSourceType = SoundEffectSourceType.CUSTOM_EQ,
                 activeOfficialEffect = null,
                 activeCustomEffectId = created.id,
+                loadingOfficialAssetId = null,
+                activeIrsLoadedEffectId = "",
                 savedCustomEffects = updatedList,
                 customPeqSlots = syncLegacySlotsFromSavedEffects(updatedList, cur.customPeqSlots)
             )
@@ -866,6 +985,7 @@ object AudioEffectManager {
 
     fun loadSavedCustomEffect(id: String): Boolean {
         val target = _state.value.savedCustomEffects.firstOrNull { it.id == id } ?: return false
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         lastActivePresetBeforeDisable = EffectPreset.CUSTOM
         lastActiveSourceTypeBeforeDisable = SoundEffectSourceType.CUSTOM_EQ
@@ -878,6 +998,8 @@ object AudioEffectManager {
                 activeSourceType = SoundEffectSourceType.CUSTOM_EQ,
                 activeOfficialEffect = null,
                 activeCustomEffectId = target.id,
+                loadingOfficialAssetId = null,
+                activeIrsLoadedEffectId = "",
                 isAbBypassActive = false,
                 isSoundFieldModified = false,
                 bassBoostStrength = 0,
@@ -1300,6 +1422,9 @@ object AudioEffectManager {
 
     fun setEnabled(enabled: Boolean) {
         if (!enabled) {
+            // 关闭总开关立即取消任何在途官方下载并释放驻留的 ~4.7MB 脉冲响应与预计算频谱（再次开启可从 20MB 磁盘 LRU 瞬时重载）
+            cancelPendingOfficialAssetLoad(clearLoadingUi = false)
+            clearActiveImpulseResponseInternal()
             _state.update { cur ->
                 if (cur.isEnabled && (cur.currentPreset != EffectPreset.OFF || cur.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE)) {
                     lastActivePresetBeforeDisable = if (cur.currentPreset != EffectPreset.OFF) cur.currentPreset else EffectPreset.CUSTOM
@@ -1309,7 +1434,9 @@ object AudioEffectManager {
                 cur.copy(
                     isEnabled = false,
                     currentPreset = EffectPreset.OFF,
-                    isAbBypassActive = false
+                    isAbBypassActive = false,
+                    loadingOfficialAssetId = null,
+                    activeIrsLoadedEffectId = ""
                 )
             }
             applyCurrentState()
@@ -1319,6 +1446,8 @@ object AudioEffectManager {
         var presetToApply: EffectPreset? = null
         var officialToReload: OfficialSoundEffectItem? = null
         _state.update { cur ->
+            presetToApply = null
+            officialToReload = null
             if (cur.activeOfficialEffect != null && lastActiveSourceTypeBeforeDisable == SoundEffectSourceType.OFFICIAL_ONLINE) {
                 hasPreservedStateBeforeDisable = false
                 if (activeImpulseResponse == null && activeOfficialVpfBaseline == null) {
@@ -1339,7 +1468,6 @@ object AudioEffectManager {
                 if (targetPreset == EffectPreset.CUSTOM || (cur.currentPreset == EffectPreset.OFF && hasPreservedStateBeforeDisable)) {
                     // 保护用户自定义 PEQ 与命名预设上的声场微调参数，关闭再开启总开关时不调用 setPreset 覆写任何微调
                     hasPreservedStateBeforeDisable = false
-                    presetToApply = null
                     cur.copy(
                         isEnabled = true,
                         currentPreset = targetPreset,
@@ -1352,7 +1480,6 @@ object AudioEffectManager {
                     presetToApply = targetPreset
                     cur
                 } else {
-                    presetToApply = null
                     cur.copy(isEnabled = true, currentPreset = targetPreset, isAbBypassActive = false)
                 }
             }
@@ -1370,7 +1497,7 @@ object AudioEffectManager {
     }
 
     fun setPreset(preset: EffectPreset) {
-        officialAssetLoadJob?.cancel()
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         if (preset != EffectPreset.OFF) {
             lastActivePresetBeforeDisable = preset
@@ -1394,6 +1521,7 @@ object AudioEffectManager {
                 isSoundFieldModified = false,
                 loadingOfficialAssetId = null,
                 officialAssetError = null,
+                activeIrsLoadedEffectId = "",
                 isAbBypassActive = false,
                 bassBoostStrength = p.bass,
                 bassPunchStrength = p.punch,
@@ -1427,6 +1555,7 @@ object AudioEffectManager {
      * 仅将 10 段参量均衡器 (PEQ) 与高/低通滤波器及前置增益归零，完全保留声场调音参数。
      */
     fun resetPeqOnly() {
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         _state.update { cur ->
             val nextPreset = if (cur.isEnabled) EffectPreset.CUSTOM else cur.currentPreset
@@ -1439,6 +1568,8 @@ object AudioEffectManager {
                 activeSourceType = if (cur.isEnabled) SoundEffectSourceType.CUSTOM_EQ else cur.activeSourceType,
                 activeOfficialEffect = null,
                 activeCustomEffectId = null,
+                loadingOfficialAssetId = null,
+                activeIrsLoadedEffectId = "",
                 bandLevels = List(5) { 0 },
                 tenBandLevels = List(10) { 0 },
                 tenBandQFactors = DEFAULT_TEN_BAND_Q,
@@ -1480,10 +1611,14 @@ object AudioEffectManager {
         }
     }
 
-    private fun switchToCustomEqWorkshop(cur: AudioEffectState): AudioEffectState {
+    private fun prepareSwitchToCustomEqWorkshop() {
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         lastActivePresetBeforeDisable = EffectPreset.CUSTOM
         lastActiveSourceTypeBeforeDisable = SoundEffectSourceType.CUSTOM_EQ
+    }
+
+    private fun switchToCustomEqWorkshop(cur: AudioEffectState): AudioEffectState {
         val keepCustomId = cur.activeSourceType == SoundEffectSourceType.CUSTOM_EQ
         return cur.copy(
             isEnabled = true,
@@ -1491,6 +1626,8 @@ object AudioEffectManager {
             activeSourceType = SoundEffectSourceType.CUSTOM_EQ,
             activeOfficialEffect = null,
             activeCustomEffectId = if (keepCustomId) cur.activeCustomEffectId else null,
+            loadingOfficialAssetId = null,
+            activeIrsLoadedEffectId = "",
             isAbBypassActive = false
         )
     }
@@ -1498,6 +1635,7 @@ object AudioEffectManager {
     fun setTenBandLevel(tenBandIndex: Int, levelMb: Int) {
         if (tenBandIndex !in 0 until 10) return
         val clamped = levelMb.coerceIn(-1000, 1000)
+        prepareSwitchToCustomEqWorkshop()
         _state.update { cur ->
             val currentTen = cur.tenBandLevels.toMutableList().let {
                 if (it.size == 10) it else defaultTenBandsForPreset(cur.currentPreset).toMutableList()
@@ -1523,6 +1661,7 @@ object AudioEffectManager {
         if (bandIndex !in 0 until 10) return
         val safeQ = if (qFactor.isFinite()) qFactor.coerceIn(0.30f, 8.00f) else 1.20f
         val quantizedQ = ((safeQ * 20f).toInt() / 20f).coerceIn(0.30f, 8.00f)
+        prepareSwitchToCustomEqWorkshop()
         _state.update { cur ->
             val qs = cur.tenBandQFactors.toMutableList().let {
                 if (it.size == 10) it else DEFAULT_TEN_BAND_Q.toMutableList()
@@ -1543,6 +1682,7 @@ object AudioEffectManager {
         val minFc = (defaultFc * 0.55f).coerceAtLeast(20f)
         val maxFc = (defaultFc * 1.80f).coerceAtMost(20000f)
         val safeFc = if (freqHz.isFinite()) freqHz.coerceIn(minFc, maxFc) else defaultFc
+        prepareSwitchToCustomEqWorkshop()
         _state.update { cur ->
             val freqs = cur.tenBandCenterHz.toMutableList().let {
                 if (it.size == 10) it else DEFAULT_TEN_BAND_HZ.toMutableList()
@@ -1559,6 +1699,7 @@ object AudioEffectManager {
 
     fun setTenBandFilterType(bandIndex: Int, filterType: PeqFilterType) {
         if (bandIndex !in 0 until 10) return
+        prepareSwitchToCustomEqWorkshop()
         _state.update { cur ->
             val types = cur.tenBandFilterTypes.toMutableList().let {
                 if (it.size == 10) it else DEFAULT_TEN_BAND_TYPES.toMutableList()
@@ -1606,6 +1747,7 @@ object AudioEffectManager {
 
     fun applyAudiophileTargetCurve(target: AudiophileTargetCurve) {
         val mappedFive = compressTenToFiveBands(target.tenBandMb)
+        prepareSwitchToCustomEqWorkshop()
         _state.update { cur ->
             switchToCustomEqWorkshop(cur).copy(
                 bandLevels = mappedFive,
@@ -1657,6 +1799,7 @@ object AudioEffectManager {
 
     fun loadCustomPeqSlot(slotIndex: Int): Boolean {
         var loaded = false
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
         clearActiveImpulseResponseInternal()
         _state.update { cur ->
             val slot = cur.customPeqSlots.firstOrNull { it.slotIndex == slotIndex }
@@ -1674,6 +1817,8 @@ object AudioEffectManager {
                     activeSourceType = SoundEffectSourceType.CUSTOM_EQ,
                     activeOfficialEffect = null,
                     activeCustomEffectId = "legacy_slot_$slotIndex",
+                    loadingOfficialAssetId = null,
+                    activeIrsLoadedEffectId = "",
                     isAbBypassActive = false,
                     bandLevels = mappedFive,
                     tenBandLevels = slot.tenBandLevels,
@@ -1870,8 +2015,9 @@ object AudioEffectManager {
     }
 
     internal fun resetForTest() {
-        officialAssetLoadJob?.cancel()
-        officialAssetLoadJob = null
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
+        communityLoadJob?.cancel()
+        communityLoadJob = null
         clearActiveImpulseResponseInternal()
         carCabinOverlay = CarCabinDspOverlay.Disabled
         usbExclusiveHardwareBypass = false
@@ -1950,15 +2096,56 @@ object AudioEffectManager {
         val safePreampDb = if (snapshot.preampDb.isFinite()) snapshot.preampDb.coerceIn(-12f, 12f) else 0f
         val safeChannelBalance = if (snapshot.channelBalance.isFinite()) snapshot.channelBalance.coerceIn(-1f, 1f) else 0f
 
-        if (restoredPreset != EffectPreset.OFF) {
-            lastActivePresetBeforeDisable = restoredPreset
+        val rawSourceName = (snapshot.activeSourceTypeName as String?)?.trim().orEmpty()
+        val restoredOfficial = runCatching {
+            val rawJson = (snapshot.activeOfficialEffectJson as String?)?.trim().orEmpty()
+            if (rawJson.isNotEmpty()) sanitizeOfficialEffectItem(gson.fromJson(rawJson, OfficialSoundEffectItem::class.java)) else null
+        }.getOrNull()
+        val restoredSource = runCatching {
+            if (rawSourceName.isNotEmpty()) SoundEffectSourceType.valueOf(rawSourceName) else null
+        }.getOrNull() ?: when {
+            restoredOfficial != null && restoredPreset == EffectPreset.CUSTOM -> SoundEffectSourceType.OFFICIAL_ONLINE
+            restoredPreset == EffectPreset.CUSTOM -> SoundEffectSourceType.CUSTOM_EQ
+            else -> SoundEffectSourceType.BUILTIN_PRESET
+        }
+        val effectiveSource = if (restoredSource == SoundEffectSourceType.OFFICIAL_ONLINE && restoredOfficial == null) {
+            SoundEffectSourceType.BUILTIN_PRESET
+        } else restoredSource
+        val restoredIrsWet = (snapshot.irsWetMix ?: DEFAULT_IRS_WET_MIX).coerceIn(0, 1000)
+        val restoredCustomId = (snapshot.activeCustomEffectId as String?)?.trim()?.takeIf { it.isNotEmpty() }
+
+        // 下车还原时先取消任何车内残留下载并清理车内可能切出的 `.irs` 卷积核，防止叠加污染日常预设
+        cancelPendingOfficialAssetLoad(clearLoadingUi = false)
+        val keepExistingIr = effectiveSource == SoundEffectSourceType.OFFICIAL_ONLINE &&
+            restoredOfficial != null &&
+            activeImpulseResponseId == restoredOfficial.effectId &&
+            activeImpulseResponse != null
+        if (!keepExistingIr) {
+            clearActiveImpulseResponseInternal()
+        }
+
+        if (restoredPreset != EffectPreset.OFF || effectiveSource == SoundEffectSourceType.OFFICIAL_ONLINE) {
+            lastActivePresetBeforeDisable = if (restoredPreset != EffectPreset.OFF) restoredPreset else EffectPreset.CUSTOM
+            lastActiveSourceTypeBeforeDisable = effectiveSource
         }
         volumeNormModifiedBeforeInit = true
 
         _state.update { cur ->
-            cur.copy(
-                isEnabled = snapshot.effectEnabled && restoredPreset != EffectPreset.OFF,
-                currentPreset = if (snapshot.effectEnabled) restoredPreset else EffectPreset.OFF,
+            val nextEnabled = snapshot.effectEnabled && (
+                restoredPreset != EffectPreset.OFF ||
+                    (effectiveSource == SoundEffectSourceType.OFFICIAL_ONLINE && restoredOfficial != null)
+                )
+            val nextState = cur.copy(
+                isEnabled = nextEnabled,
+                currentPreset = if (nextEnabled) {
+                    if (restoredPreset != EffectPreset.OFF) restoredPreset else EffectPreset.CUSTOM
+                } else EffectPreset.OFF,
+                activeSourceType = effectiveSource,
+                activeOfficialEffect = if (effectiveSource == SoundEffectSourceType.OFFICIAL_ONLINE) restoredOfficial else null,
+                activeCustomEffectId = if (effectiveSource == SoundEffectSourceType.CUSTOM_EQ) restoredCustomId else null,
+                irsWetMix = restoredIrsWet,
+                loadingOfficialAssetId = null,
+                activeIrsLoadedEffectId = if (keepExistingIr && restoredOfficial != null) restoredOfficial.effectId else "",
                 isAbBypassActive = false,
                 bassBoostStrength = snapshot.bassBoost.coerceIn(0, 1000),
                 bassPunchStrength = snapshot.bassPunch.coerceIn(0, 1000),
@@ -1990,9 +2177,14 @@ object AudioEffectManager {
                 highPassCutoffHz = snapshot.highPassCutoffHz.coerceIn(0, 120),
                 lowPassCutoffHz = snapshot.lowPassCutoffHz.coerceIn(8000, 20000)
             )
+            nextState.copy(isSoundFieldModified = computeSoundFieldModified(nextState))
         }
         applyCurrentState()
         saveToPrefs()
+
+        if (snapshot.effectEnabled && effectiveSource == SoundEffectSourceType.OFFICIAL_ONLINE && restoredOfficial != null && !keepExistingIr) {
+            reloadPersistedOfficialEffectQuietly(restoredOfficial)
+        }
     }
 
     fun setReverbMode(mode: ReverbMode) {
@@ -2183,7 +2375,8 @@ object AudioEffectManager {
             if (!savedCustomEffectsJson.isNullOrBlank()) {
                 val type = object : TypeToken<List<SavedCustomSoundEffect>>() {}.type
                 gson.fromJson<List<SavedCustomSoundEffect>>(savedCustomEffectsJson, type)
-                    ?.filter { it.id.isNotBlank() && it.name.isNotBlank() && it.tenBandLevels.size == 10 }
+                    ?.mapNotNull { sanitizeSavedCustomEffect(it) }
+                    ?.distinctBy { it.id }
                     ?.take(MAX_SAVED_CUSTOM_EFFECTS)
                     .orEmpty()
             } else emptyList()
@@ -2210,7 +2403,8 @@ object AudioEffectManager {
             if (!favOfficialJson.isNullOrBlank()) {
                 val type = object : TypeToken<List<OfficialSoundEffectItem>>() {}.type
                 gson.fromJson<List<OfficialSoundEffectItem>>(favOfficialJson, type)
-                    ?.filter { it.effectId.isNotBlank() && it.name.isNotBlank() }
+                    ?.mapNotNull { sanitizeOfficialEffectItem(it) }
+                    ?.distinctBy { it.effectId }
                     ?.take(MAX_FAVORITE_OFFICIAL_EFFECTS)
                     .orEmpty()
             } else emptyList()
@@ -2218,8 +2412,8 @@ object AudioEffectManager {
 
         val restoredOfficialItem = runCatching {
             val raw = p.getString("active_official_effect_v4", null)
-            if (!raw.isNullOrBlank()) gson.fromJson(raw, OfficialSoundEffectItem::class.java) else null
-        }.getOrNull()?.takeIf { it.effectId.isNotBlank() && it.name.isNotBlank() }
+            if (!raw.isNullOrBlank()) sanitizeOfficialEffectItem(gson.fromJson(raw, OfficialSoundEffectItem::class.java)) else null
+        }.getOrNull()
 
         val restoredSourceRaw = p.getString("active_source_type_v4", null)
         val restoredSourceType = runCatching {
@@ -2298,27 +2492,123 @@ object AudioEffectManager {
         }
         bumpDspConfigVersion()
 
-        // 冷启动若上次启用的是官方在线 `.irs` 音效，静默从 20MB 磁盘 LRU 缓存热加载脉冲响应（不覆写用户的声场微调）
+        // 冷启动若上次启用的是官方在线 `.irs`/`.vpf` 音效，静默从 20MB 磁盘 LRU 缓存热加载并预计算频谱（不覆写用户的声场微调）
         val stNow = _state.value
         val activeOff = stNow.activeOfficialEffect
         if (stNow.isEnabled && stNow.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && activeOff != null) {
-            val ctx = appContext
-            ioScope.launch {
-                val loaded = OfficialEffectAssetStore.loadOfficialAsset(
+            reloadPersistedOfficialEffectQuietly(activeOff)
+        }
+    }
+
+    /**
+     * 对 Gson `UnsafeAllocator` 反序列化后的对象做全字段非空与长度清洗，防止历史或混淆脏数据在音频线程/UI 触发 NPE。
+     */
+    internal fun sanitizeSavedCustomEffect(raw: SavedCustomSoundEffect?): SavedCustomSoundEffect? {
+        if (raw == null) return null
+        val id = (raw.id as String?)?.trim().orEmpty()
+        val name = (raw.name as String?)?.trim().orEmpty()
+        if (id.isEmpty() || name.isEmpty()) return null
+        val rawLevels = (raw.tenBandLevels as List<*>?)?.mapNotNull { (it as? Number)?.toInt()?.coerceIn(-1000, 1000) }
+        if (rawLevels == null || rawLevels.size != 10) return null
+        val rawQs = (raw.tenBandQFactors as List<*>?)?.mapNotNull { (it as? Number)?.toFloat()?.takeIf { f -> f.isFinite() }?.coerceIn(0.30f, 8.00f) }
+        val rawHz = (raw.tenBandCenterHz as List<*>?)?.mapNotNull { (it as? Number)?.toFloat()?.takeIf { f -> f.isFinite() }?.coerceIn(20f, 20000f) }
+        val rawTypes = (raw.tenBandFilterTypes as List<*>?)?.map { item -> (item as? PeqFilterType) ?: PeqFilterType.PEAK }
+        val safePreamp = if (raw.preampGainDb.isFinite()) raw.preampGainDb.coerceIn(-12f, 12f) else 0f
+        return SavedCustomSoundEffect(
+            id = id,
+            name = name,
+            tenBandLevels = rawLevels,
+            tenBandQFactors = if (rawQs != null && rawQs.size == 10) rawQs else DEFAULT_TEN_BAND_Q,
+            tenBandCenterHz = if (rawHz != null && rawHz.size == 10) rawHz else DEFAULT_TEN_BAND_HZ,
+            tenBandFilterTypes = if (rawTypes != null && rawTypes.size == 10) rawTypes else DEFAULT_TEN_BAND_TYPES,
+            preampGainDb = safePreamp,
+            highPassHz = raw.highPassHz.coerceIn(0, 120),
+            lowPassHz = raw.lowPassHz.coerceIn(8000, 20000),
+            updatedAtMs = raw.updatedAtMs.coerceAtLeast(0L)
+        )
+    }
+
+    internal fun sanitizeOfficialEffectItem(raw: OfficialSoundEffectItem?): OfficialSoundEffectItem? {
+        if (raw == null) return null
+        val id = (raw.effectId as String?)?.trim().orEmpty()
+        val name = (raw.name as String?)?.trim().orEmpty()
+        if (id.isEmpty() || name.isEmpty()) return null
+        val safeIrs = (raw.irsUrls as List<*>?)?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+        val safeVpf = (raw.vpfUrls as List<*>?)?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+        val safeLabels = (raw.labels as List<*>?)?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+        val safeCategory = (raw.sourceCategory as OfficialEffectSourceCategory?) ?: OfficialEffectSourceCategory.COMMUNITY
+        return OfficialSoundEffectItem(
+            effectId = id,
+            name = name,
+            description = (raw.description as String?)?.trim().orEmpty(),
+            authorName = (raw.authorName as String?)?.trim().orEmpty().ifBlank { "酷狗声学实验室" },
+            userCount = raw.userCount.coerceAtLeast(0),
+            usageText = (raw.usageText as String?)?.trim().orEmpty().ifBlank { "官方精调" },
+            tagName = (raw.tagName as String?)?.trim().orEmpty().ifBlank { "其他" },
+            labels = safeLabels,
+            iconUrl = (raw.iconUrl as String?)?.trim().orEmpty(),
+            sourceCategory = safeCategory,
+            brandName = (raw.brandName as String?)?.trim().orEmpty(),
+            irsUrls = safeIrs,
+            vpfUrls = safeVpf
+        )
+    }
+
+    private fun reloadPersistedOfficialEffectQuietly(activeOff: OfficialSoundEffectItem) {
+        val ctx = appContext
+        val myGen = officialAssetLoadGen.incrementAndGet()
+        officialAssetLoadJob?.cancel()
+        officialAssetLoadJob = ioScope.launch {
+            val loaded = try {
+                OfficialEffectAssetStore.loadOfficialAsset(
                     context = ctx,
                     effectId = activeOff.effectId,
                     irsUrls = activeOff.irsUrls,
                     vpfUrls = activeOff.vpfUrls
                 )
-                if (loaded != null && _state.value.activeOfficialEffect?.effectId == activeOff.effectId) {
-                    if (loaded.impulseResponse != null) {
-                        activeImpulseResponse = loaded.impulseResponse
-                        activeImpulseResponseId = activeOff.effectId
-                        activeOfficialVpfBaseline = null
-                        irsAssetVersion.incrementAndGet()
-                        bumpDspConfigVersion()
-                    } else if (loaded.vpfProfile != null) {
-                        activeOfficialVpfBaseline = loaded.vpfProfile
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (!isActive || officialAssetLoadGen.get() != myGen) return@launch
+            val curSt = _state.value
+            if (!curSt.isEnabled || curSt.activeSourceType != SoundEffectSourceType.OFFICIAL_ONLINE || curSt.activeOfficialEffect?.effectId != activeOff.effectId) {
+                return@launch
+            }
+            if (loaded != null) {
+                val ir = loaded.impulseResponse
+                if (ir != null) {
+                    val spectra = runCatching {
+                        PartitionedFftConvolver.precompute(activeOff.effectId, ir, lastKnownOutputSampleRateHz)
+                    }.getOrNull()
+                    if (!isActive || officialAssetLoadGen.get() != myGen) return@launch
+                    synchronized(irPrecomputeLock) {
+                        irPrecomputeJobs.values.forEach { it.cancel() }
+                        irPrecomputeJobs.clear()
+                        activeIrBundle = ActiveIrBundle(
+                            effectId = activeOff.effectId,
+                            impulseResponse = ir,
+                            spectraByRate = if (spectra != null) mapOf(spectra.sampleRateHz to spectra) else emptyMap()
+                        )
+                    }
+                    activeOfficialVpfBaseline = null
+                    _state.update { st ->
+                        if (st.activeOfficialEffect?.effectId == activeOff.effectId) {
+                            st.copy(
+                                activeIrsLoadedEffectId = activeOff.effectId,
+                                isSoundFieldModified = computeSoundFieldModified(st)
+                            )
+                        } else st
+                    }
+                    irsAssetVersion.incrementAndGet()
+                    bumpDspConfigVersion()
+                } else if (loaded.vpfProfile != null) {
+                    activeOfficialVpfBaseline = loaded.vpfProfile
+                    _state.update { st ->
+                        if (st.activeOfficialEffect?.effectId == activeOff.effectId) {
+                            st.copy(isSoundFieldModified = computeSoundFieldModified(st))
+                        } else st
                     }
                 }
             }
@@ -2356,16 +2646,28 @@ object AudioEffectManager {
 
     private fun saveToPrefs(immediate: Boolean = false) {
         if (prefs == null) return
+        val seq = persistSeq.incrementAndGet()
         if (immediate) {
             prefsSaveDebounceJob?.cancel()
             prefsSaveDebounceJob = null
-            commitStateToPrefsNow()
+            // 下沉至专用单线程执行器串行执行 Gson 序列化与 SharedPreferences.apply()，彻底消除主线程 30-60KB JSON 阻塞
+            prefsPersistExecutor.execute {
+                if (persistSeq.get() == seq) {
+                    runCatching { commitStateToPrefsNow() }
+                }
+            }
             return
         }
         prefsSaveDebounceJob?.cancel()
         prefsSaveDebounceJob = ioScope.launch {
             delay(250L)
-            commitStateToPrefsNow()
+            if (persistSeq.get() == seq) {
+                prefsPersistExecutor.execute {
+                    if (persistSeq.get() == seq) {
+                        runCatching { commitStateToPrefsNow() }
+                    }
+                }
+            }
         }
     }
 

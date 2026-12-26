@@ -60,8 +60,13 @@ internal val DEFAULT_STATIC_COVER_PALETTE = CoverExtractedPalette(
 internal val coverPaletteMemoryCache = BoundedLruCache<String, CoverExtractedPalette>(96)
 private const val COVER_PALETTE_FAILURE_TTL_MS = 60_000L
 private val failedCoverPaletteCache = BoundedLruCache<String, Long>(128)
-private val coverPaletteCoalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val coverPaletteCoalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(2))
 private val inFlightCoverPalettes = ConcurrentHashMap<String, Deferred<CoverExtractedPalette?>>()
+
+internal fun clearFailedCoverPaletteCache() {
+    failedCoverPaletteCache.clear()
+}
 
 private const val EXTRACTION_SAMPLE_SIZE = 64
 private const val GRID_SLOT_COUNT = 4096 // 4-bit/channel (16x16x16)
@@ -282,8 +287,11 @@ internal fun extractCoverMeshColorsFromPixels(
     val topBandLimit = max(1, (height * 0.18f).toInt())
     val bottomBandStart = (height * 0.78f).toInt().coerceIn(0, height - 1)
     val topMaxSamples = topBandLimit * width
-    val botMaxSamples = (height - bottomBandStart) * width
+    val botBandHeight = (height - bottomBandStart).coerceAtLeast(1)
+    val botMaxSamples = botBandHeight * width
     val halfW = (width / 2).coerceAtLeast(1)
+    val botLeftMaxSamples = (botBandHeight * halfW).coerceAtLeast(1)
+    val botRightMaxSamples = (botBandHeight * (width - halfW).coerceAtLeast(1)).coerceAtLeast(1)
 
     val topLs = FloatArray(topMaxSamples)
     val topAs = FloatArray(topMaxSamples)
@@ -297,16 +305,16 @@ internal fun extractCoverMeshColorsFromPixels(
     val botWs = FloatArray(botMaxSamples)
     var botN = 0
 
-    val botLLs = FloatArray(botMaxSamples)
-    val botLAs = FloatArray(botMaxSamples)
-    val botLBs = FloatArray(botMaxSamples)
-    val botLWs = FloatArray(botMaxSamples)
+    val botLLs = FloatArray(botLeftMaxSamples)
+    val botLAs = FloatArray(botLeftMaxSamples)
+    val botLBs = FloatArray(botLeftMaxSamples)
+    val botLWs = FloatArray(botLeftMaxSamples)
     var botLN = 0
 
-    val botRLs = FloatArray(botMaxSamples)
-    val botRAs = FloatArray(botMaxSamples)
-    val botRBs = FloatArray(botMaxSamples)
-    val botRWs = FloatArray(botMaxSamples)
+    val botRLs = FloatArray(botRightMaxSamples)
+    val botRAs = FloatArray(botRightMaxSamples)
+    val botRBs = FloatArray(botRightMaxSamples)
+    val botRWs = FloatArray(botRightMaxSamples)
     var botRN = 0
 
     val edgeX = if (width >= 16) max(1, (width * 0.06f).toInt()) else 0
@@ -387,11 +395,15 @@ internal fun extractCoverMeshColorsFromPixels(
                 botLs[botN] = labL; botAs[botN] = labA; botBs[botN] = labB; botWs[botN] = botEdgeWeight
                 botN++
                 if (x < halfW) {
-                    botLLs[botLN] = labL; botLAs[botLN] = labA; botLBs[botLN] = labB; botLWs[botLN] = botEdgeWeight
-                    botLN++
+                    if (botLN < botLeftMaxSamples) {
+                        botLLs[botLN] = labL; botLAs[botLN] = labA; botLBs[botLN] = labB; botLWs[botLN] = botEdgeWeight
+                        botLN++
+                    }
                 } else {
-                    botRLs[botRN] = labL; botRAs[botRN] = labA; botRBs[botRN] = labB; botRWs[botRN] = botEdgeWeight
-                    botRN++
+                    if (botRN < botRightMaxSamples) {
+                        botRLs[botRN] = labL; botRAs[botRN] = labA; botRBs[botRN] = labB; botRWs[botRN] = botEdgeWeight
+                        botRN++
+                    }
                 }
             }
         }

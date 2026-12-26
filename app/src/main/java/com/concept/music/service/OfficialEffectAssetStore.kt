@@ -3,15 +3,25 @@ package com.concept.music.service
 import android.content.Context
 import com.concept.music.data.kugou.NetworkClientProvider
 import com.concept.music.util.SecurityGuards
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.log10
 import kotlin.math.roundToInt
 
@@ -51,9 +61,18 @@ object OfficialEffectAssetStore {
     private const val MAX_SINGLE_ASSET_BYTES = 2 * 1024 * 1024 // 2 MB 硬上限
     private const val MAX_CACHE_TOTAL_BYTES = 20L * 1024L * 1024L // 20 MB 有界 LRU 磁盘上限
     private const val MAX_IR_FRAMES_RAW = 192_000 // 单声道最多 2s@96kHz 原始样本解析上限
+    private const val MAX_REDIRECT_HOPS = 5
     private const val VPF_MAGIC = "ViPER4WindowsX"
 
     private val cacheIoLock = Any()
+
+    // 独立禁用自动重定向，改为逐跳白名单校检（既阻断同协议 302 越域，又平滑兼容 *.kugou.com 域内 http -> https 升级）
+    private val assetHttpClient: OkHttpClient by lazy {
+        NetworkClientProvider.backgroundClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     internal fun isAllowedOfficialAssetUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
@@ -75,10 +94,12 @@ object OfficialEffectAssetStore {
 
         var parsedIr: ParsedImpulseResponse? = null
         for (url in irsUrls) {
+            ensureActive()
             if (!isAllowedOfficialAssetUrl(url)) continue
-            val bytes = fetchBytesWithCache(context, url) ?: continue
-            val candidate = parseRiffWaveImpulseResponse(bytes)
-            if (candidate != null && candidate.frameCount > 0) {
+            val candidate = loadAndValidateAsset(context, url) { bytes ->
+                parseRiffWaveImpulseResponse(bytes)?.takeIf { it.frameCount > 0 }
+            }
+            if (candidate != null) {
                 parsedIr = candidate
                 break
             }
@@ -87,9 +108,11 @@ object OfficialEffectAssetStore {
         var parsedVpf: ParsedVpfProfile? = null
         if (parsedIr == null) {
             for (url in vpfUrls) {
+                ensureActive()
                 if (!isAllowedOfficialAssetUrl(url)) continue
-                val bytes = fetchBytesWithCache(context, url) ?: continue
-                val candidate = parseViperVpfProfile(bytes)
+                val candidate = loadAndValidateAsset(context, url) { bytes ->
+                    parseViperVpfProfile(bytes)
+                }
                 if (candidate != null) {
                     parsedVpf = candidate
                     break
@@ -103,6 +126,61 @@ object OfficialEffectAssetStore {
             vpfProfile = parsedVpf
         )
         if (result.hasPlayablePayload) result else null
+    }
+
+    /**
+     * 先解析校验合法性再落盘，且全链路持 `cacheIoLock` 读写：
+     * - 若命中旧缓存但文件损坏/截断，立即删除坏缓存并透明回源重下；
+     * - 网关错误页或校园网认证 HTML 绝不会写入磁盘缓存造成永久投毒。
+     */
+    internal suspend fun <T> loadAndValidateAsset(
+        context: Context?,
+        url: String,
+        parser: (ByteArray) -> T?
+    ): T? {
+        val cacheFile = context?.let { File(cacheDir(it), cacheFileNameForUrl(url)) }
+        if (cacheFile != null) {
+            val cachedBytes = readCachedBytesLocked(cacheFile)
+            if (cachedBytes != null) {
+                val parsed = runCatching { parser(cachedBytes) }.getOrNull()
+                if (parsed != null) return parsed
+                // 缓存文件已损坏：立即清理，避免永久投毒
+                synchronized(cacheIoLock) { runCatching { cacheFile.delete() } }
+            }
+        }
+
+        val downloaded = downloadBoundedBytes(url) ?: return null
+        val parsed = runCatching { parser(downloaded) }.getOrNull() ?: return null
+        if (cacheFile != null) {
+            writeValidatedBytesLocked(cacheFile, context, downloaded)
+        }
+        return parsed
+    }
+
+    private fun readCachedBytesLocked(cacheFile: File): ByteArray? = synchronized(cacheIoLock) {
+        if (!cacheFile.isFile || cacheFile.length() !in 32L..MAX_SINGLE_ASSET_BYTES.toLong()) {
+            return@synchronized null
+        }
+        runCatching {
+            cacheFile.setLastModified(System.currentTimeMillis())
+            cacheFile.readBytes().takeIf { it.size >= 32 }
+        }.getOrNull()
+    }
+
+    private fun writeValidatedBytesLocked(cacheFile: File, context: Context, bytes: ByteArray) {
+        synchronized(cacheIoLock) {
+            runCatching {
+                val dir = cacheFile.parentFile ?: cacheDir(context)
+                if (!dir.exists()) dir.mkdirs()
+                val tmp = File(dir, "${cacheFile.name}.${Thread.currentThread().id}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(cacheFile)) {
+                    cacheFile.writeBytes(bytes)
+                    tmp.delete()
+                }
+                trimCacheIfNeeded(dir)
+            }
+        }
     }
 
     private fun cacheDir(context: Context): File =
@@ -122,59 +200,84 @@ object OfficialEffectAssetStore {
         return sb.append(ext).toString()
     }
 
-    private fun fetchBytesWithCache(context: Context?, url: String): ByteArray? {
-        val cacheFile = context?.let { File(cacheDir(it), cacheFileNameForUrl(url)) }
-        if (cacheFile != null && cacheFile.isFile && cacheFile.length() in 32L..MAX_SINGLE_ASSET_BYTES.toLong()) {
-            val cached = runCatching {
-                cacheFile.setLastModified(System.currentTimeMillis())
-                cacheFile.readBytes()
-            }.getOrNull()
-            if (cached != null && cached.size >= 32) return cached
-        }
+    private suspend fun executeCancellableCall(call: Call): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
 
-        val downloaded = downloadBoundedBytes(url) ?: return null
-        if (cacheFile != null) {
-            synchronized(cacheIoLock) {
-                runCatching {
-                    val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-                    tmp.writeBytes(downloaded)
-                    if (!tmp.renameTo(cacheFile)) {
-                        cacheFile.writeBytes(downloaded)
-                        tmp.delete()
-                    }
-                    trimCacheIfNeeded(cacheFile.parentFile ?: cacheDir(context!!))
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    runCatching { response.close() }
                 }
             }
-        }
-        return downloaded
+        })
     }
 
-    private fun downloadBoundedBytes(url: String): ByteArray? {
-        if (!isAllowedOfficialAssetUrl(url)) return null
-        val req = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-        return runCatching {
-            NetworkClientProvider.backgroundClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
+    private suspend fun downloadBoundedBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NETWORK_ACCESS)) {
+            return@withContext null
+        }
+        var currentUrl = url.trim()
+        if (!isAllowedOfficialAssetUrl(currentUrl)) return@withContext null
+
+        var hop = 0
+        while (hop <= MAX_REDIRECT_HOPS) {
+            ensureActive()
+            val req = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .build()
+            val call = assetHttpClient.newCall(req)
+            val resp = try {
+                executeCancellableCall(call)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@withContext null
+            }
+
+            try {
+                val code = resp.code
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    val resolved = if (loc.isNotEmpty()) resp.request.url.resolve(loc)?.toString().orEmpty() else ""
+                    if (resolved.isEmpty() || !isAllowedOfficialAssetUrl(resolved)) {
+                        return@withContext null
+                    }
+                    currentUrl = resolved
+                    hop++
+                    continue
+                }
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body ?: return@withContext null
                 val contentLen = body.contentLength()
-                if (contentLen > MAX_SINGLE_ASSET_BYTES) return@use null
+                if (contentLen > MAX_SINGLE_ASSET_BYTES) return@withContext null
                 val input = body.byteStream()
                 val out = ByteArrayOutputStream(minOf(contentLen.toInt().coerceAtLeast(16_384), 262_144))
                 val buf = ByteArray(16_384)
                 var total = 0
                 while (true) {
+                    ensureActive()
                     val read = input.read(buf)
                     if (read <= 0) break
                     total += read
-                    if (total > MAX_SINGLE_ASSET_BYTES) return@use null
+                    if (total > MAX_SINGLE_ASSET_BYTES) return@withContext null
                     out.write(buf, 0, read)
                 }
-                out.toByteArray()
+                return@withContext out.toByteArray()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@withContext null
+            } finally {
+                runCatching { resp.close() }
             }
-        }.getOrNull()
+        }
+        null
     }
 
     private fun trimCacheIfNeeded(dir: File) {
@@ -244,7 +347,7 @@ object OfficialEffectAssetStore {
             } else if (chunkId0 == 'd' && chunkId1 == 'a' && chunkId2 == 't' && chunkId3 == 'a') {
                 dataOffset = payloadStart
                 dataSize = safeSize
-                break
+                if (audioFormat >= 0) break
             }
 
             val paddedSize = chunkSize + (chunkSize and 1)

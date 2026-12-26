@@ -187,7 +187,11 @@ data class PreCarEverydaySnapshot(
     @SerializedName("tenBandFilterTypeNames") val tenBandFilterTypeNames: List<String> = List(10) { PeqFilterType.PEAK.name },
     @SerializedName("highPassCutoffHz") val highPassCutoffHz: Int = 0,
     @SerializedName("lowPassCutoffHz") val lowPassCutoffHz: Int = 20000,
-    @SerializedName("audioFocusModeName") val audioFocusModeName: String = AudioFocusMode.EXCLUSIVE.name
+    @SerializedName("audioFocusModeName") val audioFocusModeName: String = AudioFocusMode.EXCLUSIVE.name,
+    @SerializedName("activeSourceTypeName") val activeSourceTypeName: String? = null,
+    @SerializedName("activeOfficialEffectJson") val activeOfficialEffectJson: String? = null,
+    @SerializedName("activeCustomEffectId") val activeCustomEffectId: String? = null,
+    @SerializedName("irsWetMix") val irsWetMix: Int? = null
 )
 
 @Immutable

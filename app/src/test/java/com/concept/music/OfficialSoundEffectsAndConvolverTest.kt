@@ -319,4 +319,180 @@ class OfficialSoundEffectsAndConvolverTest {
         assertFalse(landscapeWithLyric.applyLyricDimOverlay)
         assertEquals(0.78f, landscapeWithLyric.dimAlpha, 1e-4f)
     }
+
+    @Test
+    fun testPacked513BinConvolver_AsymmetricStereoLongIrWetRampAndHiResFadeout() {
+        val sampleRate = 48_000
+        // 构造超过 2 个分块（1400 帧）且左右声道完全非对称的冲激响应，验证双声道打包 FFT + 513-bin 半谱 MAC 无串音、误差 < 1e-5
+        val irLen = 1400
+        val irL = FloatArray(irLen)
+        val irR = FloatArray(irLen)
+        irL[0] = 0.55f
+        irL[211] = -0.32f
+        irL[777] = 0.24f
+        irL[1301] = -0.18f
+        irR[5] = -0.48f
+        irR[512] = 0.35f
+        irR[1024] = -0.22f
+        irR[1389] = 0.16f
+
+        val ir = ParsedImpulseResponse(
+            sampleRateHz = sampleRate,
+            leftTaps = irL,
+            rightTaps = irR,
+            autoGainScale = PartitionedFftConvolver.computeAutoGainScale(irL, irR)
+        )
+        val precomputed = PartitionedFftConvolver.precompute("asym_long_ir", ir, sampleRate)
+        assertNotNull(precomputed)
+        assertEquals(3, precomputed!!.partitionCount)
+
+        val convolver = PartitionedFftConvolver()
+        assertTrue(convolver.configureFromPrecomputed(precomputed))
+
+        val totalFrames = PartitionedFftConvolver.BLOCK_SIZE * 8
+        val inL = DoubleArray(totalFrames) { i -> 0.4 * sin(2.0 * Math.PI * 520.0 * i / sampleRate) }
+        val inR = DoubleArray(totalFrames) { i -> 0.4 * sin(2.0 * Math.PI * 1310.0 * i / sampleRate + 0.7) }
+        val actualL = DoubleArray(totalFrames)
+        val actualR = DoubleArray(totalFrames)
+        val bufL = DoubleArray(333)
+        val bufR = DoubleArray(333)
+        var pos = 0
+        while (pos < totalFrames) {
+            val n = minOf(333, totalFrames - pos)
+            System.arraycopy(inL, pos, bufL, 0, n)
+            System.arraycopy(inR, pos, bufR, 0, n)
+            convolver.processBlockStereo(bufL, bufR, n, wetMix = 1.0)
+            System.arraycopy(bufL, 0, actualL, pos, n)
+            System.arraycopy(bufR, 0, actualR, pos, n)
+            pos += n
+        }
+
+        val latency = PartitionedFftConvolver.BLOCK_SIZE
+        val gain = ir.autoGainScale.toDouble()
+        var maxErr = 0.0
+        for (t in 0 until (totalFrames - latency)) {
+            var expL = 0.0
+            var expR = 0.0
+            for (k in 0 until irLen) {
+                if (t - k >= 0) {
+                    expL += inL[t - k] * irL[k].toDouble() * gain
+                    expR += inR[t - k] * irR[k].toDouble() * gain
+                }
+            }
+            maxErr = maxOf(maxErr, abs(actualL[t + latency] - expL), abs(actualR[t + latency] - expR))
+        }
+        assertTrue("513-bin 打包 FFT 非对称立体声长 IR 误差必须 < 1e-5，实际=$maxErr", maxErr < 1e-5)
+
+        // 验证逐样本平滑 wetMix 斜坡：从 0.0 过渡到 1.0 期间所有样本有限且无大幅跳变
+        val rampConv = PartitionedFftConvolver()
+        assertTrue(rampConv.configureFromPrecomputed(precomputed))
+        rampConv.primeWetMix(0.0)
+        val rampL = DoubleArray(1024) { 0.3 }
+        val rampR = DoubleArray(1024) { -0.3 }
+        rampConv.processBlockStereo(rampL, rampR, 1024, wetMix = 1.0, wetRampStepPerFrame = 1.0 / 512.0)
+        assertTrue(rampL.all { it.isFinite() } && rampR.all { it.isFinite() })
+
+        // 验证超长 IR 触发 maxDstFrames 截断时，尾部半余弦淡出窗平滑归零防振铃，且前部保持 48k->96k 能量补偿幅值 (0.8 * 0.5 = 0.4)
+        val flatLong = FloatArray(10_000) { 0.8f }
+        val truncated = PartitionedFftConvolver.resampleLinear(flatLong, 48_000, 96_000, maxDstFrames = 4096)
+        assertEquals(4096, truncated.size)
+        assertTrue("截断尾部最后一样本应平滑淡出接近 0，实际=${truncated.last()}", abs(truncated.last()) < 0.05f)
+        assertTrue("截断前部样本应保持能量补偿后的原有幅值 (0.4)，实际=${truncated[100]}", abs(truncated[100] - 0.4f) < 0.02f)
+    }
+
+    @Test
+    fun testOfficialEffectAssetStore_DataBeforeFmtAndSecurityContracts() {
+        // 1. 构造 data 块先于 fmt 块的合法 RIFF WAVE 文件
+        val frames = 4
+        val dataSize = frames * 4
+        val out = ByteArrayOutputStream(44 + dataSize)
+        val bb = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put("RIFF".toByteArray(Charsets.US_ASCII))
+        bb.putInt(36 + dataSize)
+        bb.put("WAVE".toByteArray(Charsets.US_ASCII))
+        bb.put("data".toByteArray(Charsets.US_ASCII))
+        bb.putInt(dataSize)
+        bb.putFloat(0.75f); bb.putFloat(-0.25f); bb.putFloat(0.125f); bb.putFloat(0f)
+        bb.put("fmt ".toByteArray(Charsets.US_ASCII))
+        bb.putInt(16)
+        bb.putShort(3) // IEEE float32
+        bb.putShort(1) // mono
+        bb.putInt(48_000)
+        bb.putInt(48_000 * 4)
+        bb.putShort(4)
+        bb.putShort(32)
+        out.write(bb.array())
+
+        val parsed = OfficialEffectAssetStore.parseRiffWaveImpulseResponse(out.toByteArray())
+        assertNotNull("data 块位于 fmt 块之前的合法 WAV 应正常解析", parsed)
+        assertEquals(48_000, parsed!!.sampleRateHz)
+        assertEquals(4, parsed.frameCount)
+        assertEquals(0.75f, parsed.leftTaps[0], 1e-5f)
+
+        // 2. 损坏数据 / HTML 错误页不可解析，避免污染磁盘缓存
+        val corruptHtml = "<html><body>404 Not Found</body></html>".toByteArray(Charsets.UTF_8)
+        assertNull(OfficialEffectAssetStore.parseRiffWaveImpulseResponse(corruptHtml))
+        assertNull(OfficialEffectAssetStore.parseViperVpfProfile(corruptHtml))
+
+        // 3. 源码安全契约：离线权限拦截、逐跳白名单重定向、真正可取消 enqueue、先校验再落盘
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/service/OfficialEffectAssetStore.kt").exists() }
+        val storeSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/OfficialEffectAssetStore.kt").readText(Charsets.UTF_8)
+        assertTrue("应接入 NETWORK_ACCESS 离线权限守卫", storeSrc.contains("AppPermissionType.NETWORK_ACCESS"))
+        assertTrue("应禁用自动重定向以逐跳校验白名单", storeSrc.contains("followRedirects(false)") && storeSrc.contains("followSslRedirects(false)"))
+        assertTrue("应使用 suspendCancellableCoroutine + call.cancel() 支持协程立即取消", storeSrc.contains("suspendCancellableCoroutine") && storeSrc.contains("call.cancel()"))
+    }
+
+    @Test
+    fun testAudioEffectManager_DisableReleasesIrAndCarSnapshotRestoresCleanly() {
+        AudioEffectManager.resetForTest()
+        try {
+            val officialItem = OfficialSoundEffectItem(
+                effectId = "community_999",
+                name = "测试官方脉冲",
+                description = "用于测试禁用释放与车载快照恢复",
+                tagName = "环绕",
+                irsUrls = listOf("http://fxdown.kugou.com/999.irs")
+            )
+            val ir = ParsedImpulseResponse(
+                sampleRateHz = 48_000,
+                leftTaps = floatArrayOf(1f, 0f, 0f, 0f),
+                rightTaps = floatArrayOf(1f, 0f, 0f, 0f),
+                autoGainScale = 1f
+            )
+            AudioEffectManager.applyLoadedOfficialEffectForTest(
+                item = officialItem,
+                asset = LoadedOfficialEffectAsset(effectId = officialItem.effectId, impulseResponse = ir)
+            )
+            assertNotNull("官方 IRS 生效时应持有 activeImpulseResponse", AudioEffectManager.activeImpulseResponse)
+            assertTrue(AudioEffectManager.state.value.isOfficialIrsActive)
+
+            // 关闭总开关应立即释放 ~4.7MB 脉冲响应与预计算频谱
+            AudioEffectManager.setEnabled(false)
+            assertNull("关闭总开关后必须释放 activeImpulseResponse", AudioEffectManager.activeImpulseResponse)
+            assertNull("关闭总开关后必须释放 activeIrBundle", AudioEffectManager.activeIrBundle)
+
+            // 再次恢复到官方音效后，模拟从车载快照还原回普通内置预设：必须彻底清除残留官方音效与 IR
+            AudioEffectManager.applyLoadedOfficialEffectForTest(
+                item = officialItem,
+                asset = LoadedOfficialEffectAsset(effectId = officialItem.effectId, impulseResponse = ir)
+            )
+            assertNotNull(AudioEffectManager.activeImpulseResponse)
+
+            AudioEffectManager.restoreFromEverydaySnapshot(
+                PreCarEverydaySnapshot(
+                    effectEnabled = true,
+                    presetName = EffectPreset.VIPER_3D.name,
+                    activeSourceTypeName = SoundEffectSourceType.BUILTIN_PRESET.name
+                )
+            )
+            val restored = AudioEffectManager.state.value
+            assertEquals(SoundEffectSourceType.BUILTIN_PRESET, restored.activeSourceType)
+            assertEquals(EffectPreset.VIPER_3D, restored.currentPreset)
+            assertNull("恢复内置预设快照后不得残留旧官方音效对象", restored.activeOfficialEffect)
+            assertNull("恢复内置预设快照后不得残留旧脉冲响应", AudioEffectManager.activeImpulseResponse)
+        } finally {
+            AudioEffectManager.resetForTest()
+        }
+    }
 }

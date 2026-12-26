@@ -31,7 +31,8 @@ fun rememberProgressiveSongList(
     initialBatchSize: Int = 60,
     microBatchSize: Int = 100,
     frameIntervalMs: Long = 96L,
-    bottomPreloadThreshold: Int = 24
+    bottomPreloadThreshold: Int = 24,
+    minVisibleCount: Int = 0
 ): State<List<Song>> {
     val latestSource by rememberUpdatedState(sourceSongs)
     val effectiveInitial = maxOf(initialBatchSize, 200)
@@ -41,7 +42,7 @@ fun rememberProgressiveSongList(
     var renderedCount by remember(resetKey, currentFirstIdentity) {
         mutableIntStateOf(
             if (sourceSongs.size <= 500) sourceSongs.size
-            else sourceSongs.size.coerceAtMost(effectiveInitial)
+            else maxOf(effectiveInitial, minVisibleCount).coerceAtMost(sourceSongs.size)
         )
     }
 
@@ -55,13 +56,19 @@ fun rememberProgressiveSongList(
         return rememberUpdatedState(sourceSongs)
     }
 
+    LaunchedEffect(minVisibleCount, sourceSongs.size) {
+        if (minVisibleCount > renderedCount) {
+            renderedCount = minVisibleCount.coerceAtMost(latestSource.size)
+        }
+    }
+
     LaunchedEffect(resetKey, sourceSongs.size, currentFirstIdentity) {
         val total = latestSource.size
         if (total == 0) {
             renderedCount = 0
             return@LaunchedEffect
         }
-        val smallFloor = lastSmallListCountRef[0].coerceAtMost(total)
+        val smallFloor = maxOf(lastSmallListCountRef[0], minVisibleCount).coerceAtMost(total)
         if (renderedCount < smallFloor) {
             renderedCount = smallFloor
         }
@@ -89,10 +96,10 @@ fun rememberProgressiveSongList(
         }
     }
 
-    return remember(sourceSongs) {
+    return remember(sourceSongs, minVisibleCount) {
         derivedStateOf {
             val total = sourceSongs.size
-            val cap = maxOf(renderedCount, lastSmallListCountRef[0]).coerceIn(0, total)
+            val cap = maxOf(renderedCount, lastSmallListCountRef[0], minVisibleCount).coerceIn(0, total)
             if (cap >= total) {
                 sourceSongs
             } else {

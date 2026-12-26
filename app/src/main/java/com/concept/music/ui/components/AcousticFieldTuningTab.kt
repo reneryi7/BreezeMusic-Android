@@ -1,9 +1,8 @@
 package com.concept.music.ui.components
 
 import android.widget.Toast
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -46,6 +45,7 @@ internal fun AcousticFieldTuningTab(
     state: AudioEffectState
 ) {
     val context = LocalContext.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     val cardBg = conceptFloatingCardColor()
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
@@ -56,9 +56,15 @@ internal fun AcousticFieldTuningTab(
         AudioEffectManager.computeToneWarmthBalance(state)
     }
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (advancedExpanded) 180f else 0f,
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 100)
+        } else {
+            ConceptMotion.expressiveSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "acousticAdvChevron"
     )
 
@@ -284,7 +290,7 @@ internal fun AcousticFieldTuningTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(ReverbMode.entries) { mode ->
+                        items(ReverbMode.entries, key = { it.name }) { mode ->
                             val isSelected = state.reverbMode == mode
                             val selInk = resolveContrastInkOnAccent(ConceptCyanAccent)
                             Surface(
@@ -393,7 +399,7 @@ internal fun AcousticFieldTuningTab(
                                 tint = subText,
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .graphicsLayer { rotationZ = chevronRotation }
+                                    .graphicsLayer { rotationZ = chevronRotationState.value }
                             )
                         }
                     }
@@ -619,9 +625,16 @@ internal fun AcousticMetricMiniBar(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    val animatedFrac by animateFloatAsState(
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val animatedFracState = animateFloatAsState(
         targetValue = (percent / 100f).coerceIn(0f, 1f),
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 100)
+        } else {
+            ConceptMotion.spatialSheetSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "metric_$label"
     )
     val trackBgColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
@@ -655,7 +668,7 @@ internal fun AcousticMetricMiniBar(
                 size = Size(w, h),
                 cornerRadius = r
             )
-            val fillW = (w * animatedFrac.coerceIn(0f, 1f)).coerceIn(0f, w)
+            val fillW = (w * animatedFracState.value.coerceIn(0f, 1f)).coerceIn(0f, w)
             if (fillW > 0.5f) {
                 drawRoundRect(
                     color = color,

@@ -287,7 +287,11 @@ internal fun MusicPlayerViewModel.settleCurrentPlaybackSegmentImpl(
 
 internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: String, reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
     val currentSong = mutableState.value.currentSong
-    if (currentSong != null && currentSong.id == transitionedMediaId) {
+    val isFastSwitchPendingFinalize = pendingFastSwitchFinalizeMediaId == transitionedMediaId
+    if (isFastSwitchPendingFinalize) {
+        pendingFastSwitchFinalizeMediaId = null
+    }
+    if (currentSong != null && currentSong.id == transitionedMediaId && !isFastSwitchPendingFinalize) {
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
             settleCurrentPlaybackSegment(
                 state = "完整播放",
@@ -352,6 +356,10 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     val transitionedSong = songsByMediaId[transitionedMediaId]
         ?: mutableState.value.playlistQueue.find { it.id == transitionedMediaId }
         ?: return
+
+    // 跨曲自然切轨/预载快切收口时，立即将异常自动跳过方向复位为正向 (+1)，
+    // 彻底杜绝「先按上一首(-1) -> 播完自动连播遇到无版权曲」触发 1 -> 2 -> 1 -> 2 永久倒跳死循环。
+    lastManualSkipDirection = 1
 
     resolveJob?.cancel()
     prefetchJob?.cancel()
@@ -1856,7 +1864,7 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
     if (nextIndex in queue.indices && nextIndex != currentIndex) {
         val nextSong = queue[nextIndex]
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
                 val useAccompany = mutableState.value.accompanyModeEnabled && !nextSong.isLocalSong
                 val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
@@ -1865,11 +1873,23 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                 // 并发预解析下一首音源 URL、KRC 歌词与评论总数角标，自动切歌零延迟无空白闪烁
                 val nextResult = coroutineScope {
                     val lyricDef = async {
-                        runCatching { VipManager.lyric.getLyric(nextSong) }
+                        try {
+                            VipManager.lyric.getLyric(nextSong)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
                     }
                     val commentCountDef = if (!nextSong.isLocalSong && VipManager.music.getFreshSongCommentCount(nextSong) == null) {
                         async {
-                            runCatching { VipManager.music.fetchSongCommentCountResult(nextSong) }
+                            try {
+                                VipManager.music.fetchSongCommentCountResult(nextSong)
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
                         }
                     } else null
                     val playRes = VipManager.music.resolvePlayback(
@@ -1990,6 +2010,10 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                         }
                     }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // 静默忽略后台预载瞬态失败，切歌时走主链路兜底
             }
         }
     }

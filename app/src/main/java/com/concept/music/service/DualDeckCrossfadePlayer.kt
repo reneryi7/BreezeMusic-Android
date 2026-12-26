@@ -356,12 +356,51 @@ internal class DualDeckCrossfadePlayer(
         if (active) {
             cancelScheduledAutoCrossfade()
             clearPreloadedSecondaryState()
-            if (outgoingFadeDeck == null) {
+            // 若交叉淡入淡出正在进行中插入 USB DAC，立即收尾释放旧轨，避免双流竞争单路 Bit-Perfect 通道
+            if (outgoingFadeDeck != null) {
+                finishOutgoingDeckImmediately(quickDspFadeFirst = false)
+            } else {
                 releaseSecondaryDeckIfIdle()
             }
         } else if (isAnyCrossfadeFeatureEnabled()) {
             scheduleLazySecondaryInitOnIdle()
             rescheduleAutoCrossfadeAlarm()
+        }
+    }
+
+    /**
+     * Android 14+ 播放中途热切换 `AudioMixerAttributes` 后，对主 Deck 执行一次受 `isSwappingDecks`
+     * 屏障保护的轻量原位重载（48ms 防爆音微淡入 → stop 释放旧 AudioTrack → 原位保留队列与毫秒位置续播），
+     * 让当曲立即真正进入/退出硬件 Bit-Perfect 混音器而不向 UI 误发切歌闪跳事件。
+     */
+    fun rebindPrimaryAudioTrackForUsbExclusive() {
+        if (released || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val p = primaryDeck.exoPlayer
+        val itemCount = p.mediaItemCount
+        if (itemCount <= 0) return
+        val state = p.playbackState
+        if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return
+
+        val curIdx = p.currentMediaItemIndex.coerceIn(0, itemCount - 1)
+        val curPosMs = p.currentPosition.coerceAtLeast(0L)
+        val wasPlayWhenReady = p.playWhenReady
+        val items = ArrayList<MediaItem>(itemCount)
+        for (i in 0 until itemCount) {
+            items.add(p.getMediaItemAt(i))
+        }
+        if (wasPlayWhenReady) {
+            AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
+        }
+        isSwappingDecks = true
+        try {
+            p.stop()
+            p.setMediaItems(items, curIdx, curPosMs)
+            p.prepare()
+            p.playWhenReady = wasPlayWhenReady
+        } catch (_: Throwable) {
+            // 兜底防异常中断播放
+        } finally {
+            isSwappingDecks = false
         }
     }
 
@@ -942,6 +981,7 @@ internal class DualDeckCrossfadePlayer(
             runCatching { oldPrimary.exoPlayer.setHandleAudioBecomingNoisy(false) }
 
             incoming.masteringProcessor.isTelemetryPrimary = true
+            incoming.masteringProcessor.notifyCurrentInputFormatIfKnown()
             incoming.loadControl.isPrimaryRole = true
             runCatching { incoming.exoPlayer.setWakeMode(cachedWakeMode) }
             runCatching { incoming.exoPlayer.setHandleAudioBecomingNoisy(cachedHandleBecomingNoisy) }

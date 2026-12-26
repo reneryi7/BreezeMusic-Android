@@ -293,6 +293,15 @@ fun SettingsScreen(
     val widgetConfig by com.concept.music.widget.BreezeWidgetPrefs.config.collectAsState()
     var activeWidgetCount by remember(context) { mutableIntStateOf(0) }
 
+    // 页级探测外接 USB DAC 设备（避免放在 LazyColumn item 内随滚动回收反复触发）
+    LaunchedEffect(context) {
+        if (!BuildConfig.IS_CAR_FLAVOR) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.concept.music.service.UsbExclusiveAudioManager.refreshConnectedDevices(context)
+            }
+        }
+    }
+
     // 将 PowerManager / AppWidgetManager / Settings.System / Prefs 跨进程 IPC 全部移至后台 IO 协程，彻底消除打开设置页首帧阻塞
     LaunchedEffect(context, systemPermissionRefreshTick) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1108,9 +1117,9 @@ fun SettingsScreen(
                                                         )
                                                         Text(
                                                             text = if (isEn) {
-                                                                if (audioEffectState.isEnabled) "Active: ${audioEffectState.activeDisplayName}" else "Official Effects · Studio · Custom EQ"
+                                                                if (audioEffectState.isEnabled) "Active: ${audioEffectState.activeDisplayName}" else "Official Effects · Spatial · Parametric EQ"
                                                             } else {
-                                                                if (audioEffectState.isEnabled) "已开启：${audioEffectState.activeDisplayName}" else "官方社区与耳机音效 · 独立调音台 · 自制均衡"
+                                                                if (audioEffectState.isEnabled) "已开启：${audioEffectState.activeDisplayName}" else "官方社区与耳机音效 · 声场调音 · 参量均衡"
                                                             },
                                                             fontSize = 11.sp,
                                                             color = if (audioEffectState.isEnabled) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1564,11 +1573,6 @@ fun SettingsScreen(
                                     // 卡片 3：USB DAC 硬件独占输出（归属「播放与外设」，与耳机线控同属外接音频硬件）
                                     item {
                                         val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
-                                        LaunchedEffect(Unit) {
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                com.concept.music.service.UsbExclusiveAudioManager.refreshConnectedDevices(context)
-                                            }
-                                        }
                                         val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
                                         val isDirectFallback = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
                                         val badgeColor = when {

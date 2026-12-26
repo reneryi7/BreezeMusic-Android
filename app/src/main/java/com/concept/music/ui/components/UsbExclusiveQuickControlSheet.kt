@@ -13,9 +13,9 @@ import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +45,7 @@ internal fun UsbExclusiveQuickControlSheet(
     val context = LocalContext.current
     val isEn = LocalIsEnglishUi.current
     val scope = rememberCoroutineScope()
-    val usbState by UsbExclusiveAudioManager.state.collectAsState()
+    val usbState by UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {

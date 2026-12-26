@@ -831,7 +831,11 @@ object CarSessionManager {
             tenBandFilterTypeNames = dsp.tenBandFilterTypes.map { it.name },
             highPassCutoffHz = dsp.highPassCutoffHz,
             lowPassCutoffHz = dsp.lowPassCutoffHz,
-            audioFocusModeName = PlaybackService.currentAudioFocusMode.name
+            audioFocusModeName = PlaybackService.currentAudioFocusMode.name,
+            activeSourceTypeName = dsp.activeSourceType.name,
+            activeOfficialEffectJson = dsp.activeOfficialEffect?.let { runCatching { KugouSigner.gson.toJson(it) }.getOrNull() },
+            activeCustomEffectId = dsp.activeCustomEffectId,
+            irsWetMix = dsp.irsWetMix
         )
         pendingSnapshotCache = snapshot
         runCatching {

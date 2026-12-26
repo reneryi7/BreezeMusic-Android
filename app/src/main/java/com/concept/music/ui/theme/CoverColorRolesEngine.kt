@@ -388,6 +388,19 @@ private object CoverColorRolesCache {
         }
         return created
     }
+
+    fun clearAll() {
+        synchronized(rolesLock) { rolesCache.clear() }
+        synchronized(readableLock) { readableCache.clear() }
+        synchronized(subtleLock) { subtleCache.clear() }
+    }
+}
+
+/**
+ * 内存回收时释放封面色阶与可读性计算缓存（纯值缓存，按需瞬时重建，零副作用）。
+ */
+internal fun clearCoverColorRolesCache() {
+    CoverColorRolesCache.clearAll()
 }
 
 /**
@@ -707,6 +720,7 @@ fun lerpCoverColorRolesOklab(
     to: CoverColorRoles,
     t: Float
 ): CoverColorRoles {
+    if (from == to) return to
     val u = if (t.isNaN()) 1f else t.coerceIn(0f, 1f)
     if (u <= 0f) return from
     if (u >= 1f) return to
@@ -775,7 +789,11 @@ fun rememberAnimatedCoverColorRoles(
     if (toRoles.isDark != targetRoles.isDark) {
         return targetRoles
     }
-    return lerpCoverColorRolesOklab(fromRoles, toRoles, progress.value)
+    val curProgress = progress.value
+    if (curProgress >= 0.999f || fromRoles == toRoles) {
+        return toRoles
+    }
+    return lerpCoverColorRolesOklab(fromRoles, toRoles, curProgress)
 }
 
 /**

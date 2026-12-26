@@ -143,6 +143,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal var commentCountConfirmedSongId: String? = null
     @Volatile
     internal var commentCountNeedsRetry: Boolean = false
+    @Volatile
+    internal var pendingFastSwitchFinalizeMediaId: String? = null
     internal var progressJob: Job? = null
     internal var prefetchJob: Job? = null
     internal var carPrecacheJob: Job? = null
@@ -2128,7 +2130,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             resetAutoSkipChain()
             prefetchedNextQueueIndex = -1
             prefetchedNextSongKey = ""
+            // 同步乐观推进 UI 队列态并标记待收口 mediaId：
+            // 1. 防止 30-120ms 内连点下一首再次基于旧 currentIndex 落回慢路径重播同一曲；
+            // 2. 使 syncPlayer() 的 650ms 派发宽限窗 (pendingDispatchedMediaId == song?.id) 真正成立。
+            pendingFastSwitchFinalizeMediaId = expectedMediaId
             markDispatchedMediaId(expectedMediaId)
+            mutableState.update { cur ->
+                val targetIdx = cur.playlistQueue.indexOfFirst { it.id == expectedNextSong.id }
+                    .takeIf { it >= 0 } ?: nextIndex.coerceIn(0, (cur.playlistQueue.size - 1).coerceAtLeast(0))
+                cur.copy(
+                    currentSong = expectedNextSong,
+                    currentIndex = targetIdx,
+                    loading = false
+                )
+            }
             if (state.smoothPlayPauseFade && !state.climaxModeEnabled && !state.manualSkipCrossfadeEnabled) {
                 AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
             }
@@ -2291,11 +2306,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 song = alignedSong
+                pendingFastSwitchFinalizeMediaId = null
+                prefetchedNextQueueIndex = -1
+                prefetchedNextSongKey = ""
                 loadLyric(alignedSong)
                 refreshCurrentSongCommentCountImpl(alignedSong, delayMs = if (preCachedAlignedCount > 0) 200L else 0L)
                 if ((playerOverride == null || allowPrefetchedFastSwitchForTest) &&
                     player.mediaItemCount <= player.currentMediaItemIndex + 1 &&
-                    prefetchedNextSongKey.isBlank() &&
                     alignedQueueSnapshot.size > 1
                 ) {
                     prefetchNextSong(alignedQueueSnapshot, alignedIdxSnapshot)

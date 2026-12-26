@@ -2,6 +2,7 @@ package com.concept.music.ui.home
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.concept.music.data.model.RankItem
 import com.concept.music.data.model.Song
@@ -55,6 +57,7 @@ import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptSheetContainerColor
@@ -69,7 +72,11 @@ import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun rankCategoryAccentColor(category: String): Color {
     return when (category) {
@@ -93,6 +100,11 @@ internal fun rankAccentColor(rank: RankItem): Color {
     }
 }
 
+private data class RankQueryState(
+    val rankId: Int,
+    val volume: com.concept.music.data.model.RankVolumeItem? = null
+)
+
 /**
  * 巅峰排行榜独立全屏页面（开放式大视野头部 + 底部指示条快选栏，消除卡片堆叠）
  */
@@ -110,10 +122,13 @@ fun RankDetailScreen(
     onSongMoreClick: (Song) -> Unit = {},
     onSubSheetOpenChanged: (Boolean) -> Unit = {}
 ) {
-    val ranks by viewModel.ranks.collectAsState()
+    val ranks by viewModel.ranks.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
-    var selectedRankId by remember(initialRankId) { mutableIntStateOf(initialRankId) }
-    var selectedVolume by remember { mutableStateOf<com.concept.music.data.model.RankVolumeItem?>(null) }
+    // 单一原子查询态，避免切榜首帧带着上一张榜的 selectedVolume 触发错误请求
+    var rankQuery by remember(initialRankId) { mutableStateOf(RankQueryState(rankId = initialRankId)) }
+    val selectedRankId = rankQuery.rankId
+    val selectedVolume = rankQuery.volume
+    val latestRankQuery by rememberUpdatedState(rankQuery)
     var volumeGroups by remember { mutableStateOf<List<com.concept.music.data.model.RankVolumeYearGroup>>(emptyList()) }
     var volumesLoading by remember { mutableStateOf(false) }
     var showVolumePickerSheet by remember { mutableStateOf(false) }
@@ -124,10 +139,25 @@ fun RankDetailScreen(
     var loading by remember { mutableStateOf(true) }
     var showRankGridSheet by remember { mutableStateOf(false) }
     var isRankSubSheetDismissing by remember { mutableStateOf(false) }
+    var minVisibleRankSongs by remember(rankQuery) { mutableIntStateOf(0) }
+
+    val refreshJobRef = remember { arrayOfNulls<Job>(1) }
+    val volumesJobRef = remember { arrayOfNulls<Job>(1) }
+    val rankRequestGenRef = remember { intArrayOf(0) }
+
+    val selectRankById: (Int) -> Unit = { nextRankId ->
+        if (nextRankId != latestRankQuery.rankId) {
+            rankQuery = RankQueryState(rankId = nextRankId, volume = null)
+        }
+    }
 
     LaunchedEffect(selectedRankId) {
-        selectedVolume = null
+        refreshJobRef[0]?.cancel()
+        refreshJobRef[0] = null
+        volumesJobRef[0]?.cancel()
+        volumesJobRef[0] = null
         volumeGroups = emptyList()
+        volumesLoading = false
         showIntroPopup = false
     }
     LaunchedEffect(showRankGridSheet) {
@@ -141,7 +171,13 @@ fun RankDetailScreen(
         onSubSheetOpenChanged(rankSheetActive)
     }
     DisposableEffect(Unit) {
-        onDispose { onSubSheetOpenChanged(false) }
+        onDispose {
+            refreshJobRef[0]?.cancel()
+            refreshJobRef[0] = null
+            volumesJobRef[0]?.cancel()
+            volumesJobRef[0] = null
+            onSubSheetOpenChanged(false)
+        }
     }
 
     val currentRank = remember(ranks, selectedRankId) {
@@ -155,19 +191,36 @@ fun RankDetailScreen(
     val openVolumePicker: () -> Unit = {
         showVolumePickerSheet = true
         if (volumeGroups.isEmpty() && !volumesLoading) {
+            volumesJobRef[0]?.cancel()
+            val targetRankId = currentRank.rankId
+            val targetApiRankType = currentRank.apiRankType
             volumesLoading = true
-            coroutineScope.launch {
-                volumeGroups = viewModel.getRankVolumes(currentRank.rankId, currentRank.apiRankType)
-                volumesLoading = false
+            volumesJobRef[0] = coroutineScope.launch {
+                try {
+                    val fetched = viewModel.getRankVolumes(targetRankId, targetApiRankType)
+                    if (latestRankQuery.rankId == targetRankId) {
+                        volumeGroups = fetched
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } finally {
+                    if (latestRankQuery.rankId == targetRankId) {
+                        volumesLoading = false
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(selectedRankId, selectedVolume?.volId) {
-        val activeVolId = selectedVolume?.volId
+    LaunchedEffect(rankQuery) {
+        refreshJobRef[0]?.cancel()
+        refreshJobRef[0] = null
+        val reqGen = ++rankRequestGenRef[0]
+        val queryRankId = rankQuery.rankId
+        val activeVolId = rankQuery.volume?.volId
         if (activeVolId == null) {
-            val cached = viewModel.getCachedRankSongs(selectedRankId)
-            rankTrends = viewModel.getCachedRankTrends(selectedRankId, 0)
+            val cached = viewModel.getCachedRankSongs(queryRankId)
+            rankTrends = viewModel.getCachedRankTrends(queryRankId, 0)
             if (cached.isNotEmpty()) {
                 rankSongs = cached
                 loading = false
@@ -184,22 +237,35 @@ fun RankDetailScreen(
             rankTrends = emptyMap()
         }
         val fullBatch = viewModel.getRankSongsAll(
-            rankId = selectedRankId,
+            rankId = queryRankId,
             maxSongs = 500,
             volId = activeVolId,
             apiRankType = currentRank.apiRankType,
             onProgress = { partial ->
                 if (partial.isNotEmpty()) {
-                    rankSongs = partial
-                    rankTrends = viewModel.getCachedRankTrends(selectedRankId, activeVolId ?: 0)
-                    loading = false
+                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                        if (reqGen == rankRequestGenRef[0] &&
+                            latestRankQuery.rankId == queryRankId &&
+                            latestRankQuery.volume?.volId == activeVolId
+                        ) {
+                            rankSongs = partial
+                            rankTrends = viewModel.getCachedRankTrends(queryRankId, activeVolId ?: 0)
+                            loading = false
+                        }
+                    }
                 }
             }
         )
+        if (reqGen != rankRequestGenRef[0] ||
+            latestRankQuery.rankId != queryRankId ||
+            latestRankQuery.volume?.volId != activeVolId
+        ) {
+            return@LaunchedEffect
+        }
         if (fullBatch.isNotEmpty()) {
             rankSongs = fullBatch
-            rankTrends = viewModel.getCachedRankTrends(selectedRankId, activeVolId ?: 0)
-        } else if (activeVolId != null || viewModel.getCachedRankSongs(selectedRankId).isEmpty()) {
+            rankTrends = viewModel.getCachedRankTrends(queryRankId, activeVolId ?: 0)
+        } else if (activeVolId != null || viewModel.getCachedRankSongs(queryRankId).isEmpty()) {
             rankSongs = emptyList()
         }
         loading = false
@@ -257,6 +323,16 @@ fun RankDetailScreen(
     }
     val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val isDarkRank = com.concept.music.ui.theme.LocalIsDarkTheme.current
+    val rankIntroPopupWidth = minOf(304.dp, (rankAdaptive.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
+    val rankSideIntroPopupWidth = minOf(272.dp, (rankAdaptive.widthDp.dp - 64.dp).coerceAtLeast(220.dp))
+    val displayedRankSongs by rememberProgressiveSongList(
+        sourceSongs = rankSongs,
+        listState = rankListState,
+        resetKey = "${selectedRankId}_${selectedVolume?.volId ?: 0}",
+        initialBatchSize = 15,
+        microBatchSize = 10,
+        minVisibleCount = minVisibleRankSongs
+    )
     val rankCoverForAmbient = remember(currentRank.coverUrl, rankSongs) {
         currentRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
     }
@@ -346,18 +422,32 @@ fun RankDetailScreen(
                         IconButton(
                             onClick = {
                                 rankRefreshSpin += 1
-                                coroutineScope.launch {
+                                refreshJobRef[0]?.cancel()
+                                val reqGen = ++rankRequestGenRef[0]
+                                val querySnapshot = latestRankQuery
+                                val targetApiRankType = currentRank.apiRankType
+                                refreshJobRef[0] = coroutineScope.launch {
                                     loading = true
-                                    val volId = selectedVolume?.volId
-                                    rankSongs = viewModel.getRankSongsAll(
-                                        rankId = selectedRankId,
-                                        maxSongs = 500,
-                                        volId = volId,
-                                        apiRankType = currentRank.apiRankType,
-                                        forceRefresh = true
-                                    )
-                                    rankTrends = viewModel.getCachedRankTrends(selectedRankId, volId ?: 0)
-                                    loading = false
+                                    try {
+                                        val volId = querySnapshot.volume?.volId
+                                        val refreshed = viewModel.getRankSongsAll(
+                                            rankId = querySnapshot.rankId,
+                                            maxSongs = 500,
+                                            volId = volId,
+                                            apiRankType = targetApiRankType,
+                                            forceRefresh = true
+                                        )
+                                        if (reqGen == rankRequestGenRef[0] && latestRankQuery == querySnapshot) {
+                                            rankSongs = refreshed
+                                            rankTrends = viewModel.getCachedRankTrends(querySnapshot.rankId, volId ?: 0)
+                                        }
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } finally {
+                                        if (reqGen == rankRequestGenRef[0] && latestRankQuery == querySnapshot) {
+                                            loading = false
+                                        }
+                                    }
                                 }
                             },
                             enabled = !loading
@@ -396,13 +486,6 @@ fun RankDetailScreen(
             val currentQuickIndex = remember(quickSwitchRanks, currentRank) {
                 quickSwitchRanks.indexOfFirst { it.rankId == currentRank.rankId }.coerceAtLeast(0)
             }
-            val displayedRankSongs by rememberProgressiveSongList(
-                sourceSongs = rankSongs,
-                listState = rankListState,
-                resetKey = "${selectedRankId}_${selectedVolume?.volId ?: 0}",
-                initialBatchSize = 15,
-                microBatchSize = 10
-            )
             val latestRankSongs by rememberUpdatedState(rankSongs)
             val curRankPlayingId = currentSong?.id
             val curRankPlayingHash = currentSong?.hash.orEmpty()
@@ -548,7 +631,7 @@ fun RankDetailScreen(
                                         rank = currentRank,
                                         accentColor = accentColor,
                                         anchorOffsetY = 30.dp,
-                                        popupWidth = 272.dp,
+                                        popupWidth = rankSideIntroPopupWidth,
                                         onDismiss = { showIntroPopup = false }
                                     )
                                 }
@@ -626,7 +709,7 @@ fun RankDetailScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 2.dp)
-                                            .softCardClickable { selectedRankId = item.rankId }
+                                            .softCardClickable { selectRankById(item.rankId) }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -748,7 +831,7 @@ fun RankDetailScreen(
                             tabs = quickRankTabs,
                             selectedKey = currentRank.rankId.toString(),
                             onSelectTab = { key ->
-                                key.toIntOrNull()?.let { selectedRankId = it }
+                                key.toIntOrNull()?.let { selectRankById(it) }
                             },
                             itemSpacing = 20.dp,
                             fontSize = 13.5.sp,
@@ -781,7 +864,7 @@ fun RankDetailScreen(
                                 enableSwitchSoftBlur = false,
                                 onSelectIndex = { nextIdx ->
                                     quickSwitchRanks.getOrNull(nextIdx)?.let { nextRank ->
-                                        selectedRankId = nextRank.rankId
+                                        selectRankById(nextRank.rankId)
                                     }
                                 }
                             )
@@ -902,27 +985,38 @@ fun RankDetailScreen(
                                             }
                                             if (activeRank.intro.isNotBlank()) {
                                                 Spacer(modifier = Modifier.height(6.dp))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .softClickable { showIntroPopup = !showIntroPopup }
-                                                        .padding(vertical = 2.dp)
-                                                ) {
-                                                    Text(
-                                                        text = activeRank.intro.replace("\n", " "),
-                                                        fontSize = 12.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Info,
-                                                        contentDescription = "查看榜单简介",
-                                                        tint = activeAccent.copy(alpha = 0.85f),
-                                                        modifier = Modifier.size(14.dp)
+                                                Box(contentAlignment = Alignment.TopStart) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .softClickable { showIntroPopup = !showIntroPopup }
+                                                            .padding(vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = activeRank.intro.replace("\n", " "),
+                                                            fontSize = 12.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Info,
+                                                            contentDescription = "查看榜单简介",
+                                                            tint = activeAccent.copy(alpha = 0.85f),
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                    // 挂载于简介行相对容器内，彻底消除硬编码 124.dp 压字问题
+                                                    RankIntroAnchoredPopup(
+                                                        expanded = showIntroPopup && activeRank.intro.isNotBlank(),
+                                                        rank = activeRank,
+                                                        accentColor = activeAccent,
+                                                        anchorOffsetY = 28.dp,
+                                                        popupWidth = rankIntroPopupWidth,
+                                                        onDismiss = { showIntroPopup = false }
                                                     )
                                                 }
                                             }
@@ -1014,16 +1108,6 @@ fun RankDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                                     )
                                 }
-
-                                // 标题靠下位置弹出固定宽度、向下延申的榜单介绍浮窗（零封面位移）
-                                RankIntroAnchoredPopup(
-                                    expanded = showIntroPopup && activeRank.intro.isNotBlank(),
-                                    rank = activeRank,
-                                    accentColor = activeAccent,
-                                    anchorOffsetY = 124.dp,
-                                    popupWidth = 304.dp,
-                                    onDismiss = { showIntroPopup = false }
-                                )
                             }
                         }
 
@@ -1163,6 +1247,10 @@ fun RankDetailScreen(
             onClick = {
                 if (playingRankSongIndex >= 0) {
                     coroutineScope.launch {
+                        if (playingRankSongIndex >= displayedRankSongs.size) {
+                            minVisibleRankSongs = maxOf(minVisibleRankSongs, playingRankSongIndex + 24)
+                            withFrameNanos { }
+                        }
                         val targetRowIndex = if (isTwoColumnGrid) {
                             playingRankSongIndex / 2
                         } else {
@@ -1185,9 +1273,7 @@ fun RankDetailScreen(
             ranks = ranks,
             selectedRankId = currentRank.rankId,
             onSelectRank = { chosenId ->
-                isRankSubSheetDismissing = true
-                selectedRankId = chosenId
-                showRankGridSheet = false
+                selectRankById(chosenId)
             },
             onDismissStart = { isRankSubSheetDismissing = true },
             onDismiss = { showRankGridSheet = false }
@@ -1202,9 +1288,7 @@ fun RankDetailScreen(
             loading = volumesLoading,
             selectedVolId = selectedVolume?.volId,
             onSelectVolume = { chosen ->
-                isVolumeSheetDismissing = true
-                selectedVolume = chosen
-                showVolumePickerSheet = false
+                rankQuery = rankQuery.copy(volume = chosen)
             },
             onDismissStart = { isVolumeSheetDismissing = true },
             onDismiss = { showVolumePickerSheet = false }
@@ -1327,13 +1411,30 @@ private fun RankVolumePickerSheet(
     onDismiss: () -> Unit
 ) {
     var selectedYear by remember(groups) { mutableStateOf(groups.firstOrNull()?.year.orEmpty()) }
+    var hasPendingVolumeSelection by remember { mutableStateOf(false) }
+    var pendingVolumeChoice by remember { mutableStateOf<com.concept.music.data.model.RankVolumeItem?>(null) }
     ConceptAnimatedOverlaySheet(
-        onDismiss = onDismiss,
+        onDismiss = {
+            if (hasPendingVolumeSelection) {
+                val chosen = pendingVolumeChoice
+                hasPendingVolumeSelection = false
+                pendingVolumeChoice = null
+                onSelectVolume(chosen)
+            }
+            onDismiss()
+        },
         onDismissStart = onDismissStart,
         isLandscape = false,
         scrimAlpha = 0.50f,
         zIndex = 88f
     ) {
+        val selectVolumeAndDismiss: (com.concept.music.data.model.RankVolumeItem?) -> Unit = { chosen ->
+            if (!hasPendingVolumeSelection) {
+                hasPendingVolumeSelection = true
+                pendingVolumeChoice = chosen
+                requestDismiss()
+            }
+        }
         Surface(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = conceptSheetContainerColor(),
@@ -1366,7 +1467,7 @@ private fun RankVolumePickerSheet(
                         )
                     }
                     if (selectedVolId != null) {
-                        TextButton(onClick = { onSelectVolume(null) }) {
+                        TextButton(onClick = { selectVolumeAndDismiss(null) }) {
                             Text("最新期", color = accentColor, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -1432,7 +1533,7 @@ private fun RankVolumePickerSheet(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                                    onSelectVolume(vol)
+                                                    selectVolumeAndDismiss(vol)
                                                 }
                                         ) {
                                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -1479,8 +1580,10 @@ internal fun RankGridPickerSheet(
     onDismiss: () -> Unit
 ) {
     val isDark = LocalIsDarkTheme.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     var selectedCategory by remember { mutableStateOf("全部") }
     var sheetSearchQuery by remember { mutableStateOf("") }
+    var pendingSelectedRankId by remember { mutableStateOf<Int?>(null) }
     val categories = remember(ranks) {
         val officialOrder = listOf("官方热榜", "曲风流派", "特色热榜", "全球权威", "地区语种")
         val present = ranks.map { it.category.ifBlank { "特色热榜" } }.distinct()
@@ -1489,24 +1592,28 @@ internal fun RankGridPickerSheet(
     }
     val rankAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val useCenteredRankPanel = rankAdaptive.isLargeScreenDevice && rankAdaptive.isLandscapeWindow
+    val panelCornerRadius = if (useCenteredRankPanel) 26.dp else 28.dp
     val rankSheetShape = if (useCenteredRankPanel) {
-        RoundedCornerShape(26.dp)
+        RoundedCornerShape(panelCornerRadius)
     } else {
-        RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        RoundedCornerShape(topStart = panelCornerRadius, topEnd = panelCornerRadius)
     }
 
     ConceptAnimatedOverlaySheet(
-        onDismiss = onDismiss,
+        onDismiss = {
+            val chosen = pendingSelectedRankId
+            pendingSelectedRankId = null
+            if (chosen != null) {
+                onSelectRank(chosen)
+            }
+            onDismiss()
+        },
         onDismissStart = onDismissStart,
         isLandscape = useCenteredRankPanel,
         zIndex = 80f
     ) {
         val dismissSheet = requestDismiss
-        Surface(
-            shape = rankSheetShape,
-            color = conceptSheetContainerColor(),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shadowElevation = 24.dp,
+        Box(
             modifier = (if (useCenteredRankPanel) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 16.dp)
@@ -1518,11 +1625,24 @@ internal fun RankGridPickerSheet(
                     .widthIn(max = 620.dp)
                     .fillMaxWidth()
                     .wrapContentHeight()
-            }).clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null,
-                onClick = {}
+            }).conceptSoftPopupShadow(
+                cornerRadius = panelCornerRadius,
+                isDark = isDark
             )
+        ) {
+        Surface(
+            shape = rankSheetShape,
+            color = conceptSheetContainerColor(),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight()
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
         Column(
             modifier = Modifier
@@ -1646,7 +1766,7 @@ internal fun RankGridPickerSheet(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp)
+                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 16.dp)
                 ) {
                     itemsIndexed(
                         items = rows,
@@ -1661,8 +1781,14 @@ internal fun RankGridPickerSheet(
                                 val isSelected = item.rankId == selectedRankId
                                 val itemAccent = rankAccentColor(item)
                                 val selectedScaleState = animateFloatAsState(
-                                    targetValue = if (isSelected) 1.02f else 1f,
-                                    animationSpec = ConceptMotion.categoryContentSpring(),
+                                    targetValue = if (isSelected && !reducedMotion) 1.02f else 1f,
+                                    animationSpec = if (reducedMotion) {
+                                        tween(durationMillis = 80)
+                                    } else {
+                                        ConceptMotion.categoryContentSpring(
+                                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                        )
+                                    },
                                     label = "rankItemSelectScale_${item.rankId}"
                                 )
                                 val baseCardBg = conceptElevatedSurfaceColor()
@@ -1689,8 +1815,10 @@ internal fun RankGridPickerSheet(
                                             scaleY = s
                                         }
                                         .softCardClickable(shape = RoundedCornerShape(18.dp)) {
-                                            onDismissStart()
-                                            onSelectRank(item.rankId)
+                                            if (pendingSelectedRankId == null) {
+                                                pendingSelectedRankId = item.rankId
+                                                dismissSheet()
+                                            }
                                         }
                                 ) {
                                     Row(
@@ -1780,6 +1908,7 @@ internal fun RankGridPickerSheet(
                     }
                 }
             }
+        }
         }
         }
     }

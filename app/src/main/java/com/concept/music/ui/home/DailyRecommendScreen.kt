@@ -44,8 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.concept.music.data.kugou.extractIsoDateFromText
 import com.concept.music.data.kugou.formatChineseHistoryDisplayTitle
@@ -77,7 +79,6 @@ import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.Locale
@@ -122,13 +123,13 @@ fun DailyRecommendScreen(
     currentSong: Song? = null,
     onSongMoreClick: (Song) -> Unit = {}
 ) {
-    val todayDailySongs by viewModel.dailyRecommendSongs.collectAsState()
-    val dailyHistoryEntries by viewModel.dailyHistoryEntries.collectAsState()
-    val selectedDailyHistory by viewModel.selectedDailyHistory.collectAsState()
-    val dailyHistorySongs by viewModel.dailyHistorySongs.collectAsState()
-    val dailyHistoryLoading by viewModel.dailyHistoryLoading.collectAsState()
-    val dailyRefreshing by viewModel.dailyRefreshing.collectAsState()
-    val loading by viewModel.loading.collectAsState()
+    val todayDailySongs by viewModel.dailyRecommendSongs.collectAsStateWithLifecycle()
+    val dailyHistoryEntries by viewModel.dailyHistoryEntries.collectAsStateWithLifecycle()
+    val selectedDailyHistory by viewModel.selectedDailyHistory.collectAsStateWithLifecycle()
+    val dailyHistorySongs by viewModel.dailyHistorySongs.collectAsStateWithLifecycle()
+    val dailyHistoryLoading by viewModel.dailyHistoryLoading.collectAsStateWithLifecycle()
+    val dailyRefreshing by viewModel.dailyRefreshing.collectAsStateWithLifecycle()
+    val loading by viewModel.loading.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.loadDailyHistoryList()
@@ -195,11 +196,16 @@ fun DailyRecommendScreen(
         coverUrl = dailySongs.firstOrNull()?.coverUrl,
         fallbackColor = ConceptCoralAccent
     )
-    val heroAccent = dailyAmbientState.value
-    val readableAccent = remember(heroAccent, isDarkDaily) {
-        resolveDailyReadableAccent(heroAccent, isDarkDaily)
-    }
     val dailyBackdropState = rememberConceptBackdropState()
+    var minVisibleDailySongs by remember(selectedDailyHistory?.historyName) { mutableIntStateOf(0) }
+    val displayedDailySongs by rememberProgressiveSongList(
+        sourceSongs = dailySongs,
+        listState = dailyListState,
+        resetKey = selectedDailyHistory?.historyName ?: "daily_recommend",
+        initialBatchSize = 40,
+        microBatchSize = 15,
+        minVisibleCount = minVisibleDailySongs
+    )
     val triggerDailyShuffle: () -> Unit = {
         if (dailySongs.isNotEmpty()) {
             if (onShufflePlay != null) onShufflePlay(dailySongs)
@@ -267,15 +273,17 @@ fun DailyRecommendScreen(
                                 }
                             },
                             actions = {
+                                val topBarAccent = dailyAmbientState.value
+                                val topBarReadableAccent = resolveDailyReadableAccent(topBarAccent, isDarkDaily)
                                 AnimatedVisibility(
                                     visible = showCollapsedDailyHero && dailySongs.isNotEmpty(),
                                     enter = fadeIn(tween(if (reducedMotion) 90 else 180)),
                                     exit = fadeOut(tween(if (reducedMotion) 80 else 140))
                                 ) {
-                                    val miniInk = resolveContrastInkOnAccent(heroAccent)
+                                    val miniInk = resolveContrastInkOnAccent(topBarAccent)
                                     Surface(
                                         shape = CircleShape,
-                                        color = heroAccent,
+                                        color = topBarAccent,
                                         modifier = Modifier
                                             .padding(end = 6.dp)
                                             .softCardClickable(shape = CircleShape) {
@@ -310,7 +318,7 @@ fun DailyRecommendScreen(
                                         today = today,
                                         dailyHistoryEntries = dailyHistoryEntries,
                                         selectedDailyHistory = selectedDailyHistory,
-                                        accentColor = readableAccent,
+                                        accentColor = topBarReadableAccent,
                                         onSelectDailyHistory = { entry -> viewModel.selectDailyHistory(entry) }
                                     )
                                 }
@@ -321,13 +329,6 @@ fun DailyRecommendScreen(
                 },
                 containerColor = Color.Transparent
             ) { padding ->
-                val displayedDailySongs by rememberProgressiveSongList(
-                    sourceSongs = dailySongs,
-                    listState = dailyListState,
-                    resetKey = selectedDailyHistory?.historyName ?: "daily_recommend",
-                    initialBatchSize = 40,
-                    microBatchSize = 15
-                )
                 val latestDailySongs by rememberUpdatedState(dailySongs)
                 Box(
                     modifier = Modifier
@@ -359,6 +360,8 @@ fun DailyRecommendScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
+                                    val heroAccent = dailyAmbientState.value
+                                    val readableAccent = resolveDailyReadableAccent(heroAccent, isDarkDaily)
                                     DailyCenteredAlbumStageArtwork(
                                         songs = dailySongs.take(3),
                                         monthAbbr = monthAbbr,
@@ -442,13 +445,16 @@ fun DailyRecommendScreen(
                                             modifier = Modifier.fillMaxWidth().padding(vertical = 72.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            CircularProgressIndicator(color = readableAccent, strokeWidth = 2.5.dp)
+                                            CircularProgressIndicator(
+                                                color = resolveDailyReadableAccent(dailyAmbientState.value, isDarkDaily),
+                                                strokeWidth = 2.5.dp
+                                            )
                                         }
                                     }
                                 } else if (dailySongs.isEmpty() && !isBusy) {
                                     item {
                                         DailyEmptyStateBox(
-                                            accentColor = readableAccent,
+                                            accentColor = resolveDailyReadableAccent(dailyAmbientState.value, isDarkDaily),
                                             onRetry = {
                                                 val curHist = selectedDailyHistory
                                                 if (curHist != null) viewModel.selectDailyHistory(curHist)
@@ -495,8 +501,18 @@ fun DailyRecommendScreen(
                                 .fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 104.dp)
                         ) {
-                            // 居中沉浸专辑舞台头部（绘制期延迟读取滚屏进度实现 120Hz 零重组微缩放景深）
+                            // 居中沉浸专辑舞台头部（外层只缩放/位移不设 alpha 防止切柔影；补 else 终态兜底）
                             item(key = "daily_centered_stage_hero", contentType = "daily_hero") {
+                                val heroAccent = dailyAmbientState.value
+                                val readableAccent = resolveDailyReadableAccent(heroAccent, isDarkDaily)
+                                val scrollProgressProvider: () -> Float = {
+                                    if (reducedMotion) 0f
+                                    else if (dailyListState.firstVisibleItemIndex == 0) {
+                                        (dailyListState.firstVisibleItemScrollOffset / 520f).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -508,12 +524,11 @@ fun DailyRecommendScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .graphicsLayer {
-                                                if (!reducedMotion && dailyListState.firstVisibleItemIndex == 0) {
-                                                    val p = (dailyListState.firstVisibleItemScrollOffset / 520f).coerceIn(0f, 1f)
+                                                if (!reducedMotion) {
+                                                    val p = scrollProgressProvider()
                                                     val s = 1f - 0.06f * p
                                                     scaleX = s
                                                     scaleY = s
-                                                    alpha = 1f - 0.35f * p
                                                     translationY = p * 22f
                                                 }
                                             },
@@ -527,7 +542,8 @@ fun DailyRecommendScreen(
                                             isDark = isDarkDaily,
                                             primarySize = 166.dp,
                                             wingSize = 122.dp,
-                                            wingOffsetX = 56.dp
+                                            wingOffsetX = 56.dp,
+                                            scrollProgressProvider = scrollProgressProvider
                                         )
                                     }
 
@@ -625,13 +641,16 @@ fun DailyRecommendScreen(
                                             .padding(vertical = 56.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        CircularProgressIndicator(color = readableAccent, strokeWidth = 2.5.dp)
+                                        CircularProgressIndicator(
+                                            color = resolveDailyReadableAccent(dailyAmbientState.value, isDarkDaily),
+                                            strokeWidth = 2.5.dp
+                                        )
                                     }
                                 }
                             } else if (dailySongs.isEmpty() && !isBusy) {
                                 item {
                                     DailyEmptyStateBox(
-                                        accentColor = readableAccent,
+                                        accentColor = resolveDailyReadableAccent(dailyAmbientState.value, isDarkDaily),
                                         onRetry = {
                                             val curHist = selectedDailyHistory
                                             if (curHist != null) viewModel.selectDailyHistory(curHist)
@@ -703,9 +722,10 @@ fun DailyRecommendScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val fabReadableAccent = resolveDailyReadableAccent(dailyAmbientState.value, isDarkDaily)
             FloatingScrollToTopButton(
                 visible = showDailyScrollTop,
-                accentColor = readableAccent,
+                accentColor = fabReadableAccent,
                 backdropState = dailyBackdropState,
                 onClick = {
                     dailyScope.launch {
@@ -716,11 +736,15 @@ fun DailyRecommendScreen(
 
             FloatingLocateCurrentSongButton(
                 visible = playingDailySongIndex >= 0,
-                accentColor = readableAccent,
+                accentColor = fabReadableAccent,
                 backdropState = dailyBackdropState,
                 onClick = {
                     if (playingDailySongIndex >= 0) {
                         dailyScope.launch {
+                            if (playingDailySongIndex >= displayedDailySongs.size) {
+                                minVisibleDailySongs = maxOf(minVisibleDailySongs, playingDailySongIndex + 24)
+                                withFrameNanos { }
+                            }
                             val targetLazyIndex = when {
                                 dailyAdaptive.useTwoPaneDetailLayout ->
                                     (playingDailySongIndex / 2 - 1).coerceAtLeast(0)
@@ -753,7 +777,8 @@ private fun DailyCenteredAlbumStageArtwork(
     isDark: Boolean,
     primarySize: Dp = 166.dp,
     wingSize: Dp = 122.dp,
-    wingOffsetX: Dp = 56.dp
+    wingOffsetX: Dp = 56.dp,
+    scrollProgressProvider: () -> Float = { 0f }
 ) {
     val primarySong = songs.getOrNull(0)
     val leftWingSong = songs.getOrNull(1)
@@ -765,11 +790,12 @@ private fun DailyCenteredAlbumStageArtwork(
             .fillMaxWidth()
             .height(primarySize + 24.dp)
             .drawBehind {
+                val fadeAlpha = (1f - 0.35f * scrollProgressProvider()).coerceIn(0f, 1f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            accentColor.copy(alpha = if (isDark) 0.30f else 0.20f),
-                            accentColor.copy(alpha = if (isDark) 0.09f else 0.05f),
+                            accentColor.copy(alpha = (if (isDark) 0.30f else 0.20f) * fadeAlpha),
+                            accentColor.copy(alpha = (if (isDark) 0.09f else 0.05f) * fadeAlpha),
                             Color.Transparent
                         ),
                         center = Offset(size.width / 2f, size.height * 0.54f),
@@ -792,7 +818,7 @@ private fun DailyCenteredAlbumStageArtwork(
                     translationX = -wingOffsetX.toPx()
                     translationY = 7.dp.toPx()
                     rotationZ = -7.5f
-                    alpha = 0.82f
+                    alpha = (0.82f * (1f - 0.35f * scrollProgressProvider())).coerceIn(0f, 1f)
                 }
             )
         }
@@ -808,24 +834,28 @@ private fun DailyCenteredAlbumStageArtwork(
                     translationX = wingOffsetX.toPx()
                     translationY = 7.dp.toPx()
                     rotationZ = 7.5f
-                    alpha = 0.82f
+                    alpha = (0.82f * (1f - 0.35f * scrollProgressProvider())).coerceIn(0f, 1f)
                 }
             )
         }
 
-        // 中央主封面（双层自绘柔影 + 底部柔暗托底 + 右下角玻璃日期邮票）
+        // 中央主封面（外层仅画同帧渐淡柔影，内层施加前景 alpha 渐隐，避免离屏裁切柔影）
         Box(
             modifier = Modifier
                 .size(primarySize)
                 .conceptSoftPopupShadow(
                     cornerRadius = 24.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = 1.15f
+                    ambientAlphaMultiplier = 1.15f,
+                    progressProvider = { (1f - 0.35f * scrollProgressProvider()).coerceIn(0f, 1f) }
                 )
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (1f - 0.35f * scrollProgressProvider()).coerceIn(0f, 1f)
+                    }
                     .clip(RoundedCornerShape(24.dp))
                     .background(Brush.linearGradient(listOf(accentColor, ConceptPrimaryDark))),
                 contentAlignment = Alignment.Center
@@ -1062,8 +1092,8 @@ private fun DailyHistoryDateSelectorButton(
     accentColor: Color = ConceptCoralAccent,
     onSelectDailyHistory: (DailyHistoryEntry?) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = LocalReducedMotionEnabled.current
 
     val options = remember(today, dailyHistoryEntries) {
         val todayTriple = parseDailyHistoryOptionLabels(null, today)
@@ -1092,28 +1122,29 @@ private fun DailyHistoryDateSelectorButton(
 
     var showPopup by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
-    var isSelectingTransition by remember { mutableStateOf(false) }
     var displaySelectedKey by remember { mutableStateOf(activeKey) }
 
     LaunchedEffect(activeKey, showPopup) {
-        if (showPopup) {
-            isSelectingTransition = false
-        }
         if (!showPopup) {
             displaySelectedKey = activeKey
-            isSelectingTransition = false
         }
     }
 
     val isExpanded = showPopup && !isClosing
-    val arrowRotation by animateFloatAsState(
+    val arrowRotationState = animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 90)
+        } else {
+            ConceptMotion.expressiveSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "dailyHistoryArrowRotate"
     )
     val buttonBgColor by animateColorAsState(
         targetValue = accentColor.copy(alpha = if (isExpanded || selectedDailyHistory != null) 0.17f else 0.12f),
-        animationSpec = tween(200),
+        animationSpec = tween(if (reducedMotion) 80 else 200),
         label = "dailyHistoryBtnBg"
     )
 
@@ -1149,8 +1180,12 @@ private fun DailyHistoryDateSelectorButton(
                     AnimatedContent(
                         targetState = activeOption.buttonLabel,
                         transitionSpec = {
-                            (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                                (fadeOut(tween(130)) + slideOutVertically(tween(160)) { -it / 3 })
+                            if (reducedMotion) {
+                                fadeIn(tween(80)) togetherWith fadeOut(tween(70))
+                            } else {
+                                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                                    (fadeOut(tween(130)) + slideOutVertically(tween(160)) { -it / 3 })
+                            }
                         },
                         label = "dailyHistoryBtnLabel"
                     ) { label ->
@@ -1175,7 +1210,7 @@ private fun DailyHistoryDateSelectorButton(
                     tint = accentColor,
                     modifier = Modifier
                         .size(16.dp)
-                        .graphicsLayer { rotationZ = arrowRotation }
+                        .graphicsLayer { rotationZ = arrowRotationState.value }
                 )
             }
         }
@@ -1184,7 +1219,6 @@ private fun DailyHistoryDateSelectorButton(
             expanded = showPopup,
             onDismissRequest = {
                 showPopup = false
-                isSelectingTransition = false
             },
             width = 164.dp,
             alignment = Alignment.TopEnd,
@@ -1196,9 +1230,13 @@ private fun DailyHistoryDateSelectorButton(
         ) { requestAnimatedDismiss ->
             val rowHeight = 38.dp
             val selectedIdx = options.indexOfFirst { it.entry?.historyName == displaySelectedKey }.coerceAtLeast(0)
-            val highlightOffsetY by animateDpAsState(
+            val highlightOffsetYState = animateDpAsState(
                 targetValue = rowHeight * selectedIdx,
-                animationSpec = ConceptMotion.expressiveSpring(),
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 80)
+                } else {
+                    ConceptMotion.expressiveSpring(visibilityThreshold = 0.5.dp)
+                },
                 label = "dailyHistoryHighlightSlide"
             )
 
@@ -1210,7 +1248,7 @@ private fun DailyHistoryDateSelectorButton(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
-                            .offset(y = highlightOffsetY)
+                            .offset { IntOffset(0, highlightOffsetYState.value.roundToPx()) }
                             .fillMaxWidth()
                             .height(rowHeight)
                             .clip(RoundedCornerShape(12.dp))
@@ -1223,12 +1261,12 @@ private fun DailyHistoryDateSelectorButton(
                             val isSelected = optKey == displaySelectedKey
                             val primaryColor by animateColorAsState(
                                 targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurface,
-                                animationSpec = tween(180),
+                                animationSpec = tween(if (reducedMotion) 80 else 180),
                                 label = "dailyHistDateColor_${optKey ?: "today"}"
                             )
                             val tagColor by animateColorAsState(
                                 targetValue = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                animationSpec = tween(180),
+                                animationSpec = tween(if (reducedMotion) 80 else 180),
                                 label = "dailyHistTagColor_${optKey ?: "today"}"
                             )
                             Row(
@@ -1237,21 +1275,17 @@ private fun DailyHistoryDateSelectorButton(
                                     .height(rowHeight)
                                     .clip(RoundedCornerShape(12.dp))
                                     .softClickable(
-                                        enabled = !isClosing && !isSelectingTransition,
+                                        enabled = !isClosing,
                                         pressScale = 0.97f
                                     ) {
-                                        if (isSelectingTransition || isClosing) return@softClickable
-                                        isSelectingTransition = true
+                                        if (isClosing) return@softClickable
                                         val changed = optKey != displaySelectedKey
                                         if (changed) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             displaySelectedKey = optKey
                                             onSelectDailyHistory(option.entry)
                                         }
-                                        scope.launch {
-                                            delay(if (changed) 130L else 45L)
-                                            requestAnimatedDismiss(null)
-                                        }
+                                        requestAnimatedDismiss(null)
                                     }
                                     .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,

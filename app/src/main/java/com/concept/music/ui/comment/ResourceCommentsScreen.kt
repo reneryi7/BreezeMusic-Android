@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.concept.music.data.kugou.deleteComment
 import com.concept.music.data.kugou.fetchResourceCommentReplies
 import com.concept.music.data.kugou.fetchResourceComments
@@ -15,6 +16,8 @@ import com.concept.music.data.model.SongComment
 import com.concept.music.data.vip.VipManager
 import com.concept.music.ui.components.extractCoverMeshColors
 import com.concept.music.ui.components.resolveCachedCoverPaletteSync
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -39,7 +42,7 @@ fun ResourceCommentsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val accountState by VipManager.accounts.state.collectAsState()
+    val accountState by VipManager.accounts.state.collectAsStateWithLifecycle()
     val currentUserId = accountState.currentId.orEmpty()
     val currentUserAvatar = accountState.profile?.avatarUrl.orEmpty()
 
@@ -51,7 +54,14 @@ fun ResourceCommentsScreen(
     var page by remember(targetType, resourceId) { mutableIntStateOf(1) }
     var hasMore by remember(targetType, resourceId) { mutableStateOf(true) }
     val loadJobRef = remember(targetType, resourceId) { arrayOfNulls<Job>(1) }
+    val replyJobs = remember(targetType, resourceId) { mutableMapOf<String, Job>() }
     val inFlightReplyIds = remember(targetType, resourceId) { mutableSetOf<String>() }
+
+    fun cancelInFlightReplyJobs() {
+        replyJobs.values.forEach { it.cancel() }
+        replyJobs.clear()
+        inFlightReplyIds.clear()
+    }
 
     // 预热歌单/专辑封面动态色板，保障与歌曲评论区一致的低饱和动态主题视觉体验
     LaunchedEffect(resourceCoverUrl, dynamicCoverAccentEnabled) {
@@ -68,8 +78,10 @@ fun ResourceCommentsScreen(
         if (reset) {
             loadJobRef[0]?.cancel()
             loadJobRef[0] = null
+            cancelInFlightReplyJobs()
         }
-        val launched = scope.launch {
+        // 使用 CoroutineStart.LAZY 先赋 loadJobRef[0] 再启动，杜绝同步快速返回时 finally 早于赋值执行导致 loading 永久卡死
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job]
             loading = true
             errorMsg = null
@@ -91,7 +103,7 @@ fun ResourceCommentsScreen(
                 totalCount = maxOf(cnt, merged.size)
                 page = targetPage
                 hasMore = list.size >= 8 && (reset || merged.size > prevCount)
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 hasMore = false
@@ -106,6 +118,7 @@ fun ResourceCommentsScreen(
             }
         }
         loadJobRef[0] = launched
+        launched.start()
     }
 
     LaunchedEffect(targetType, resourceId, commentType) {
@@ -116,6 +129,7 @@ fun ResourceCommentsScreen(
         onDispose {
             loadJobRef[0]?.cancel()
             loadJobRef[0] = null
+            cancelInFlightReplyJobs()
         }
     }
 
@@ -149,6 +163,7 @@ fun ResourceCommentsScreen(
             if (commentType != newType) {
                 loadJobRef[0]?.cancel()
                 loadJobRef[0] = null
+                cancelInFlightReplyJobs()
                 comments = emptyList()
                 loading = false
                 hasMore = true
@@ -167,9 +182,10 @@ fun ResourceCommentsScreen(
         onLoadReplies = { commentId ->
             if (commentId.isNotBlank() && inFlightReplyIds.add(commentId)) {
                 val targetSpecialChildId = comments.firstOrNull { it.id == commentId }?.specialChildId.orEmpty()
-                scope.launch {
+                val reqTab = commentType
+                val job = scope.launch {
                     try {
-                        val replies = runCatching {
+                        val replies = try {
                             withContext(Dispatchers.IO) {
                                 VipManager.music.fetchResourceCommentReplies(
                                     targetType = targetType,
@@ -181,8 +197,12 @@ fun ResourceCommentsScreen(
                                     fastPreviewOnly = true
                                 )
                             }
-                        }.getOrDefault(emptyList())
-                        if (replies.isNotEmpty()) {
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                        if (replies.isNotEmpty() && commentType == reqTab) {
                             comments = comments.map { cmt ->
                                 if (cmt.id == commentId) {
                                     val mergedReplies = (cmt.replies + replies).distinctBy { it.id }
@@ -194,9 +214,11 @@ fun ResourceCommentsScreen(
                             }
                         }
                     } finally {
+                        replyJobs.remove(commentId)
                         inFlightReplyIds.remove(commentId)
                     }
                 }
+                replyJobs[commentId] = job
             }
         },
         onFetchFloorReplies = { rootCmt, floorPage, floorPageSize ->
@@ -307,15 +329,44 @@ fun ResourceCommentsScreen(
                 }
                 val liked = nextLikedState
                 if (liked != null) {
-                    scope.launch(Dispatchers.IO) {
-                        runCatching {
-                            VipManager.music.likeResourceComment(
-                                targetType = targetType,
-                                resourceId = resourceId,
-                                commentId = commentId,
-                                like = liked,
-                                specialChildId = targetSpecialId
-                            )
+                    val reqTab = commentType
+                    scope.launch {
+                        val ok = try {
+                            withContext(Dispatchers.IO) {
+                                VipManager.music.likeResourceComment(
+                                    targetType = targetType,
+                                    resourceId = resourceId,
+                                    commentId = commentId,
+                                    like = liked,
+                                    specialChildId = targetSpecialId
+                                )
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!ok && commentType == reqTab) {
+                            // 服务端拒绝或网络失败时精确回滚乐观状态，避免点赞计数永久失真
+                            val revertDelta = if (liked) -1 else 1
+                            comments = comments.map { comment ->
+                                if (comment.id == commentId && comment.isLiked == liked) {
+                                    comment.copy(
+                                        isLiked = !liked,
+                                        likeCount = (comment.likeCount + revertDelta).coerceAtLeast(0)
+                                    )
+                                } else {
+                                    val revertedReplies = comment.replies.map { reply ->
+                                        if (reply.id == commentId && reply.isLiked == liked) {
+                                            reply.copy(
+                                                isLiked = !liked,
+                                                likeCount = (reply.likeCount + revertDelta).coerceAtLeast(0)
+                                            )
+                                        } else reply
+                                    }
+                                    comment.copy(replies = revertedReplies)
+                                }
+                            }
                         }
                     }
                 }

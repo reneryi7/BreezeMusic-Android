@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1856,8 +1857,8 @@ private fun RedesignedTopHeaderBar(
 ) {
     val context = LocalContext.current
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
-    val carState by com.concept.music.service.CarSessionManager.state.collectAsState()
-    val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsState()
+    val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
+    val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
@@ -2043,42 +2044,49 @@ private fun RedesignedTopHeaderBar(
                     val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
                     val usbTint = if (isBitPerfect) com.concept.music.ui.theme.ConceptMintAccent else ConceptCyanAccent
                     val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
-                    Surface(
-                        shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
-                        color = usbTint.copy(alpha = 0.18f),
-                        modifier = Modifier.softCardClickable(
-                            shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
-                            onClick = {
-                                if (onOpenUsbControl != null) {
-                                    onOpenUsbControl()
-                                } else {
-                                    val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                                    Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                    Box(
+                        modifier = Modifier
+                            .softCardClickable(
+                                shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
+                                clip = false,
+                                onClick = {
+                                    if (onOpenUsbControl != null) {
+                                        onOpenUsbControl()
+                                    } else {
+                                        val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
+                                        Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            }
-                        )
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(
-                                horizontal = if (isLargeScreen) 10.dp else 7.5.dp,
-                                vertical = if (isLargeScreen) 3.5.dp else 2.dp
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(if (isLargeScreen) 10.dp else 8.dp),
+                            color = usbTint.copy(alpha = 0.18f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Usb,
-                                contentDescription = "USB 独占输出",
-                                tint = usbTint,
-                                modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = usbCapsuleText,
-                                color = usbTint,
-                                fontSize = if (isLargeScreen) 12.sp else 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(
+                                    horizontal = if (isLargeScreen) 10.dp else 7.5.dp,
+                                    vertical = if (isLargeScreen) 3.5.dp else 2.dp
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Usb,
+                                    contentDescription = "USB 独占输出",
+                                    tint = usbTint,
+                                    modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = usbCapsuleText,
+                                    color = usbTint,
+                                    fontSize = if (isLargeScreen) 12.sp else 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
                         }
                     }
                 } else {

@@ -2,6 +2,7 @@ package com.concept.music.ui.components
 
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +58,7 @@ internal fun ProfessionalEqualizerPage(
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
+    val reducedMotion = LocalReducedMotionEnabled.current
     val cardBg = conceptFloatingCardColor()
     val elevatedBg = conceptElevatedSurfaceColor()
     val primaryText = MaterialTheme.colorScheme.onSurface
@@ -69,19 +72,21 @@ internal fun ProfessionalEqualizerPage(
         state.savedCustomEffects.firstOrNull { it.id == state.activeCustomEffectId }
     }
 
-    val effectiveCurveBands = remember(state) {
-        AudioEffectManager.computeEffectiveTenBandsMb(state)
-    }
-
     val selectedBandIdx = state.selectedPeqBandIndex.coerceIn(0, 9)
     val selectedBandLevelMb = state.tenBandLevels.getOrElse(selectedBandIdx) { 0 }
     val selectedBandQ = state.tenBandQFactors.getOrElse(selectedBandIdx) { 1.20f }
     val selectedBandHz = state.tenBandCenterHz.getOrElse(selectedBandIdx) { AudioEffectManager.DEFAULT_TEN_BAND_HZ[selectedBandIdx] }
     val selectedBandType = state.tenBandFilterTypes.getOrElse(selectedBandIdx) { PeqFilterType.PEAK }
 
-    val proChevronRotation by animateFloatAsState(
+    val proChevronRotationState = animateFloatAsState(
         targetValue = if (proPeqExpanded) 180f else 0f,
-        animationSpec = ConceptMotion.expressiveSpring(),
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 100)
+        } else {
+            ConceptMotion.expressiveSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
         label = "peqProChevron"
     )
 
@@ -196,7 +201,6 @@ internal fun ProfessionalEqualizerPage(
 
                         EqFrequencyResponseCurveCanvas(
                             state = state,
-                            tenBandLevels = effectiveCurveBands,
                             preampDb = state.preampGainDb,
                             enabled = state.isEnabled && !state.isAbBypassActive,
                             selectedBandIndex = selectedBandIdx,
@@ -207,7 +211,7 @@ internal fun ProfessionalEqualizerPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(AudiophileTargetCurve.entries) { target ->
+                            items(AudiophileTargetCurve.entries, key = { it.name }) { target ->
                                 val isMatched = state.activeSourceType == SoundEffectSourceType.CUSTOM_EQ &&
                                     state.tenBandLevels == target.tenBandMb &&
                                     state.tenBandFilterTypes == target.tenBandTypes
@@ -437,28 +441,36 @@ internal fun ProfessionalEqualizerPage(
                                                 }
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            IconButton(
-                                                onClick = {
-                                                    if (custom.id.startsWith("legacy_slot_")) {
-                                                        val slotIdx = custom.id.removePrefix("legacy_slot_").toIntOrNull()
-                                                        if (slotIdx != null) {
-                                                            AudioEffectManager.deleteCustomPeqSlot(slotIdx)
-                                                        } else {
-                                                            AudioEffectManager.deleteSavedCustomEffect(custom.id)
-                                                        }
-                                                    } else {
-                                                        AudioEffectManager.deleteSavedCustomEffect(custom.id)
-                                                    }
-                                                    Toast.makeText(context, "已删除「${custom.name}」", Toast.LENGTH_SHORT).show()
-                                                },
-                                                modifier = Modifier.size(24.dp)
+                                            Box(
+                                                modifier = Modifier.size(24.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "删除 ${custom.name}",
-                                                    tint = subText,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .requiredSize(38.dp)
+                                                        .clip(CircleShape)
+                                                        .softClickable {
+                                                            if (custom.id.startsWith("legacy_slot_")) {
+                                                                val slotIdx = custom.id.removePrefix("legacy_slot_").toIntOrNull()
+                                                                if (slotIdx != null) {
+                                                                    AudioEffectManager.deleteCustomPeqSlot(slotIdx)
+                                                                } else {
+                                                                    AudioEffectManager.deleteSavedCustomEffect(custom.id)
+                                                                }
+                                                            } else {
+                                                                AudioEffectManager.deleteSavedCustomEffect(custom.id)
+                                                            }
+                                                            Toast.makeText(context, "已删除「${custom.name}」", Toast.LENGTH_SHORT).show()
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "删除 ${custom.name}",
+                                                        tint = subText,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -535,7 +547,7 @@ internal fun ProfessionalEqualizerPage(
                                     tint = subText,
                                     modifier = Modifier
                                         .size(20.dp)
-                                        .graphicsLayer { rotationZ = proChevronRotation }
+                                        .graphicsLayer { rotationZ = proChevronRotationState.value }
                                 )
                             }
                         }
@@ -643,7 +655,7 @@ internal fun ProfessionalEqualizerPage(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            items(PeqFilterType.entries) { fType ->
+                                            items(PeqFilterType.entries, key = { it.name }) { fType ->
                                                 val selected = selectedBandType == fType
                                                 val selInk = resolveContrastInkOnAccent(ConceptCyanAccent)
                                                 Surface(
@@ -828,22 +840,19 @@ internal fun ProfessionalEqualizerPage(
             }
         }
 
-        // 无边框不透明「保存方案」居中命名浮层
+        // 无边框不透明「保存方案」居中命名浮层（接入 ConceptAnimatedOverlaySheet：内置 BackHandler / 遮罩阻断横滑 / 临界阻尼弹簧 / IME 避让）
         if (showSaveDialog) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(20f)
-                    .background(Color.Black.copy(alpha = if (isDark) 0.54f else 0.32f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { showSaveDialog = false }
-                    ),
+            ConceptAnimatedOverlaySheet(
+                onDismiss = { showSaveDialog = false },
+                isLandscape = true,
+                scrimAlpha = if (isDark) 0.54f else 0.32f,
+                zIndex = 85f,
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
+                        .imePadding()
+                        .navigationBarsPadding()
                         .padding(horizontal = 24.dp)
                         .widthIn(max = 400.dp)
                         .fillMaxWidth()
@@ -897,7 +906,7 @@ internal fun ProfessionalEqualizerPage(
                                     modifier = Modifier
                                         .weight(1f)
                                         .softCardClickable(shape = CircleShape) {
-                                            showSaveDialog = false
+                                            requestDismiss()
                                         }
                                 ) {
                                     Box(
@@ -924,8 +933,8 @@ internal fun ProfessionalEqualizerPage(
                                                     name = draftEffectName,
                                                     overwriteId = activeCustomEffect.id
                                                 )
-                                                showSaveDialog = false
                                                 Toast.makeText(context, "已更新「${saved.name}」", Toast.LENGTH_SHORT).show()
+                                                requestDismiss()
                                             }
                                     ) {
                                         Box(
@@ -952,8 +961,8 @@ internal fun ProfessionalEqualizerPage(
                                                 name = draftEffectName,
                                                 overwriteId = null
                                             )
-                                            showSaveDialog = false
                                             Toast.makeText(context, "已保存「${saved.name}」", Toast.LENGTH_SHORT).show()
+                                            requestDismiss()
                                         }
                                 ) {
                                     Box(
@@ -991,12 +1000,12 @@ private val PEQ_GRID_Y_FRACS = floatArrayOf(0.16f, 0.5f, 0.84f)
 @Composable
 private fun EqFrequencyResponseCurveCanvas(
     state: AudioEffectState,
-    tenBandLevels: List<Int>,
     preampDb: Float,
     enabled: Boolean,
     selectedBandIndex: Int = 0,
     onSelectBand: (Int) -> Unit = {}
 ) {
+    val density = LocalDensity.current
     val elevatedBg = conceptElevatedSurfaceColor()
     val gridBaseColor = MaterialTheme.colorScheme.onSurface
     val lineColor = if (enabled) ConceptPrimary else Color.Gray
@@ -1010,6 +1019,9 @@ private fun EqFrequencyResponseCurveCanvas(
     val curveMagsDb = remember { FloatArray(PEQ_CURVE_SAMPLE_COUNT) }
     val bandFreqsHz = remember { DoubleArray(10) }
     val bandMagsDb = remember { FloatArray(10) }
+    val curveStroke = remember(density) {
+        Stroke(width = with(density) { 2.4.dp.toPx() }, cap = StrokeCap.Round)
+    }
     val fillBrush = remember(lineColor, glowColor) {
         Brush.verticalGradient(
             colors = listOf(
@@ -1113,7 +1125,7 @@ private fun EqFrequencyResponseCurveCanvas(
             drawPath(
                 path = strokePath,
                 brush = strokeBrush,
-                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                style = curveStroke
             )
 
             val haloR = 7.dp.toPx()

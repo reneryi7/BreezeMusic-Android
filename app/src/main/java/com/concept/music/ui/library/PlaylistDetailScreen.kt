@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -46,10 +48,13 @@ import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
+import com.concept.music.ui.components.DetailCoverPaletteState
 import com.concept.music.ui.components.DetailScrollRevealedMarqueeTitle
 import com.concept.music.ui.components.detailAmbientHeaderWash
 import com.concept.music.ui.components.formatSongsTotalDurationLabel
+import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.components.rememberDetailCoverPalette
+import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.resolveContrastInkOnAccent
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.service.AppPermissionManager
@@ -251,31 +256,31 @@ fun PlaylistDetailScreen(
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val playlists by viewModel.playlists.collectAsState()
-    val customCoverOverrides by viewModel.customCoverOverrides.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
-    val songs by viewModel.librarySongs.collectAsState()
-    val loading by viewModel.libraryLoading.collectAsState()
-    val error by viewModel.libraryError.collectAsState()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val customCoverOverrides by viewModel.customCoverOverrides.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
+    val songs by viewModel.librarySongs.collectAsStateWithLifecycle()
+    val loading by viewModel.libraryLoading.collectAsStateWithLifecycle()
+    val error by viewModel.libraryError.collectAsStateWithLifecycle()
 
     val isHistory = playlistId == "history"
     var searchExpanded by remember(playlistId) { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortMode by remember { mutableStateOf(PlaylistSortMode.DEFAULT) }
-    var isMultiSelectMode by remember { mutableStateOf(false) }
-    var selectedSongIds by remember { mutableStateOf(setOf<String>()) }
-    var showBatchAddToPlaylistDialog by remember { mutableStateOf(false) }
-    var showBatchRemoveDialog by remember { mutableStateOf(false) }
-    var showBatchDownloadDialog by remember { mutableStateOf(false) }
-    var isBatchRemoving by remember { mutableStateOf(false) }
-    var showDuplicateCleanSheet by remember { mutableStateOf(false) }
-    var isCleaningDuplicates by remember { mutableStateOf(false) }
-    var showPlaylistCoverPreview by remember { mutableStateOf(false) }
-    var pendingCropCoverUri by remember { mutableStateOf<Uri?>(null) }
-    var isUpdatingPlaylistCover by remember { mutableStateOf(false) }
-    var showEditPlaylistDialog by remember { mutableStateOf(false) }
-    var showManageSheet by remember { mutableStateOf(false) }
-    var isSubSheetDismissing by remember { mutableStateOf(false) }
+    var searchQuery by remember(playlistId) { mutableStateOf("") }
+    var sortMode by remember(playlistId) { mutableStateOf(PlaylistSortMode.DEFAULT) }
+    var isMultiSelectMode by remember(playlistId) { mutableStateOf(false) }
+    var selectedSongIds by remember(playlistId) { mutableStateOf(setOf<String>()) }
+    var showBatchAddToPlaylistDialog by remember(playlistId) { mutableStateOf(false) }
+    var showBatchRemoveDialog by remember(playlistId) { mutableStateOf(false) }
+    var showBatchDownloadDialog by remember(playlistId) { mutableStateOf(false) }
+    var isBatchRemoving by remember(playlistId) { mutableStateOf(false) }
+    var showDuplicateCleanSheet by remember(playlistId) { mutableStateOf(false) }
+    var isCleaningDuplicates by remember(playlistId) { mutableStateOf(false) }
+    var showPlaylistCoverPreview by remember(playlistId) { mutableStateOf(false) }
+    var pendingCropCoverUri by remember(playlistId) { mutableStateOf<Uri?>(null) }
+    var isUpdatingPlaylistCover by remember(playlistId) { mutableStateOf(false) }
+    var showEditPlaylistDialog by remember(playlistId) { mutableStateOf(false) }
+    var showManageSheet by remember(playlistId) { mutableStateOf(false) }
+    var isSubSheetDismissing by remember(playlistId) { mutableStateOf(false) }
 
     val fallbackCoverPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -329,6 +334,7 @@ fun PlaylistDetailScreen(
         }
         isMultiSelectMode = false
         selectedSongIds = emptySet()
+        searchExpanded = false
         searchQuery = ""
         sortMode = PlaylistSortMode.DEFAULT
         val snapshot = songs.mapIndexed { idx, s -> SortableTrackEntry("${idx}_${s.id}_${s.hash}", s) }
@@ -534,14 +540,14 @@ fun PlaylistDetailScreen(
         }
     }
 
-    var showDeletePlaylistDialog by remember { mutableStateOf(false) }
-    var showUncollectPlaylistDialog by remember { mutableStateOf(false) }
-    var showSharePlaylistSheet by remember { mutableStateOf(false) }
-    var selectedSongForMenu by remember { mutableStateOf<Song?>(null) }
-    var songToAddToPlaylist by remember { mutableStateOf<Song?>(null) }
-    var showCreateDialogFromAdd by remember { mutableStateOf(false) }
+    var showDeletePlaylistDialog by remember(playlistId) { mutableStateOf(false) }
+    var showUncollectPlaylistDialog by remember(playlistId) { mutableStateOf(false) }
+    var showSharePlaylistSheet by remember(playlistId) { mutableStateOf(false) }
+    var selectedSongForMenu by remember(playlistId) { mutableStateOf<Song?>(null) }
+    var songToAddToPlaylist by remember(playlistId) { mutableStateOf<Song?>(null) }
+    var showCreateDialogFromAdd by remember(playlistId) { mutableStateOf(false) }
 
-    val hasAnySubSheet = showManageSheet || showSharePlaylistSheet || showDuplicateCleanSheet
+    val hasAnySubSheet = showManageSheet || showSharePlaylistSheet || showDuplicateCleanSheet || selectedSongForMenu != null
     LaunchedEffect(hasAnySubSheet, isSubSheetDismissing) {
         if (!hasAnySubSheet) isSubSheetDismissing = false
         onSubSheetOpenChanged(hasAnySubSheet && !isSubSheetDismissing)
@@ -589,12 +595,29 @@ fun PlaylistDetailScreen(
         isHistory -> ConceptMintAccent
         else -> ConceptPrimary
     }
-    val playlistCoverPalette = rememberDetailCoverPalette(
-        coverUrl = effectivePlaylistCoverUrl,
-        fallbackDominant = playlistFallbackAccent
-    )
+    // 普通歌单启用完整多色板，特殊歌单（我喜欢/最近播放）仅跑单路主色晕动画，节省 4 路多余颜色动画开销
+    val playlistCoverPalette = if (isOrdinaryPlaylist) {
+        rememberDetailCoverPalette(
+            coverUrl = effectivePlaylistCoverUrl,
+            fallbackDominant = playlistFallbackAccent
+        )
+    } else {
+        val singleAmbient = rememberDetailAmbientAccentColor(
+            coverUrl = effectivePlaylistCoverUrl,
+            fallbackColor = playlistFallbackAccent
+        )
+        val fallbackSecondary = rememberUpdatedState(if (isLikedPlaylist) Color(0xFFE11D48) else Color(0xFF0EA5E9))
+        remember(singleAmbient, fallbackSecondary) {
+            DetailCoverPaletteState(
+                dominant = singleAmbient,
+                secondary = fallbackSecondary,
+                tertiary = fallbackSecondary,
+                immersiveTop = singleAmbient,
+                immersiveBottom = singleAmbient
+            )
+        }
+    }
     val ambientAccentState = playlistCoverPalette.dominant
-    val activeAccentColor = if (isOrdinaryPlaylist) ambientAccentState.value else playlistFallbackAccent
 
     val isCoveredByGlobalOverlayForSearch = com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent.current
     androidx.activity.compose.BackHandler(
@@ -663,18 +686,17 @@ fun PlaylistDetailScreen(
     val showLocateButton = !isInlineReorderMode && !isMultiSelectMode && playingSongIndex >= 0
 
     val useWhiteOverCoverInk = useImmersiveSinglePane && !isTopBarSolid
-    val topBarPrimaryInk by animateColorAsState(
-        targetValue = if (useWhiteOverCoverInk) Color.White else MaterialTheme.colorScheme.onSurface,
-        animationSpec = tween(200),
-        label = "playlistTopBarPrimaryInk"
-    )
-    val topBarSecondaryInk by animateColorAsState(
-        targetValue = if (useWhiteOverCoverInk) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(200),
-        label = "playlistTopBarSecondaryInk"
-    )
 
     val playlistBackdropState = rememberConceptBackdropState()
+    var minVisiblePlaylistSongs by remember(playlistId, sortMode, searchQuery) { mutableIntStateOf(0) }
+    val displayedPlaylistSongs by rememberProgressiveSongList(
+        sourceSongs = filteredAndSortedSongs,
+        listState = listState,
+        resetKey = "${playlistId}_${sortMode.name}_$searchQuery",
+        initialBatchSize = 20,
+        microBatchSize = 15,
+        minVisibleCount = minVisiblePlaylistSongs
+    )
     Box(modifier = modifier.fillMaxSize()) {
         ConceptStageBackground(
             modifier = Modifier
@@ -694,13 +716,6 @@ fun PlaylistDetailScreen(
                 )
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val displayedPlaylistSongs by rememberProgressiveSongList(
-                    sourceSongs = filteredAndSortedSongs,
-                    listState = listState,
-                    resetKey = "${playlistId}_${sortMode.name}_$searchQuery",
-                    initialBatchSize = 20,
-                    microBatchSize = 15
-                )
                 val latestFilteredAndSortedSongs by rememberUpdatedState(filteredAndSortedSongs)
                 val curPlaylistPlayingId = currentSong?.id
                 val curPlaylistPlayingHash = currentSong?.hash.orEmpty()
@@ -742,7 +757,7 @@ fun PlaylistDetailScreen(
                             isExternal = isExternalPlaylist,
                             isCustomCreated = isCustomCreated,
                             canEditCover = canEditCover,
-                            isInlineReorderMode = isInlineReorderMode,
+                            isInlineReorderMode = isInlineReorderMode || isMultiSelectMode,
                             palette = playlistCoverPalette,
                             onPlayAll = {
                                 if (filteredAndSortedSongs.isNotEmpty()) {
@@ -770,7 +785,7 @@ fun PlaylistDetailScreen(
                             onCollectClick = onCollectToggle,
                             onEditMetaClick = { showEditPlaylistDialog = true },
                             onCoverClick = {
-                                if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
+                                if (!isInlineReorderMode && !isMultiSelectMode && (effectivePlaylistCoverUrl.isNotBlank() || canEditCover)) {
                                     showPlaylistCoverPreview = true
                                 }
                             }
@@ -796,7 +811,7 @@ fun PlaylistDetailScreen(
                                         totalSongCount = songs.size,
                                         filteredSongCount = filteredAndSortedSongs.size,
                                         totalDurationLabel = playlistTotalDurationLabel,
-                                        canCustomSortTracks = canCustomSortTracks,
+                                        canCustomSortTracks = canCustomSortTracks && !isMultiSelectMode,
                                         isPureLocalPlaylist = isPureLocalPlaylist,
                                         onEnterCustomSort = { enterInlineReorderMode() }
                                     )
@@ -977,7 +992,7 @@ fun PlaylistDetailScreen(
                                         isExternal = isExternalPlaylist,
                                         isCustomCreated = isCustomCreated,
                                         canEditCover = canEditCover,
-                                        isInlineReorderMode = isInlineReorderMode,
+                                        isInlineReorderMode = isInlineReorderMode || isMultiSelectMode,
                                         palette = playlistCoverPalette,
                                         statusBarTopDp = if (useImmersiveSinglePane) statusBarTopDp else 0.dp,
                                         scrollOffsetProvider = {
@@ -1000,7 +1015,7 @@ fun PlaylistDetailScreen(
                                         onCollectClick = onCollectToggle,
                                         onEditMetaClick = { showEditPlaylistDialog = true },
                                         onCoverClick = {
-                                            if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
+                                            if (!isInlineReorderMode && !isMultiSelectMode && (effectivePlaylistCoverUrl.isNotBlank() || canEditCover)) {
                                                 showPlaylistCoverPreview = true
                                             }
                                         }
@@ -1014,7 +1029,7 @@ fun PlaylistDetailScreen(
                                         palette = playlistCoverPalette,
                                         songCount = songs.size,
                                         canEditCover = canEditCover,
-                                        isInlineReorderMode = isInlineReorderMode,
+                                        isInlineReorderMode = isInlineReorderMode || isMultiSelectMode,
                                         scrollOffsetProvider = {
                                             if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 600
                                         },
@@ -1033,7 +1048,7 @@ fun PlaylistDetailScreen(
                                             }
                                         } else null,
                                         onCoverClick = {
-                                            if (effectivePlaylistCoverUrl.isNotBlank() || canEditCover) {
+                                            if (!isInlineReorderMode && !isMultiSelectMode && (effectivePlaylistCoverUrl.isNotBlank() || canEditCover)) {
                                                 showPlaylistCoverPreview = true
                                             }
                                         }
@@ -1054,7 +1069,7 @@ fun PlaylistDetailScreen(
                                         totalSongCount = songs.size,
                                         filteredSongCount = filteredAndSortedSongs.size,
                                         totalDurationLabel = playlistTotalDurationLabel,
-                                        canCustomSortTracks = canCustomSortTracks,
+                                        canCustomSortTracks = canCustomSortTracks && !isMultiSelectMode,
                                         isPureLocalPlaylist = isPureLocalPlaylist,
                                         onEnterCustomSort = { enterInlineReorderMode() }
                                     )
@@ -1204,13 +1219,24 @@ fun PlaylistDetailScreen(
                     }
                 }
 
-                // 顶部悬浮自适应顶栏（沉浸封面模式下封面可见时隐藏左上角标题，下滑浏览后自然渐显并支持超长跑马灯）
+                // 顶部悬浮自适应顶栏（将颜色动画限制于独立顶栏重组域内，滚动跨阈值与溶色全程外层 LazyColumn 零重组）
                 com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer(
                     isScrolled = isTopBarSolid,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .zIndex(6f)
                 ) {
+                    val topBarPrimaryInk by animateColorAsState(
+                        targetValue = if (useWhiteOverCoverInk) Color.White else MaterialTheme.colorScheme.onSurface,
+                        animationSpec = tween(200),
+                        label = "playlistTopBarPrimaryInk"
+                    )
+                    val topBarSecondaryInk by animateColorAsState(
+                        targetValue = if (useWhiteOverCoverInk) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(200),
+                        label = "playlistTopBarSecondaryInk"
+                    )
+                    val activeAccentColor = if (isOrdinaryPlaylist) ambientAccentState.value else playlistFallbackAccent
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1371,7 +1397,8 @@ fun PlaylistDetailScreen(
                                 }
                             }
                         } else if (isMultiSelectMode) {
-                            val allSelected = filteredAndSortedSongs.isNotEmpty() && selectedSongIds.size == filteredAndSortedSongs.size
+                            val allSelected = filteredAndSortedSongs.isNotEmpty() &&
+                                filteredAndSortedSongs.all { selectedSongIds.contains(it.selectionKey()) }
                             IconButton(
                                 onClick = {
                                     selectedSongIds = if (allSelected) {
@@ -1513,6 +1540,10 @@ fun PlaylistDetailScreen(
                     onClick = {
                         if (playingSongIndex >= 0) {
                             coroutineScope.launch {
+                                if (playingSongIndex >= displayedPlaylistSongs.size) {
+                                    minVisiblePlaylistSongs = maxOf(minVisiblePlaylistSongs, playingSongIndex + 24)
+                                    withFrameNanos { }
+                                }
                                 val headerOffset = if (adaptiveInfo.useTwoPaneDetailLayout) 1 else 2
                                 val targetLazyIndex = (headerOffset + playingSongIndex - 2).coerceAtLeast(0)
                                 listState.smoothFastScrollToItem(targetLazyIndex)
@@ -1705,7 +1736,8 @@ fun PlaylistDetailScreen(
                                 backdropState = playlistBackdropState,
                                 shape = RoundedCornerShape(24.dp),
                                 isDark = dockDark,
-                                variant = FrostedGlassVariant.FLOATING_CAPSULE
+                                variant = FrostedGlassVariant.FLOATING_CAPSULE,
+                                freezeBackdrop = !isMultiSelectMode
                             )
                     ) {
                     Row(
@@ -1962,11 +1994,17 @@ fun PlaylistDetailScreen(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (targetSong.coverUrl.isNotEmpty()) {
+                        val menuCoverModel = rememberOptimizedAsyncImageModel(
+                            rawUrl = targetSong.coverUrl,
+                            sizePx = 128,
+                            targetCdnSize = "150"
+                        )
+                        if (menuCoverModel != null) {
                             AsyncImage(
-                                model = targetSong.coverUrl,
+                                model = menuCoverModel,
                                 contentDescription = targetSong.title,
                                 contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.Low,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -2126,7 +2164,9 @@ fun PlaylistDetailScreen(
 
     if (showCreateDialogFromAdd) {
         val pendingSingle = songToAddToPlaylist
-        val pendingBatch = if (isMultiSelectMode) songs.filter { it.selectionKey() in selectedSongIds } else emptyList()
+        val pendingBatch = if (isMultiSelectMode) {
+            filteredAndSortedSongs.filter { it.selectionKey() in selectedSongIds }
+        } else emptyList()
         val pendingAll = if (pendingSingle != null) listOf(pendingSingle) else pendingBatch
         val isPureLocalCreate = pendingAll.isNotEmpty() && pendingAll.all { it.isLocalSong }
 

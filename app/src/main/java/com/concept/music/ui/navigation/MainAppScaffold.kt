@@ -1350,6 +1350,7 @@ internal fun MainAppScaffold(
         (showBottomNavBar || (showFloatingMiniBar && hasCurrentSong)) &&
         !isNowPlayingActive &&
         !showCommentsScreen &&
+        activeResourceCommentTarget == null &&
         !showViperEffectOverlay
 
     // 将全屏沉浸浮层覆盖状态即时同步至全局嵌套毛玻璃门控，避免播放页/评论/音效页进出过渡期间
