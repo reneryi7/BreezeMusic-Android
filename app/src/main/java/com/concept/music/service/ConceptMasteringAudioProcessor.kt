@@ -592,6 +592,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             hasActiveConvolver = false
             activeConvolverIrId = ""
             lastIrsAssetVersion = -1L
+            if (isTelemetryPrimary) {
+                AudioEffectManager.currentConvolverFdlCapacityBins = 0
+            }
         }
         cachedAntiClipForXfade = false
         cachedCarRightGainForXfade = 1.0f
@@ -629,6 +632,12 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                     val configured = conv.configureFromPrecomputed(precomputed)
                     hasActiveConvolver = configured
                     activeConvolverIrId = if (configured) activeIrId else ""
+                    if (isTelemetryPrimary) {
+                        AudioEffectManager.currentConvolverFdlCapacityBins = if (configured) conv.fdlCapacityBins else 0
+                        if (configured && !AudioEffectManager.dualDeckCrossfadeActiveHint) {
+                            precomputed.trimUnusedWorkspaces()
+                        }
+                    }
                     if (configured && hasProcessedFramesSinceFlush) {
                         // 播放中途切入/切换官方卷积核：从 0.0 湿声沿卷积器自身 512 帧对齐干声平滑升起，零梳状滤波、零 10.7ms 跌落
                         conv.primeWetMix(0.0)
@@ -647,6 +656,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             if (fftConvolver != null) {
                 fftConvolver?.release()
                 fftConvolver = null
+                if (isTelemetryPrimary) {
+                    AudioEffectManager.currentConvolverFdlCapacityBins = 0
+                }
             }
             hasActiveConvolver = false
             activeConvolverIrId = ""

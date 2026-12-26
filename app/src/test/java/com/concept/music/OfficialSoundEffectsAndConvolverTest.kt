@@ -495,4 +495,42 @@ class OfficialSoundEffectsAndConvolverTest {
             AudioEffectManager.resetForTest()
         }
     }
+
+    @Test
+    fun testConvolverFdlWorkspaceBudgetAndTrim_ZeroDeadMemoryRetention() {
+        AudioEffectManager.resetForTest()
+        try {
+            val ir = ParsedImpulseResponse(
+                sampleRateHz = 48_000,
+                leftTaps = FloatArray(1024) { if (it == 0) 1f else 0f },
+                rightTaps = FloatArray(1024) { if (it == 0) 1f else 0f },
+                autoGainScale = 1f
+            )
+            // 1. 单轨首载（无已分配 FDL）：仅预分配 1 份，节省 1.5 MiB
+            AudioEffectManager.dualDeckCrossfadeActiveHint = false
+            AudioEffectManager.currentConvolverFdlCapacityBins = 0
+            assertEquals(1, AudioEffectManager.resolvePreallocateWorkspaceCount(ir, 48_000))
+
+            // 2. 单轨已持有足够容量切换同规格或更小 IR：0 份预分配，避免 ~3 MiB 死数组滞留
+            val requiredBins = 2 * PartitionedFftConvolver.HALF_BINS
+            AudioEffectManager.currentConvolverFdlCapacityBins = requiredBins
+            assertEquals(0, AudioEffectManager.resolvePreallocateWorkspaceCount(ir, 48_000))
+
+            // 3. 开启双轨交叉：首载需 2 份，主 Deck 已有足够容量时仅需 1 份供副 Deck 使用
+            AudioEffectManager.dualDeckCrossfadeActiveHint = true
+            AudioEffectManager.currentConvolverFdlCapacityBins = 0
+            assertEquals(2, AudioEffectManager.resolvePreallocateWorkspaceCount(ir, 48_000))
+            AudioEffectManager.currentConvolverFdlCapacityBins = requiredBins
+            assertEquals(1, AudioEffectManager.resolvePreallocateWorkspaceCount(ir, 48_000))
+
+            // 4. trimUnusedWorkspaces 彻底清空未借出的预分配工作区
+            val spectra = PartitionedFftConvolver.precompute("trim_test_ir", ir, 48_000, preallocateWorkspaces = 2)
+            assertNotNull(spectra)
+            assertEquals(2, spectra!!.unusedWorkspaceCount)
+            spectra.trimUnusedWorkspaces()
+            assertEquals(0, spectra.unusedWorkspaceCount)
+        } finally {
+            AudioEffectManager.resetForTest()
+        }
+    }
 }

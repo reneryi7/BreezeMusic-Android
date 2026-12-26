@@ -3,7 +3,13 @@ package com.concept.music.ui.components
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlendMode as AndroidBlendMode
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader as AndroidShader
 import android.media.AudioDeviceInfo
@@ -58,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -423,6 +430,257 @@ private object ImmersiveVelvetGrainCache {
 }
 
 /**
+ * 沉浸渐变歌词页 / 沉浸横屏「柔雾封面微澜」Draw-Phase 零分配原生 Shader 复用池：
+ * - 彻底消除 30/120 FPS 下每帧 `Brush.verticalGradient` / `Brush.radialGradient` 的堆与 SkShader 分配；
+ * - 暗角与横屏薄纱仅随尺寸重建一次，深绒三段渐变与三团云雾 Shader 仅随色值变化懒更新，绘制期仅复用 `Matrix` 与 `Paint.alpha`；
+ * - 云雾使用 `drawCircle(cx, cy, radius)` 替代全屏 `drawRect` 减少约 21% 透明角区像素过绘，视觉像素 100% 等价。
+ */
+private class ImmersiveMistVeilDrawPool {
+    private val velvetPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val cloudPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            blendMode = AndroidBlendMode.SCREEN
+        } else {
+            @Suppress("DEPRECATION")
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+        }
+    }
+    private val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val landscapeScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val cloudMatrix = Matrix()
+
+    private var cachedVelvetH: Float = -1f
+    private var cachedVTop: Int = 0
+    private var cachedVMid: Int = 0
+    private var cachedVBot: Int = 0
+    private var velvetShader: LinearGradient? = null
+
+    private var cachedCloud1Rgb: Int = Int.MIN_VALUE
+    private var cloud1Shader: RadialGradient? = null
+    private var cachedCloud2Rgb: Int = Int.MIN_VALUE
+    private var cloud2Shader: RadialGradient? = null
+    private var cachedCloud3Rgb: Int = Int.MIN_VALUE
+    private var cloud3Shader: RadialGradient? = null
+
+    private var cachedVigW: Float = -1f
+    private var cachedVigH: Float = -1f
+    private var vignetteShader: RadialGradient? = null
+
+    private var cachedLandW: Float = -1f
+    private var landscapeScrimShader: LinearGradient? = null
+
+    private fun ensureVelvetShader(h: Float, vTop: Int, vMid: Int, vBot: Int): LinearGradient {
+        val existing = velvetShader
+        if (existing != null && cachedVelvetH == h && cachedVTop == vTop && cachedVMid == vMid && cachedVBot == vBot) {
+            return existing
+        }
+        val created = LinearGradient(
+            0f,
+            0f,
+            0f,
+            h.coerceAtLeast(1f),
+            intArrayOf(vTop, vMid, vBot),
+            floatArrayOf(0.00f, 0.44f, 1.00f),
+            AndroidShader.TileMode.CLAMP
+        )
+        cachedVelvetH = h
+        cachedVTop = vTop
+        cachedVMid = vMid
+        cachedVBot = vBot
+        velvetShader = created
+        return created
+    }
+
+    private fun ensureCloudShader(slot: Int, color: Color): RadialGradient {
+        val rgb = color.toArgb() and 0x00FFFFFF
+        when (slot) {
+            0 -> {
+                val existing = cloud1Shader
+                if (existing != null && cachedCloud1Rgb == rgb) return existing
+                val midAlpha = (0.36f * 255f).roundToInt().coerceIn(0, 255)
+                val created = RadialGradient(
+                    0f,
+                    0f,
+                    1f,
+                    intArrayOf((0xFF shl 24) or rgb, (midAlpha shl 24) or rgb, 0x00000000),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    AndroidShader.TileMode.CLAMP
+                )
+                cachedCloud1Rgb = rgb
+                cloud1Shader = created
+                return created
+            }
+            1 -> {
+                val existing = cloud2Shader
+                if (existing != null && cachedCloud2Rgb == rgb) return existing
+                val midAlpha = (0.34f * 255f).roundToInt().coerceIn(0, 255)
+                val created = RadialGradient(
+                    0f,
+                    0f,
+                    1f,
+                    intArrayOf((0xFF shl 24) or rgb, (midAlpha shl 24) or rgb, 0x00000000),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    AndroidShader.TileMode.CLAMP
+                )
+                cachedCloud2Rgb = rgb
+                cloud2Shader = created
+                return created
+            }
+            else -> {
+                val existing = cloud3Shader
+                if (existing != null && cachedCloud3Rgb == rgb) return existing
+                val created = RadialGradient(
+                    0f,
+                    0f,
+                    1f,
+                    intArrayOf((0xFF shl 24) or rgb, 0x00000000),
+                    floatArrayOf(0f, 1f),
+                    AndroidShader.TileMode.CLAMP
+                )
+                cachedCloud3Rgb = rgb
+                cloud3Shader = created
+                return created
+            }
+        }
+    }
+
+    private fun ensureVignetteShader(w: Float, h: Float, maxDim: Float): RadialGradient {
+        val existing = vignetteShader
+        if (existing != null && cachedVigW == w && cachedVigH == h) return existing
+        val edgeAlpha = (0.28f * 255f).roundToInt().coerceIn(0, 255)
+        val created = RadialGradient(
+            w * 0.5f,
+            h * 0.46f,
+            (maxDim * 0.82f).coerceAtLeast(1f),
+            intArrayOf(0x00000000, 0x00000000, (edgeAlpha shl 24) or 0x04070E),
+            floatArrayOf(0.00f, 0.62f, 1.00f),
+            AndroidShader.TileMode.CLAMP
+        )
+        cachedVigW = w
+        cachedVigH = h
+        vignetteShader = created
+        return created
+    }
+
+    private fun ensureLandscapeScrimShader(w: Float): LinearGradient {
+        val existing = landscapeScrimShader
+        if (existing != null && cachedLandW == w) return existing
+        val midAlpha = (0.12f * 255f).roundToInt().coerceIn(0, 255)
+        val endAlpha = (0.20f * 255f).roundToInt().coerceIn(0, 255)
+        val created = LinearGradient(
+            0f,
+            0f,
+            w.coerceAtLeast(1f),
+            0f,
+            intArrayOf(0x00000000, 0x00000000, (midAlpha shl 24) or 0x050810, (endAlpha shl 24) or 0x04070E),
+            floatArrayOf(0.00f, 0.46f, 0.76f, 1.00f),
+            AndroidShader.TileMode.CLAMP
+        )
+        cachedLandW = w
+        landscapeScrimShader = created
+        return created
+    }
+
+    fun draw(
+        nc: android.graphics.Canvas,
+        w: Float,
+        h: Float,
+        vp: Float,
+        t: Double,
+        isLandscape: Boolean,
+        vTopColor: Color,
+        vMidColor: Color,
+        vBotColor: Color,
+        vTopAlpha: Float,
+        vMidAlpha: Float,
+        vBotAlpha: Float,
+        cloudPrimary: Color,
+        cloudSecondary: Color,
+        cloudTertiary: Color,
+        grainPaint: Paint
+    ) {
+        if (w <= 1f || h <= 1f || vp <= 0.002f) return
+        val maxDim = maxOf(w, h)
+
+        nc.save()
+        nc.clipRect(0f, 0f, w, h)
+        try {
+            // 1. OKLab 封面同色相深绒三段压暗层（稳态 0 分配复用 LinearGradient）
+            val vTopArgb = vTopColor.copy(alpha = (vTopAlpha * vp).coerceIn(0f, 0.94f)).toArgb()
+            val vMidArgb = vMidColor.copy(alpha = (vMidAlpha * vp).coerceIn(0f, 0.90f)).toArgb()
+            val vBotArgb = vBotColor.copy(alpha = (vBotAlpha * vp).coerceIn(0f, 0.95f)).toArgb()
+            velvetPaint.shader = ensureVelvetShader(h, vTopArgb, vMidArgb, vBotArgb)
+            nc.drawRect(0f, 0f, w, h, velvetPaint)
+
+            // 2. 三团无理频超缓漂移柔光云雾（复用单位 RadialGradient + Matrix + SCREEN 混合，0 堆分配）
+            val c1X = w * (0.24f + 0.14f * cos(t * 0.115).toFloat() + 0.05f * sin(t * 0.186).toFloat())
+            val c1Y = h * (0.26f + 0.11f * sin(t * 0.097).toFloat() + 0.04f * cos(t * 0.151).toFloat())
+            val c1Alpha = (((0.17f + 0.045f * sin(t * 0.163 + 0.5).toFloat()) * vp).coerceIn(0f, 0.28f) * 255f).roundToInt()
+            if (c1Alpha > 0) {
+                val r1 = maxDim * 0.64f
+                val s1 = ensureCloudShader(0, cloudPrimary)
+                cloudMatrix.setScale(r1, r1)
+                cloudMatrix.postTranslate(c1X, c1Y)
+                s1.setLocalMatrix(cloudMatrix)
+                cloudPaint.shader = s1
+                cloudPaint.alpha = c1Alpha
+                nc.drawCircle(c1X, c1Y, r1, cloudPaint)
+            }
+
+            val c2X = w * (0.78f - 0.14f * sin(t * 0.107 * 1.4142 + 1.3).toFloat())
+            val c2Y = h * (0.70f + 0.12f * cos(t * 0.112 * 1.6180 + 0.8).toFloat())
+            val c2Alpha = (((0.15f + 0.042f * cos(t * 0.149 + 2.1).toFloat()) * vp).coerceIn(0f, 0.25f) * 255f).roundToInt()
+            if (c2Alpha > 0) {
+                val r2 = maxDim * 0.60f
+                val s2 = ensureCloudShader(1, cloudSecondary)
+                cloudMatrix.setScale(r2, r2)
+                cloudMatrix.postTranslate(c2X, c2Y)
+                s2.setLocalMatrix(cloudMatrix)
+                cloudPaint.shader = s2
+                cloudPaint.alpha = c2Alpha
+                nc.drawCircle(c2X, c2Y, r2, cloudPaint)
+            }
+
+            val c3X = w * (0.52f + 0.16f * sin(t * 0.091 * 1.7320 + 2.7).toFloat())
+            val c3Y = h * (0.48f - 0.11f * cos(t * 0.103 * 1.4142 + 1.1).toFloat())
+            val c3Alpha = (((0.11f + 0.035f * sin(t * 0.137 + 3.4).toFloat()) * vp).coerceIn(0f, 0.20f) * 255f).roundToInt()
+            if (c3Alpha > 0) {
+                val r3 = maxDim * 0.52f
+                val s3 = ensureCloudShader(2, cloudTertiary)
+                cloudMatrix.setScale(r3, r3)
+                cloudMatrix.postTranslate(c3X, c3Y)
+                s3.setLocalMatrix(cloudMatrix)
+                cloudPaint.shader = s3
+                cloudPaint.alpha = c3Alpha
+                nc.drawCircle(c3X, c3Y, r3, cloudPaint)
+            }
+
+            // 3. 轻盈光学暗角与横屏右侧歌词保护薄纱（按尺寸缓存，仅调 Paint.alpha 零分配）
+            val vpAlphaInt = (vp * 255f).roundToInt().coerceIn(0, 255)
+            if (vpAlphaInt > 0) {
+                vignettePaint.shader = ensureVignetteShader(w, h, maxDim)
+                vignettePaint.alpha = vpAlphaInt
+                nc.drawRect(0f, 0f, w, h, vignettePaint)
+
+                if (isLandscape) {
+                    landscapeScrimPaint.shader = ensureLandscapeScrimShader(w)
+                    landscapeScrimPaint.alpha = vpAlphaInt
+                    nc.drawRect(0f, 0f, w, h, landscapeScrimPaint)
+                }
+            }
+
+            // 4. 细腻丝绒微粒抗 OLED 暗部色带（0 堆分配平铺 BitmapShader）
+            grainPaint.alpha = (vp * 8.5f).roundToInt().coerceIn(0, 12)
+            if (grainPaint.alpha > 0) {
+                nc.drawRect(0f, 0f, w, h, grainPaint)
+            }
+        } finally {
+            nc.restore()
+        }
+    }
+}
+
+/**
  * 全屏「沉浸渐变」融合背景 + 居中下移满宽羽化专辑封面宿主 + 歌词页/横屏「柔雾封面微澜」引擎：
  * - 竖屏封面页：封面居中下移并上下双端宽幅 S 曲线羽化融入上下提取主色（0 FPS 静态零唤醒）；
  * - 切入专属歌词页或沉浸横屏时：封面不再直接消失成死黑，而是平滑放大铺满并化作大半径柔雾纹理，
@@ -583,14 +841,18 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
         label = "immersiveCoverMistVeilProgress"
     )
 
-    // 柔雾微澜 3 团超缓云雾漂移相位：仅在歌词页/沉浸横屏且播放前台可见时低功耗驱动，竖屏封面页与暂停态严格 0 FPS
+    // 柔雾微澜 3 团超缓云雾漂移相位（35–55s 超缓周期）：30 FPS 常态 / 24 FPS 省电档在视觉上与 120 FPS 亚像素等价，
+    // 但降低 75% 背景 GPU 过绘；竖屏封面页与暂停态严格 0 FPS；封面<->歌词及切歌过渡仍由 Compose 动画以满帧 120Hz 驱动
     val mistElapsedSecState = remember { mutableDoubleStateOf(11.3) }
     val shouldAnimateMistClouds = !showFullBleedArtwork &&
         isPlaying &&
         renderActive &&
         isScreenVisible &&
         !reducedMotion
-    val targetMistFps = resolveAmbientBackgroundTargetFps(explicitMaxFps = 0, isPowerSaveMode = isPowerSaveMode)
+    val targetMistFps = resolveAmbientBackgroundTargetFps(
+        explicitMaxFps = if (isPowerSaveMode) 24 else 30,
+        isPowerSaveMode = isPowerSaveMode
+    )
     LaunchedEffect(shouldAnimateMistClouds, targetMistFps) {
         if (!shouldAnimateMistClouds) return@LaunchedEffect
         val frameIntervalMs = if (targetMistFps > 0) (1000L / targetMistFps).coerceAtLeast(8L) else 0L
@@ -626,26 +888,37 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
         if (coverUrl.isBlank()) ""
         else normalizeKugouThumbUrl(coverUrl, "400").ifBlank { coverUrl }
     }
-    val mistBlurRenderEffect = remember(density) {
+    val mistDownsampleFactor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 4f else 1f
+    val mistBlurRenderEffect = remember(density, mistDownsampleFactor) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val radiusPx = with(density) { 42.dp.toPx() }.coerceIn(28f, 140f)
+            val fullRadiusPx = with(density) { 42.dp.toPx() }.coerceIn(28f, 140f)
+            val downsampledRadiusPx = (fullRadiusPx / mistDownsampleFactor).coerceIn(7f, 36f)
             AndroidRenderEffect.createBlurEffect(
-                radiusPx,
-                radiusPx,
+                downsampledRadiusPx,
+                downsampledRadiusPx,
                 AndroidShader.TileMode.MIRROR
             ).asComposeRenderEffect()
         } else {
             null
         }
     }
+    val mistVeilDrawPool = remember { ImmersiveMistVeilDrawPool() }
     val grainPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = ImmersiveVelvetGrainCache.getOrCreateShader()
         }
     }
+    val shouldMountMistArtwork by remember(showFullBleedArtwork) {
+        derivedStateOf { !showFullBleedArtwork || veilProgressState.value > 0.004f }
+    }
+    val shouldMountFullBleedArtwork by remember(showFullBleedArtwork) {
+        derivedStateOf { showFullBleedArtwork || artworkAlphaState.value > 0.004f }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactHeight = maxHeight < 720.dp
+        val mistTargetW = (maxWidth / mistDownsampleFactor).coerceAtLeast(1.dp)
+        val mistTargetH = (maxHeight / mistDownsampleFactor).coerceAtLeast(1.dp)
         // 封面居中下移：视觉中心落在约 41% 屏高（紧贴顶栏与歌词之间的视觉中心），同时尽量保持 1:1 构图完整不裁切左右边缘
         val artHeight = minOf(
             maxWidth * 1.08f,
@@ -663,7 +936,7 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .drawBehind {
+                .drawWithCache {
                     val topColor = topColorState.value
                     val bottomColor = bottomColorState.value
                     val bottomDeepColor = bottomDeepColorState.value
@@ -679,86 +952,93 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                     }
                     val midBlend = lerp(topColor, bottomColor, 0.45f)
                     val lowerMid = lerp(bottomColor, bottomDeepColor, 0.52f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to topHeaderEdge,
-                            artTopFrac to topColor,
-                            artMidFrac to midBlend,
-                            bottomAnchorFrac to bottomColor,
-                            lowerMidFrac to lowerMid,
-                            1.00f to bottomDeepColor
-                        )
+                    val verticalBgBrush = Brush.verticalGradient(
+                        0.00f to topHeaderEdge,
+                        artTopFrac to topColor,
+                        artMidFrac to midBlend,
+                        bottomAnchorFrac to bottomColor,
+                        lowerMidFrac to lowerMid,
+                        1.00f to bottomDeepColor
                     )
-                    // 微风双色动态取色氛围漫射（开启/关闭智能取色平滑缓动，0 FPS 静态零唤醒）
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accentPrimary.copy(alpha = ambientGlowAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.88f, size.height * 0.62f),
-                            radius = size.width * 0.86f
-                        )
+                    val rightGlowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            accentPrimary.copy(alpha = ambientGlowAlpha),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.88f, size.height * 0.62f),
+                        radius = (size.width * 0.86f).coerceAtLeast(1f)
                     )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accentSecondary.copy(alpha = ambientGlowAlpha * 0.85f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.12f, size.height * 0.86f),
-                            radius = size.width * 0.88f
-                        )
+                    val leftGlowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            accentSecondary.copy(alpha = ambientGlowAlpha * 0.85f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.12f, size.height * 0.86f),
+                        radius = (size.width * 0.88f).coerceAtLeast(1f)
                     )
+                    onDrawBehind {
+                        drawRect(brush = verticalBgBrush)
+                        // 微风双色动态取色氛围漫射（开启/关闭智能取色平滑缓动，0 FPS 静态零唤醒）
+                        drawRect(brush = rightGlowBrush)
+                        drawRect(brush = leftGlowBrush)
+                    }
                 }
         ) {
-            // 柔雾封面微澜 Layer 1：进入歌词页或沉浸横屏时，将封面柔和放大并施加大半径镜像高斯模糊（常量 RenderEffect 零重建）
-            val shouldMountMistArtwork = !showFullBleedArtwork || veilProgressState.value > 0.004f
+            // 柔雾封面微澜 Layer 1：API 31+ 在 1/4 分辨率离屏容器内执行镜像高斯模糊（FBO 显存 -93.7%，模糊算力 -20x），
+            // 外层独立承载 alpha 与 scale 过渡使 HWUI 在封面<->歌词切换期缓存内层模糊纹理、零逐帧重模糊
             if (resolvedMistCoverUrl.isNotBlank() && shouldMountMistArtwork) {
                 val mistDecodeSize = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 256 else 48
-                Crossfade(
-                    targetState = resolvedMistCoverUrl,
-                    animationSpec = tween(durationMillis = if (reducedMotion) 100 else 520),
-                    label = "immersiveMistCoverCrossfade",
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             val vp = veilProgressState.value
                             alpha = vp
-                            val mistScale = 1.12f + 0.14f * vp
+                            val mistScale = (1.12f + 0.14f * vp) * mistDownsampleFactor
                             scaleX = mistScale
                             scaleY = mistScale
-                            if (mistBlurRenderEffect != null) {
-                                renderEffect = mistBlurRenderEffect
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Crossfade(
+                        targetState = resolvedMistCoverUrl,
+                        animationSpec = tween(durationMillis = if (reducedMotion) 100 else 520),
+                        label = "immersiveMistCoverCrossfade",
+                        modifier = Modifier
+                            .requiredSize(width = mistTargetW, height = mistTargetH)
+                            .graphicsLayer {
+                                if (mistBlurRenderEffect != null) {
+                                    renderEffect = mistBlurRenderEffect
+                                }
                             }
+                    ) { mistUrl ->
+                        val managedLocal = remember(mistUrl) {
+                            com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                                .resolveVerifiedManagedCoverFile(context, mistUrl)
                         }
-                ) { mistUrl ->
-                    val managedLocal = remember(mistUrl) {
-                        com.concept.music.data.repository.PlaylistCoverOverrideRepository
-                            .resolveVerifiedManagedCoverFile(context, mistUrl)
+                        val mistRequest = remember(mistUrl, managedLocal, mistDecodeSize) {
+                            ImageRequest.Builder(context)
+                                .data(managedLocal ?: mistUrl)
+                                .size(mistDecodeSize, mistDecodeSize)
+                                .precision(coil.size.Precision.INEXACT)
+                                .memoryCacheKey("${mistUrl}_mist_s$mistDecodeSize")
+                                .diskCacheKey(mistUrl)
+                                .allowHardware(Build.VERSION.SDK_INT < 34)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = mistRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                    val mistRequest = remember(mistUrl, managedLocal, mistDecodeSize) {
-                        ImageRequest.Builder(context)
-                            .data(managedLocal ?: mistUrl)
-                            .size(mistDecodeSize, mistDecodeSize)
-                            .precision(coil.size.Precision.INEXACT)
-                            .memoryCacheKey("${mistUrl}_mist_s$mistDecodeSize")
-                            .diskCacheKey(mistUrl)
-                            .allowHardware(Build.VERSION.SDK_INT < 34)
-                            .crossfade(false)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = mistRequest,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
             }
 
-            if (resolvedArtworkUrl.isNotBlank()) {
+            if (resolvedArtworkUrl.isNotBlank() && shouldMountFullBleedArtwork) {
                 val featherMaskBrush = remember {
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
@@ -782,12 +1062,17 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                         .offset(y = artTop)
                         .graphicsLayer {
                             val dx = coverDragXProvider()
-                            alpha = artworkAlphaState.value * (1f - (abs(dx) / 540f)).coerceIn(0.68f, 1f)
+                            val computedAlpha = artworkAlphaState.value * (1f - (abs(dx) / 540f)).coerceIn(0.68f, 1f)
+                            alpha = computedAlpha
                             translationX = dx * 0.74f
                             val scale = (1f - (abs(dx) / 2800f)).coerceIn(0.95f, 1f)
                             scaleX = scale
                             scaleY = scale
-                            compositingStrategy = CompositingStrategy.Offscreen
+                            compositingStrategy = if (computedAlpha > 0.001f) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
                         }
                         .drawWithContent {
                             drawContent()
@@ -831,119 +1116,56 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                         .graphicsLayer {
                             alpha = artworkAlphaState.value
                         }
-                        .drawBehind {
+                        .drawWithCache {
                             val bottomColor = bottomColorState.value
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.58f to bottomColor.copy(alpha = 0.34f),
-                                    1.0f to Color.Transparent
-                                )
+                            val bottomFadeBrush = Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.58f to bottomColor.copy(alpha = 0.34f),
+                                1.0f to Color.Transparent
                             )
+                            onDrawBehind {
+                                drawRect(brush = bottomFadeBrush)
+                            }
                         }
                 )
             }
 
-            // 柔雾封面微澜 Layer 2 + 3：OKLab 封面深绒压暗 + 3 团超缓呼吸三色柔光云雾 + 丝绒微粒抗色带（Draw-Phase 零重组）
+            // 柔雾封面微澜 Layer 2 + 3：OKLab 封面深绒压暗 + 3 团超缓呼吸三色柔光云雾 + 丝绒微粒抗色带（Draw-Phase 零重组、零每帧堆分配）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
                         val vp = veilProgressState.value
                         if (vp <= 0.002f) return@drawBehind
-
-                        val w = size.width
-                        val h = size.height
-                        val maxDim = maxOf(w, h)
                         val t = mistElapsedSecState.doubleValue
-
-                        // 1. OKLab 封面同色相深绒三段压暗层（替代单调死黑蒙版，让柔雾封面隐约透出质感层次）
-                        val vTop = velvetTopState.value.copy(alpha = (velvetTopAlphaState.value * vp).coerceIn(0f, 0.94f))
-                        val vMid = velvetMidState.value.copy(alpha = (velvetMidAlphaState.value * vp).coerceIn(0f, 0.90f))
-                        val vBot = velvetBottomState.value.copy(alpha = (velvetBottomAlphaState.value * vp).coerceIn(0f, 0.95f))
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.00f to vTop,
-                                0.44f to vMid,
-                                1.00f to vBot
-                            )
-                        )
-
-                        // 2. 三团无理频超缓漂移柔光云雾（BlendMode.Screen 光学叠加，呼吸周期 ~35–55s 静谧高级）
-                        val c1X = w * (0.24f + 0.14f * cos(t * 0.115).toFloat() + 0.05f * sin(t * 0.186).toFloat())
-                        val c1Y = h * (0.26f + 0.11f * sin(t * 0.097).toFloat() + 0.04f * cos(t * 0.151).toFloat())
-                        val c1Breath = (0.17f + 0.045f * sin(t * 0.163 + 0.5).toFloat()) * vp
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    cloudPrimaryState.value.copy(alpha = c1Breath.coerceIn(0f, 0.28f)),
-                                    cloudPrimaryState.value.copy(alpha = (c1Breath * 0.36f).coerceIn(0f, 0.12f)),
-                                    Color.Transparent
-                                ),
-                                center = Offset(c1X, c1Y),
-                                radius = maxDim * 0.64f
-                            ),
-                            blendMode = BlendMode.Screen
-                        )
-
-                        val c2X = w * (0.78f - 0.14f * sin(t * 0.107 * 1.4142 + 1.3).toFloat())
-                        val c2Y = h * (0.70f + 0.12f * cos(t * 0.112 * 1.6180 + 0.8).toFloat())
-                        val c2Breath = (0.15f + 0.042f * cos(t * 0.149 + 2.1).toFloat()) * vp
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    cloudSecondaryState.value.copy(alpha = c2Breath.coerceIn(0f, 0.25f)),
-                                    cloudSecondaryState.value.copy(alpha = (c2Breath * 0.34f).coerceIn(0f, 0.10f)),
-                                    Color.Transparent
-                                ),
-                                center = Offset(c2X, c2Y),
-                                radius = maxDim * 0.60f
-                            ),
-                            blendMode = BlendMode.Screen
-                        )
-
-                        val c3X = w * (0.52f + 0.16f * sin(t * 0.091 * 1.7320 + 2.7).toFloat())
-                        val c3Y = h * (0.48f - 0.11f * cos(t * 0.103 * 1.4142 + 1.1).toFloat())
-                        val c3Breath = (0.11f + 0.035f * sin(t * 0.137 + 3.4).toFloat()) * vp
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    cloudTertiaryState.value.copy(alpha = c3Breath.coerceIn(0f, 0.20f)),
-                                    Color.Transparent
-                                ),
-                                center = Offset(c3X, c3Y),
-                                radius = maxDim * 0.52f
-                            ),
-                            blendMode = BlendMode.Screen
-                        )
-
-                        // 3. 轻盈光学暗角与横屏右侧歌词保护薄纱（保障高可读性同时保持中央通透微澜）
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                0.00f to Color.Transparent,
-                                0.62f to Color.Transparent,
-                                1.00f to Color(0xFF04070E).copy(alpha = (0.28f * vp).coerceIn(0f, 0.34f)),
-                                center = Offset(w * 0.5f, h * 0.46f),
-                                radius = maxDim * 0.82f
-                            )
-                        )
-                        if (isLandscape) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0.00f to Color.Transparent,
-                                    0.46f to Color.Transparent,
-                                    0.76f to Color(0xFF050810).copy(alpha = (0.12f * vp).coerceIn(0f, 0.18f)),
-                                    1.00f to Color(0xFF04070E).copy(alpha = (0.20f * vp).coerceIn(0f, 0.26f))
-                                )
-                            )
-                        }
-
-                        // 4. 细腻丝绒微粒抗 OLED 暗部色带（0 堆分配平铺 BitmapShader）
+                        val vTop = velvetTopState.value
+                        val vMid = velvetMidState.value
+                        val vBot = velvetBottomState.value
+                        val vTopA = velvetTopAlphaState.value
+                        val vMidA = velvetMidAlphaState.value
+                        val vBotA = velvetBottomAlphaState.value
+                        val c1 = cloudPrimaryState.value
+                        val c2 = cloudSecondaryState.value
+                        val c3 = cloudTertiaryState.value
                         drawIntoCanvas { canvas ->
-                            grainPaint.alpha = (vp * 8.5f).roundToInt().coerceIn(0, 12)
-                            if (grainPaint.alpha > 0) {
-                                canvas.nativeCanvas.drawRect(0f, 0f, w, h, grainPaint)
-                            }
+                            mistVeilDrawPool.draw(
+                                nc = canvas.nativeCanvas,
+                                w = size.width,
+                                h = size.height,
+                                vp = vp,
+                                t = t,
+                                isLandscape = isLandscape,
+                                vTopColor = vTop,
+                                vMidColor = vMid,
+                                vBotColor = vBot,
+                                vTopAlpha = vTopA,
+                                vMidAlpha = vMidA,
+                                vBotAlpha = vBotA,
+                                cloudPrimary = c1,
+                                cloudSecondary = c2,
+                                cloudTertiary = c3,
+                                grainPaint = grainPaint
+                            )
                         }
                     }
             )

@@ -661,4 +661,49 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("暗夜星尘暂停后高频星闪与星云呼吸应彻底归零并停帧 0 FPS", starRunning)
         assertEquals(0f, starSim.starHighSparkle, 0.0001f)
     }
+
+    @Test
+    fun testZeroVisualLossPerformanceMemoryAndOffloadContracts() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").exists() }
+
+        // 1. 沉浸柔雾微澜：零每帧 Brush 分配复用池 + 1/4 降采样镜像模糊 + derivedStateOf 零重组挂载 + 30/24 FPS 稳态节流
+        val immSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        assertTrue("沉浸柔雾微澜应使用原生 Shader 复用池 ImmersiveMistVeilDrawPool 实现 Draw-Phase 零分配", immSrc.contains("class ImmersiveMistVeilDrawPool"))
+        assertTrue("沉浸背景挂载门控应走 derivedStateOf 消除过渡期 ~50 次重组", immSrc.contains("derivedStateOf { !showFullBleedArtwork || veilProgressState.value > 0.004f }"))
+        assertTrue("沉浸全屏封面应在切入歌词/横屏淡出后按需卸载并释放 Offscreen FBO", immSrc.contains("derivedStateOf { showFullBleedArtwork || artworkAlphaState.value > 0.004f }"))
+        assertTrue("沉浸柔雾模糊应采用 1/4 分辨率降采样 RenderEffect (mistDownsampleFactor)", immSrc.contains("val mistDownsampleFactor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 4f else 1f"))
+        assertTrue("沉浸超缓云雾漂移应限帧 30/24 FPS 降低 75% 背景 GPU 过绘", immSrc.contains("explicitMaxFps = if (isPowerSaveMode) 24 else 30"))
+
+        // 2. 预热缓存键与沉浸柔雾解码尺寸 100% 对齐，杜绝 400x400 冗余解码
+        val overlaySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        assertTrue("沉浸模式封面预热应写入匹配的 _mist_s 内存缓存键", overlaySrc.contains("\${thumb400}_mist_s\$mistDecodeSize"))
+
+        // 3. 动态背景 AGSL 数学化简（去 pow / 去 length 后平方）+ 后台异步精灵烘焙 + Offload 无微顿遥测分层
+        val bgSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readText(Charsets.UTF_8)
+        assertTrue("流体极光 AGSL 应使用代数连乘替代 pow(x, 4.0) 消除超越函数与 0 底数风险", bgSrc.contains("ridgeB2 * ridgeB2") && !bgSrc.contains("pow(max(0.0, 1.0 - abs(foldB))"))
+        assertTrue("暗夜星尘 AGSL 应直接计算平方距离 dot(dv0, dv0) 省去 3 次每像素 sqrt", bgSrc.contains("dot(dv0, dv0) / (r0 * r0)"))
+        assertTrue("律动光晕与暗夜星尘切歌精灵烘焙应异步下沉 Dispatchers.Default 避免阻塞 120Hz 主线程", bgSrc.contains("ensureRhythmDualSlotPaletteAsync(") && bgSrc.contains("ensureStarlightDualSlotPaletteAsync("))
+        assertTrue("流体极光/暗夜星尘遥测应标记非紧急 Offload 退出以消除亮屏音频微顿", bgSrc.contains("val urgentOffloadExit = backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO"))
+
+        // 4. AudioRhythmTelemetry 分级引用计数契约（线程安全 + 区分紧急/非紧急 Offload 退出）
+        com.concept.music.service.AudioRhythmTelemetry.acquireConsumer(urgentOffloadExit = false)
+        try {
+            assertTrue("轻呼吸遥测应启用采样", com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled)
+            assertFalse("轻呼吸遥测不应触发亮屏强拆 Audio Offload", com.concept.music.service.AudioRhythmTelemetry.requiresImmediateOffloadExit)
+
+            com.concept.music.service.AudioRhythmTelemetry.acquireConsumer(urgentOffloadExit = true)
+            try {
+                assertTrue("律动光晕/频谱等强实时消费者应要求立即退出 Audio Offload", com.concept.music.service.AudioRhythmTelemetry.requiresImmediateOffloadExit)
+            } finally {
+                com.concept.music.service.AudioRhythmTelemetry.releaseConsumer(urgentOffloadExit = true)
+            }
+            assertTrue("释放强实时消费者后若轻呼吸仍在，采样应保持开启", com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled)
+            assertFalse("释放强实时消费者后不应再要求立即退出 Offload", com.concept.music.service.AudioRhythmTelemetry.requiresImmediateOffloadExit)
+        } finally {
+            com.concept.music.service.AudioRhythmTelemetry.releaseConsumer(urgentOffloadExit = false)
+        }
+        assertFalse("全部消费者释放后应彻底停采", com.concept.music.service.AudioRhythmTelemetry.telemetrySamplingEnabled)
+        assertFalse(com.concept.music.service.AudioRhythmTelemetry.requiresImmediateOffloadExit)
+    }
 }

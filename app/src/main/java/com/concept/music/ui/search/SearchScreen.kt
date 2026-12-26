@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,32 +72,32 @@ fun SearchScreen(
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val cardColor = conceptFloatingCardColor()
 
-    val query by viewModel.query.collectAsState()
-    val selectedTab by viewModel.selectedTab.collectAsState()
-    val searchHistory by viewModel.searchHistory.collectAsState()
-    val hotKeywords by viewModel.hotKeywords.collectAsState()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val hotKeywords by viewModel.hotKeywords.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         viewModel.ensureInitialized()
         if (hotKeywords.isEmpty()) {
             viewModel.loadHotKeywords()
         }
     }
-    val suggestions by viewModel.suggestions.collectAsState()
-    val hasSearched by viewModel.hasSearched.collectAsState()
-    val lastSearchedKeyword by viewModel.lastSearchedKeyword.collectAsState()
+    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val hasSearched by viewModel.hasSearched.collectAsStateWithLifecycle()
+    val lastSearchedKeyword by viewModel.lastSearchedKeyword.collectAsStateWithLifecycle()
 
-    val complexResult by viewModel.complexResult.collectAsState()
-    val songResults by viewModel.songResults.collectAsState()
-    val artistResults by viewModel.artistResults.collectAsState()
-    val albumResults by viewModel.albumResults.collectAsState()
-    val playlistResults by viewModel.playlistResults.collectAsState()
-    val complexSongGroups by viewModel.complexSongGroups.collectAsState()
-    val songTabGroups by viewModel.songTabGroups.collectAsState()
-    val expandedVersionSongKeys by viewModel.expandedVersionSongKeys.collectAsState()
+    val complexResult by viewModel.complexResult.collectAsStateWithLifecycle()
+    val songResults by viewModel.songResults.collectAsStateWithLifecycle()
+    val artistResults by viewModel.artistResults.collectAsStateWithLifecycle()
+    val albumResults by viewModel.albumResults.collectAsStateWithLifecycle()
+    val playlistResults by viewModel.playlistResults.collectAsStateWithLifecycle()
+    val complexSongGroups by viewModel.complexSongGroups.collectAsStateWithLifecycle()
+    val songTabGroups by viewModel.songTabGroups.collectAsStateWithLifecycle()
+    val expandedVersionSongKeys by viewModel.expandedVersionSongKeys.collectAsStateWithLifecycle()
 
-    val loading by viewModel.loading.collectAsState()
-    val loadingMore by viewModel.loadingMore.collectAsState()
-    val hasMore by viewModel.hasMore.collectAsState()
+    val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val loadingMore by viewModel.loadingMore.collectAsStateWithLifecycle()
+    val hasMore by viewModel.hasMore.collectAsStateWithLifecycle()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val complexListState = rememberLazyListState()

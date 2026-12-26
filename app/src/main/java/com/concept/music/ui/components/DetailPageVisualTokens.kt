@@ -812,17 +812,24 @@ internal fun DetailCenterPlayOrbButton(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .drawBehind {
-                if (haloAlpha > 0f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(accentColor.copy(alpha = haloAlpha), Color.Transparent),
-                            center = Offset(this.size.width * 0.5f, this.size.height * 0.56f),
-                            radius = this.size.maxDimension * 0.90f
-                        ),
-                        radius = this.size.maxDimension * 0.90f,
-                        center = Offset(this.size.width * 0.5f, this.size.height * 0.56f)
+            .drawWithCache {
+                if (haloAlpha <= 0f) {
+                    onDrawBehind {}
+                } else {
+                    val haloCenter = Offset(this.size.width * 0.5f, this.size.height * 0.56f)
+                    val haloRadius = (this.size.maxDimension * 0.90f).coerceAtLeast(1f)
+                    val haloBrush = Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = haloAlpha), Color.Transparent),
+                        center = haloCenter,
+                        radius = haloRadius
                     )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = haloBrush,
+                            radius = haloRadius,
+                            center = haloCenter
+                        )
+                    }
                 }
             }
             .conceptSoftPopupShadow(

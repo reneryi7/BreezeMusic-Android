@@ -53,6 +53,17 @@ internal class PrecomputedIrSpectra(
             if (ws.capacityBins >= requiredBins) return ws
         }
     }
+
+    /**
+     * 释放已不再需要的闲置预分配 FDL 工作区（例如主 Deck 已复用既有足够容量缓冲或未启用双轨交叉时），
+     * 防止切音效或内存收缩时滞留 1.5–3.0 MiB 死数组。
+     */
+    fun trimUnusedWorkspaces() {
+        preallocatedFdlPool.clear()
+    }
+
+    internal val unusedWorkspaceCount: Int
+        get() = preallocatedFdlPool.size
 }
 
 /**
@@ -409,6 +420,9 @@ internal class PartitionedFftConvolver {
 
     val isReady: Boolean
         get() = partitionCount > 0
+
+    internal val fdlCapacityBins: Int
+        get() = fdlReL.size
 
     val currentSmoothedWetMix: Double
         get() = if (smoothedWetMix < 0.0) 0.0 else smoothedWetMix

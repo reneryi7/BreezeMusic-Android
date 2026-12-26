@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,8 +51,8 @@ internal fun SettingsCarInterconnectSection(
     onOpenPermissions: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val carState by CarSessionManager.state.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val carState by CarSessionManager.state.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(permissionState.bluetoothCarEnabled) {

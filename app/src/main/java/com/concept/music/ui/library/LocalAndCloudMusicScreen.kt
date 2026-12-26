@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,19 +71,19 @@ fun LocalAndCloudMusicScreen(
     val cyanAccent = conceptCyanAccentColor()
     val cardBg = conceptFloatingCardColor()
 
-    val account by viewModel.accountState.collectAsState()
+    val account by viewModel.accountState.collectAsStateWithLifecycle()
     val isLoggedIn = account.auth == AuthState.READY
-    val playlists by viewModel.playlists.collectAsState()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
 
-    val defaultTab by viewModel.localCloudDefaultTab.collectAsState()
-    val onlineLyricFallback by viewModel.localOnlineLyricFallback.collectAsState()
-    val localTracks by viewModel.localTracks.collectAsState()
-    val localFolders by viewModel.localFolders.collectAsState()
-    val localLyricFolders by viewModel.localLyricFolders.collectAsState()
-    val localSummary by viewModel.localSummary.collectAsState()
-    val localScanProgress by viewModel.localScanProgress.collectAsState()
-    val cloudSummary by viewModel.cloudDiskSummary.collectAsState()
-    val cloudLoading by viewModel.cloudDiskLoading.collectAsState()
+    val defaultTab by viewModel.localCloudDefaultTab.collectAsStateWithLifecycle()
+    val onlineLyricFallback by viewModel.localOnlineLyricFallback.collectAsStateWithLifecycle()
+    val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
+    val localFolders by viewModel.localFolders.collectAsStateWithLifecycle()
+    val localLyricFolders by viewModel.localLyricFolders.collectAsStateWithLifecycle()
+    val localSummary by viewModel.localSummary.collectAsStateWithLifecycle()
+    val localScanProgress by viewModel.localScanProgress.collectAsStateWithLifecycle()
+    val cloudSummary by viewModel.cloudDiskSummary.collectAsStateWithLifecycle()
+    val cloudLoading by viewModel.cloudDiskLoading.collectAsStateWithLifecycle()
 
     // 进入页面时严格按用户自选的默认页打开（初始默认为 LOCAL 本地音乐）
     var activeTabName by rememberSaveable { mutableStateOf(defaultTab.name) }

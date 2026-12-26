@@ -87,7 +87,44 @@ object AudioEffectManager {
     @Volatile
     private var lastKnownOutputSampleRateHz: Int = 48_000
 
+    @Volatile
+    internal var currentConvolverFdlCapacityBins: Int = 0
+
+    @Volatile
+    var dualDeckCrossfadeActiveHint: Boolean = false
+
     private val irPrecomputeLock = Any()
+
+    /**
+     * 计算本次预计算所需的 FDL 预分配工作区数量（0 / 1 / 2）：
+     * - 主 Deck 已持有足够容量且未启用双轨交叉时直接复用（0 分配，每次切 `.irs` 节省 ~3 MiB 堆抖动与滞留）；
+     * - 单轨首载仅分配 1 份（省 ~1.5 MiB），双轨交叉开启时才按需补齐 2 份保障零音频线程 LOS 分配。
+     */
+    internal fun resolvePreallocateWorkspaceCount(ir: ParsedImpulseResponse, sampleRateHz: Int): Int {
+        val sr = sampleRateHz.coerceIn(8_000, 384_000)
+        val maxParts = PartitionedFftConvolver.maxPartitionsForSampleRate(sr)
+        val maxDstFrames = minOf(
+            maxParts * PartitionedFftConvolver.BLOCK_SIZE,
+            (sr * PartitionedFftConvolver.MAX_IR_DURATION_SEC).toInt().coerceAtLeast(PartitionedFftConvolver.BLOCK_SIZE)
+        )
+        val idealFrames = if (ir.sampleRateHz == sr) {
+            ir.frameCount
+        } else {
+            ((ir.frameCount.toDouble() * sr.toDouble()) / ir.sampleRateHz.coerceAtLeast(1).toDouble())
+                .toInt()
+                .coerceAtLeast(1)
+        }
+        val tapCount = minOf(idealFrames, maxDstFrames)
+        val pCount = ((tapCount + PartitionedFftConvolver.BLOCK_SIZE - 1) / PartitionedFftConvolver.BLOCK_SIZE)
+            .coerceIn(1, maxParts)
+        val requiredBins = pCount * PartitionedFftConvolver.HALF_BINS
+        val primaryHasEnough = currentConvolverFdlCapacityBins >= requiredBins
+        return if (dualDeckCrossfadeActiveHint) {
+            if (primaryHasEnough) 1 else 2
+        } else {
+            if (primaryHasEnough) 0 else 1
+        }
+    }
     private val irPrecomputeJobs = HashMap<String, Job>(4)
 
     private val dspComputeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -126,7 +163,12 @@ object AudioEffectManager {
             irPrecomputeJobs[reqKey] = dspComputeScope.launch {
                 try {
                     val computed = runCatching {
-                        PartitionedFftConvolver.precompute(irId, ir, sr)
+                        PartitionedFftConvolver.precompute(
+                            irId = irId,
+                            ir = ir,
+                            targetSampleRateHz = sr,
+                            preallocateWorkspaces = resolvePreallocateWorkspaceCount(ir, sr)
+                        )
                     }.getOrNull()
                     if (computed != null) {
                         var updated = false
@@ -183,6 +225,9 @@ object AudioEffectManager {
         val irNeeded = st.isEnabled && st.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && st.activeOfficialEffect != null
         if (!irNeeded && activeIrBundle != null) {
             clearActiveImpulseResponseInternal()
+        } else {
+            // 活跃态亦清理未被借用的闲置预分配 FDL 缓冲，降低后台驻留内存
+            activeIrBundle?.spectraByRate?.values?.forEach { it.trimUnusedWorkspaces() }
         }
         if (fullTrim) {
             communityLoadJob?.cancel()
@@ -500,7 +545,15 @@ object AudioEffectManager {
             }
             // 在后台线程预先完成主采样率半谱预计算，避免阻塞主线程并在原子发布前就绪
             val precomputed = loaded.impulseResponse?.let { ir ->
-                runCatching { PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz) }.getOrNull()
+                val sr = lastKnownOutputSampleRateHz
+                runCatching {
+                    PartitionedFftConvolver.precompute(
+                        irId = item.effectId,
+                        ir = ir,
+                        targetSampleRateHz = sr,
+                        preallocateWorkspaces = resolvePreallocateWorkspaceCount(ir, sr)
+                    )
+                }.getOrNull()
             }
             if (!isActive || officialAssetLoadGen.get() != myGen || _state.value.loadingOfficialAssetId != item.effectId) {
                 return@launch
@@ -529,7 +582,13 @@ object AudioEffectManager {
         val vpf = asset.vpfProfile
         val spectraReady = if (ir != null) {
             precomputedSpectra ?: runCatching {
-                PartitionedFftConvolver.precompute(item.effectId, ir, lastKnownOutputSampleRateHz)
+                val sr = lastKnownOutputSampleRateHz
+                PartitionedFftConvolver.precompute(
+                    irId = item.effectId,
+                    ir = ir,
+                    targetSampleRateHz = sr,
+                    preallocateWorkspaces = resolvePreallocateWorkspaceCount(ir, sr)
+                )
             }.getOrNull()
         } else null
 
@@ -2019,6 +2078,8 @@ object AudioEffectManager {
         communityLoadJob?.cancel()
         communityLoadJob = null
         clearActiveImpulseResponseInternal()
+        currentConvolverFdlCapacityBins = 0
+        dualDeckCrossfadeActiveHint = false
         carCabinOverlay = CarCabinDspOverlay.Disabled
         usbExclusiveHardwareBypass = false
         volumeNormModifiedBeforeInit = false
@@ -2580,7 +2641,13 @@ object AudioEffectManager {
                 val ir = loaded.impulseResponse
                 if (ir != null) {
                     val spectra = runCatching {
-                        PartitionedFftConvolver.precompute(activeOff.effectId, ir, lastKnownOutputSampleRateHz)
+                        val sr = lastKnownOutputSampleRateHz
+                        PartitionedFftConvolver.precompute(
+                            irId = activeOff.effectId,
+                            ir = ir,
+                            targetSampleRateHz = sr,
+                            preallocateWorkspaces = resolvePreallocateWorkspaceCount(ir, sr)
+                        )
                     }.getOrNull()
                     if (!isActive || officialAssetLoadGen.get() != myGen) return@launch
                     synchronized(irPrecomputeLock) {

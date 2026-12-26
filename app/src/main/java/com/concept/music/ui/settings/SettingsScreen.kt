@@ -189,7 +189,7 @@ fun SettingsScreen(
                 personalFmAutoAppendEnabled = st.personalFmAutoAppendEnabled
             )
         }.distinctUntilChanged()
-    }.collectAsState(initial = viewModel.uiState.value.let { st ->
+    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.let { st ->
         SettingsPlayerSlice(
             preferredQuality = st.preferredQuality,
             coverStyle = st.coverStyle,
@@ -269,16 +269,16 @@ fun SettingsScreen(
     val carInterconnectState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
     val cacheLimit by AudioCacheManager.cacheLimit.collectAsStateWithLifecycle()
     val downloadConfig by MusicDownloadManager.config.collectAsStateWithLifecycle()
-    val localDefaultTab by com.concept.music.data.vip.VipManager.localMusic.defaultTab.collectAsState()
-    val localOnlineLyricFallback by com.concept.music.data.vip.VipManager.localMusic.onlineLyricFallbackEnabled.collectAsState()
+    val localDefaultTab by com.concept.music.data.vip.VipManager.localMusic.defaultTab.collectAsStateWithLifecycle()
+    val localOnlineLyricFallback by com.concept.music.data.vip.VipManager.localMusic.onlineLyricFallbackEnabled.collectAsStateWithLifecycle()
     val appVersionInfo = remember(context) { com.concept.music.ui.components.resolveAppVersionInfo(context) }
-    val themeMode by ThemeManager.themeMode.collectAsState()
-    val appLanguageMode by com.concept.music.util.AppLanguageManager.languageMode.collectAsState()
+    val themeMode by ThemeManager.themeMode.collectAsStateWithLifecycle()
+    val appLanguageMode by com.concept.music.util.AppLanguageManager.languageMode.collectAsStateWithLifecycle()
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
-    val audioEffectState by AudioEffectManager.state.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val audioEffectState by AudioEffectManager.state.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
     // 仅在设置一级页轻订阅推荐偏好摘要，绝不在打开设置首页时提前读取红心/全量历史并计算长期听歌画像！
-    val recPrefSummaryState by com.concept.music.data.vip.VipManager.recommendationPrefs.uiState.collectAsState()
+    val recPrefSummaryState by com.concept.music.data.vip.VipManager.recommendationPrefs.uiState.collectAsStateWithLifecycle()
     var recBlacklistTab by rememberSaveable { mutableIntStateOf(0) }
     var recBlacklistExpanded by rememberSaveable { mutableStateOf(false) }
     var showResetImplicitDialog by remember { mutableStateOf(false) }
@@ -288,7 +288,7 @@ fun SettingsScreen(
     var systemPermissionRefreshTick by remember { mutableIntStateOf(0) }
     var wiredAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
     var updateCheckState by remember { mutableStateOf<UpdateCheckResult>(UpdateCheckResult.Idle) }
-    val widgetConfig by com.concept.music.widget.BreezeWidgetPrefs.config.collectAsState()
+    val widgetConfig by com.concept.music.widget.BreezeWidgetPrefs.config.collectAsStateWithLifecycle()
     var activeWidgetCount by remember(context) { mutableIntStateOf(0) }
 
     // 页级探测外接 USB DAC 设备（避免放在 LazyColumn item 内随滚动回收反复触发）
@@ -339,7 +339,7 @@ fun SettingsScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pendingDetailScrollIndex by remember { mutableStateOf<Int?>(null) }
     var requestedWidgetStudioSizeName by rememberSaveable { mutableStateOf<String?>(null) }
-    val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsState()
+    val pendingWidgetStudioRequest by com.concept.music.MainActivity.openWidgetStudioRequestFlow.collectAsStateWithLifecycle()
     LaunchedEffect(pendingWidgetStudioRequest) {
         val req = pendingWidgetStudioRequest ?: return@LaunchedEffect
         activeSubPageName = SettingsSubPageTarget.NONE.name

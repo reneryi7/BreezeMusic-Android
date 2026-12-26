@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,9 +132,9 @@ fun AudioRecognizeScreen(
     val isLifecycleStarted = rememberIsLifecycleStarted()
     val isCoveredByGlobalOverlay = LocalGlobalOverlayCoversNavContent.current
 
-    val uiState by viewModel.uiState.collectAsState()
-    val audioLevelState = viewModel.audioLevelFlow.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val audioLevelState = viewModel.audioLevelFlow.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasLaunchedAutoStart by rememberSaveable { mutableStateOf(false) }
@@ -1275,7 +1276,7 @@ private fun RecognizeWaveAndProgressCanvas(
     wavePhaseProvider: () -> Float,
     audioLevelProvider: () -> Float
 ) {
-    val elapsedMs by elapsedMsFlow.collectAsState()
+    val elapsedMs by elapsedMsFlow.collectAsStateWithLifecycle()
     val targetProgress = if (maxDurationMs > 0L) {
         (elapsedMs.toFloat() / maxDurationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -1375,7 +1376,7 @@ private fun RecognizeElapsedSecondsBadge(
     elapsedMsFlow: StateFlow<Long>,
     isDark: Boolean
 ) {
-    val elapsedMsState = elapsedMsFlow.collectAsState()
+    val elapsedMsState = elapsedMsFlow.collectAsStateWithLifecycle()
     val sec by remember {
         derivedStateOf { ((elapsedMsState.value + 500L) / 1_000L).coerceIn(0L, 12L) }
     }

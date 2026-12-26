@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -746,11 +747,11 @@ private fun PreferenceIntensityRow(
 internal fun rememberRecommendationPreferenceController(): RecommendationPreferenceController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val accountState by VipManager.accounts.state.collectAsState()
-    val prefState by VipManager.recommendationPrefs.uiState.collectAsState()
-    val profileVersion by VipManager.tasteProfile.profileVersion.collectAsState()
-    val resetVersion by VipManager.tasteProfile.resetVersion.collectAsState()
-    val statsVersion by VipManager.listenStats.statsVersion.collectAsState()
+    val accountState by VipManager.accounts.state.collectAsStateWithLifecycle()
+    val prefState by VipManager.recommendationPrefs.uiState.collectAsStateWithLifecycle()
+    val profileVersion by VipManager.tasteProfile.profileVersion.collectAsStateWithLifecycle()
+    val resetVersion by VipManager.tasteProfile.resetVersion.collectAsStateWithLifecycle()
+    val statsVersion by VipManager.listenStats.statsVersion.collectAsStateWithLifecycle()
     var isResetting by remember { mutableStateOf(false) }
 
     val uid = accountState.currentId

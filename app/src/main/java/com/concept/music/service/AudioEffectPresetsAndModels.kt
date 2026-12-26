@@ -113,31 +113,54 @@ data class CustomPeqSlot(
  */
 object AudioRhythmTelemetry {
     /**
-     * 车机独立包按需遥测门控：仅在前台可见且使用「律动光晕」背景时采样三频 RMS，
-     * 切后台导航/熄屏或切换其他背景时直接跳过 PCM 能量计算以节省音频渲染线程 CPU。
+     * 按需遥测门控（线程安全引用计数 + 区分紧急/非紧急 Audio Offload 退出需求）：
+     * - `urgentOffloadExit = true`（如律动光晕 / EQ 频谱）：需要立刻退出硬件 Audio Offload 以保证节拍/频谱即时响应；
+     * - `urgentOffloadExit = false`（如流体极光 / 暗夜星尘轻音乐呼吸）：允许下曲/切状态自然退出，避免息屏后短时亮屏强拆 AudioTrack 引发音频微顿。
      */
-    private val activeConsumerCount = AtomicInteger(0)
+    private val consumerLock = Any()
+    private var totalConsumerCount = 0
+    private var urgentConsumerCount = 0
 
     @Volatile var telemetrySamplingEnabled: Boolean = false
 
+    @Volatile var requiresImmediateOffloadExit: Boolean = false
+
     @Volatile var onTelemetryActiveChanged: ((Boolean) -> Unit)? = null
 
-    fun acquireConsumer() {
-        if (activeConsumerCount.incrementAndGet() == 1) {
-            telemetrySamplingEnabled = true
-            onTelemetryActiveChanged?.invoke(true)
-        } else if (!telemetrySamplingEnabled) {
-            telemetrySamplingEnabled = true
-            onTelemetryActiveChanged?.invoke(true)
+    fun acquireConsumer(urgentOffloadExit: Boolean = true) {
+        val shouldNotify: Boolean
+        val enabledNow: Boolean
+        synchronized(consumerLock) {
+            val prevEnabled = telemetrySamplingEnabled
+            val prevUrgent = requiresImmediateOffloadExit
+            totalConsumerCount += 1
+            if (urgentOffloadExit) urgentConsumerCount += 1
+            telemetrySamplingEnabled = totalConsumerCount > 0
+            requiresImmediateOffloadExit = urgentConsumerCount > 0
+            enabledNow = telemetrySamplingEnabled
+            shouldNotify = (prevEnabled != enabledNow) || (!prevUrgent && requiresImmediateOffloadExit)
+        }
+        if (shouldNotify) {
+            onTelemetryActiveChanged?.invoke(enabledNow)
         }
     }
 
-    fun releaseConsumer() {
-        val remaining = activeConsumerCount.updateAndGet { if (it > 0) it - 1 else 0 }
-        val nextEnabled = remaining > 0
-        if (telemetrySamplingEnabled != nextEnabled) {
-            telemetrySamplingEnabled = nextEnabled
-            onTelemetryActiveChanged?.invoke(nextEnabled)
+    fun releaseConsumer(urgentOffloadExit: Boolean = true) {
+        val shouldNotify: Boolean
+        val enabledNow: Boolean
+        synchronized(consumerLock) {
+            val prevEnabled = telemetrySamplingEnabled
+            val prevUrgent = requiresImmediateOffloadExit
+            if (totalConsumerCount > 0) totalConsumerCount -= 1
+            if (urgentOffloadExit && urgentConsumerCount > 0) urgentConsumerCount -= 1
+            if (urgentConsumerCount > totalConsumerCount) urgentConsumerCount = totalConsumerCount
+            telemetrySamplingEnabled = totalConsumerCount > 0
+            requiresImmediateOffloadExit = urgentConsumerCount > 0
+            enabledNow = telemetrySamplingEnabled
+            shouldNotify = (prevEnabled != enabledNow) || (prevUrgent != requiresImmediateOffloadExit)
+        }
+        if (shouldNotify) {
+            onTelemetryActiveChanged?.invoke(enabledNow)
         }
     }
 

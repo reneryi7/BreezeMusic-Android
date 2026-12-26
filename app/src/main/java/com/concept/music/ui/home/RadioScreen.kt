@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,8 +99,8 @@ fun RadioScreen(
     val scope = rememberCoroutineScope()
     val isDark = LocalIsDarkTheme.current
 
-    val fmChannels by viewModel.fmChannels.collectAsState()
-    val dailySongs by viewModel.dailyRecommendSongs.collectAsState()
+    val fmChannels by viewModel.fmChannels.collectAsStateWithLifecycle()
+    val dailySongs by viewModel.dailyRecommendSongs.collectAsStateWithLifecycle()
 
     var selectedChannelId by remember(initialChannelId) {
         mutableStateOf(

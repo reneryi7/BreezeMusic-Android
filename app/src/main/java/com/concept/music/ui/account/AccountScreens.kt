@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,7 +84,7 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
             SecurityGuards.releaseSensitiveWindowProtection(window, hostView)
         }
     }
-    val state by viewModel.login.collectAsState()
+    val state by viewModel.login.collectAsStateWithLifecycle()
     LaunchedEffect(state.completed) { if (state.completed) onBack() }
     val loginListState = rememberLazyListState()
     val isLoginTopBarScrolled by remember { derivedStateOf { loginListState.canScrollBackward } }
@@ -412,10 +413,10 @@ private fun saveQr(context: Context, bitmap: Bitmap, filePrefix: String) {
 @Composable
 fun AccountsScreen(viewModel: LibraryViewModel, onBack: () -> Unit, onLogin: () -> Unit) {
     val context = LocalContext.current
-    val state by viewModel.accountState.collectAsState()
-    val loginDevices by viewModel.loginDevices.collectAsState()
-    val loginDevicesLoading by viewModel.loginDevicesLoading.collectAsState()
-    val loginDevicesError by viewModel.loginDevicesError.collectAsState()
+    val state by viewModel.accountState.collectAsStateWithLifecycle()
+    val loginDevices by viewModel.loginDevices.collectAsStateWithLifecycle()
+    val loginDevicesLoading by viewModel.loginDevicesLoading.collectAsStateWithLifecycle()
+    val loginDevicesError by viewModel.loginDevicesError.collectAsStateWithLifecycle()
     var removing by remember { mutableStateOf<SavedAccount?>(null) }
     var kickingDevice by remember { mutableStateOf<LoginDeviceItem?>(null) }
     var deviceRefreshSpin by remember { mutableIntStateOf(0) }

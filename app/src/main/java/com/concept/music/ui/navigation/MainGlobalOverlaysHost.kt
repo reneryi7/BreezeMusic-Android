@@ -942,11 +942,14 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(
     val context = LocalContext.current
     val isScreenActive = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val coverUrl = currentSong?.coverUrl.orEmpty()
-    val needsBlurThumb = musicPlayerViewModel.uiState.value.playerBackgroundStyle ==
+    val uiSnapshot = musicPlayerViewModel.uiState.value
+    val isImmersiveCoverStyle = uiSnapshot.coverStyle == com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE
+    val needsCoverBlurThumb = uiSnapshot.playerBackgroundStyle ==
         com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR ||
-        musicPlayerViewModel.uiState.value.coverStyle ==
-        com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE
-    LaunchedEffect(coverUrl, isScreenActive, needsBlurThumb) {
+        (isImmersiveCoverStyle && uiSnapshot.landscapeImmersiveBackgroundStyle ==
+            com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR)
+    val needsImmersiveMistThumb = isImmersiveCoverStyle
+    LaunchedEffect(coverUrl, isScreenActive, needsCoverBlurThumb, needsImmersiveMistThumb) {
         if (!isScreenActive || coverUrl.isBlank()) return@LaunchedEffect
         // 让出切歌与冷启动首帧 180ms 黄金窗口，优先保证音频解码与主线程 UI 帧率
         kotlinx.coroutines.delay(180L)
@@ -970,24 +973,43 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(
                     )
                 }
             }
-            if (needsBlurThumb) {
+            if (needsCoverBlurThumb || needsImmersiveMistThumb) {
                 kotlinx.coroutines.delay(120L)
-                val thumb400 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "400")
+                val thumb400 = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "400").ifBlank { coverUrl }
                 if (thumb400.isNotEmpty()) {
                     val managedLocal400 = com.concept.music.data.repository.PlaylistCoverOverrideRepository
                         .resolveVerifiedManagedCoverFile(context, thumb400)
-                    runCatching {
-                        imageLoader.enqueue(
-                            coil.request.ImageRequest.Builder(context)
-                                .data(managedLocal400 ?: thumb400)
-                                .size(400, 400)
-                                .precision(coil.size.Precision.INEXACT)
-                                .memoryCacheKey("${thumb400}_s400")
-                                .diskCacheKey(thumb400)
-                                .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
-                                .crossfade(false)
-                                .build()
-                        )
+                    if (needsCoverBlurThumb) {
+                        runCatching {
+                            imageLoader.enqueue(
+                                coil.request.ImageRequest.Builder(context)
+                                    .data(managedLocal400 ?: thumb400)
+                                    .size(400, 400)
+                                    .precision(coil.size.Precision.INEXACT)
+                                    .memoryCacheKey("${thumb400}_s400")
+                                    .diskCacheKey(thumb400)
+                                    .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                                    .crossfade(false)
+                                    .build()
+                            )
+                        }
+                    }
+                    // 沉浸柔雾微澜对齐真实解码尺寸与内存缓存键（_mist_s256 / _mist_s48），避免 400x400 重复解码空转
+                    if (needsImmersiveMistThumb) {
+                        val mistDecodeSize = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) 256 else 48
+                        runCatching {
+                            imageLoader.enqueue(
+                                coil.request.ImageRequest.Builder(context)
+                                    .data(managedLocal400 ?: thumb400)
+                                    .size(mistDecodeSize, mistDecodeSize)
+                                    .precision(coil.size.Precision.INEXACT)
+                                    .memoryCacheKey("${thumb400}_mist_s$mistDecodeSize")
+                                    .diskCacheKey(thumb400)
+                                    .allowHardware(android.os.Build.VERSION.SDK_INT < 34)
+                                    .crossfade(false)
+                                    .build()
+                            )
+                        }
                     }
                 }
             }

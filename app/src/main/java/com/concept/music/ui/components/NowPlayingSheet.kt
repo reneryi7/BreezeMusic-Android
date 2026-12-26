@@ -373,8 +373,8 @@ fun NowPlayingSheet(
     val isLargeScreen = adaptiveInfo.isLargeScreenDevice
     val latestIsLargeScreen by rememberUpdatedState(isLargeScreen)
 
-    val audioEffectState by AudioEffectManager.state.collectAsState()
-    val systemLyricState by SystemLyricBridge.state.collectAsState()
+    val audioEffectState by AudioEffectManager.state.collectAsStateWithLifecycle()
+    val systemLyricState by SystemLyricBridge.state.collectAsStateWithLifecycle()
 
     val enterLandscape: (Boolean) -> Unit = { fromSensor ->
         if (!showLyricView) {

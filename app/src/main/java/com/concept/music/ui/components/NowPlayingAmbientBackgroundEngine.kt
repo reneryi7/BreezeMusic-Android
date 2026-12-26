@@ -62,7 +62,9 @@ import com.concept.music.ui.theme.rememberIsPowerSaveMode
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.smoothstepFloat
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -1729,11 +1731,16 @@ private class FluidSilkAgslRendererApi33 {
                 half gasDensity = clamp(wispMask * half(0.28) + bodyMask * half(0.68) + coreMask * half(0.21), half(0.0), half(0.95));
 
                 // 丝绸流光褶皱与轻音乐呼吸：沿 FBM 域扭曲等势线提炼双轴折光丝带与气团柔雾轮廓辉光
+                // 采用代数连乘与硬件 sqrt 替代 pow(0.0, y)，既削减移动端 GPU 超越函数开销又消除 Mali/Adreno 0 底数未定义风险
                 float foldA = sin((wp.x * 2.85 - wp.y * 2.15) + r.x * 4.40 - q.y * 2.60 + t * 0.42);
                 float foldB = cos((wp.x * 1.95 + wp.y * 3.05) + q.x * 3.60 + r.y * 2.35 - t * 0.34);
+                float ridgeA = max(0.0, 1.0 - abs(foldA));
+                float ridgeA2 = ridgeA * ridgeA;
+                float ridgeB = max(0.0, 1.0 - abs(foldB));
+                float ridgeB2 = ridgeB * ridgeB;
                 half silkRidge = half(
-                    pow(max(0.0, 1.0 - abs(foldA)), 3.6) * 0.62 +
-                    pow(max(0.0, 1.0 - abs(foldB)), 4.0) * 0.44
+                    (ridgeA2 * ridgeA * sqrt(ridgeA)) * 0.62 +
+                    (ridgeB2 * ridgeB2) * 0.44
                 );
                 half contourRim = half(smoothstep(0.28, -0.05, abs(dAll))) * bodyMask;
                 half audioGlow = half(1.0 + uAudio.x * 0.42 + uAudio.y * 0.20);
@@ -1925,28 +1932,35 @@ private class StarlightNebulaAgslRendererApi33 {
 
                 // 银河主光带包络 + 宇宙暗尘裂隙（逼真丝缕纵深，绝非单一椭圆斑）
                 float bandCoord = gal.y + (warp1 - 0.5) * 0.28 + sin(gal.x * 2.2 + t * 0.25) * 0.05;
-                float bandEnv = exp(-bandCoord * bandCoord * 7.8);
+                float bandCoordSq = bandCoord * bandCoord;
+                float bandEnv = exp(-bandCoordSq * 7.8);
                 float filament = smoothstep(0.24, 0.82, warp2) * (0.58 + 0.42 * warp1);
-                float darkRift = 1.0 - smoothstep(0.36, 0.72, dustLane) * exp(-bandCoord * bandCoord * 24.0) * 0.56;
+                float darkRift = 1.0 - smoothstep(0.36, 0.72, dustLane) * exp(-bandCoordSq * 24.0) * 0.56;
                 half audioLift = half(1.0 + uAudio.x * 0.28 + uAudio.y * 0.14);
                 half galaxyMask = half(bandEnv * filament * darkRift) * audioLift;
 
                 half3 galaxyTint = mix(half3(uColBand), half3(uCol0), half(smoothstep(-0.6, 0.6, gal.x)));
                 stage += (half3(1.0) - stage) * galaxyTint * (galaxyMask * half(0.32));
 
-                // 3 团无理频漫游封面取色丝缕星云（以 FBM 丝缕形态替代单调圆斑）
+                // 3 团无理频漫游封面取色丝缕星云（直接以平方距离 dot(dv, dv)/r^2 省去 3 次每像素 sqrt，数学 100% 等价）
                 float2 c0 = (uCloud0.xy - 0.5) * axisScale;
                 float2 c1 = (uCloud1.xy - 0.5) * axisScale;
                 float2 c2 = (uCloud2.xy - 0.5) * axisScale;
                 float2 cloudWarp = float2((warp1 - 0.5) * 0.22, (warp2 - 0.5) * 0.22);
 
-                float d0 = length((p + cloudWarp) - c0) / max(0.26, uCloud0.z * 0.85);
-                float d1 = length((p - cloudWarp * 0.85) - c1) / max(0.26, uCloud1.z * 0.85);
-                float d2 = length((p + cloudWarp * 0.70) - c2) / max(0.24, uCloud2.z * 0.85);
+                float2 dv0 = (p + cloudWarp) - c0;
+                float2 dv1 = (p - cloudWarp * 0.85) - c1;
+                float2 dv2 = (p + cloudWarp * 0.70) - c2;
+                float r0 = max(0.26, uCloud0.z * 0.85);
+                float r1 = max(0.26, uCloud1.z * 0.85);
+                float r2 = max(0.24, uCloud2.z * 0.85);
+                float d0Sq = dot(dv0, dv0) / (r0 * r0);
+                float d1Sq = dot(dv1, dv1) / (r1 * r1);
+                float d2Sq = dot(dv2, dv2) / (r2 * r2);
 
-                half n0 = half(exp(-d0 * d0 * 2.35) * (0.48 + 0.52 * warp2) * uCloud0.w) * audioLift;
-                half n1 = half(exp(-d1 * d1 * 2.35) * (0.48 + 0.52 * warp1) * uCloud1.w) * audioLift;
-                half n2 = half(exp(-d2 * d2 * 2.50) * (0.45 + 0.55 * dustLane) * uCloud2.w) * audioLift;
+                half n0 = half(exp(-d0Sq * 2.35) * (0.48 + 0.52 * warp2) * uCloud0.w) * audioLift;
+                half n1 = half(exp(-d1Sq * 2.35) * (0.48 + 0.52 * warp1) * uCloud1.w) * audioLift;
+                half n2 = half(exp(-d2Sq * 2.50) * (0.45 + 0.55 * dustLane) * uCloud2.w) * audioLift;
 
                 stage += (half3(1.0) - stage) * half3(uCol0) * (n0 * half(0.26));
                 stage += (half3(1.0) - stage) * half3(uCol1) * (n1 * half(0.23));
@@ -2881,6 +2895,22 @@ private class AmbientShaderPool {
         )
     }
 
+    private val staticRhythmHaloTail: Array<Bitmap> by lazy {
+        bakeGlowSprites(arrayOf(Color(0xFFFFF5DC), Color.White), haloAlpha = 0.42f)
+    }
+    private val staticRhythmCompositeTail: Array<Bitmap> by lazy {
+        bakeGlowSprites(arrayOf(Color(0xFFFFF5DC), Color.White), haloAlpha = 0.42f, coreDotRadiusRatio = 0.29f)
+    }
+    private val staticStarHaloTail: Array<Bitmap> by lazy {
+        bakeGlowSprites(arrayOf(Color(0xFFFFF4D6), Color.White), haloAlpha = 0.34f)
+    }
+    private val staticStarCompositeTail: Array<Bitmap> by lazy {
+        bakeGlowSprites(arrayOf(Color(0xFFFFF4D6), Color.White), haloAlpha = 0.36f, coreDotRadiusRatio = 0.31f)
+    }
+    private val staticStarSpikeTail: Array<Bitmap> by lazy {
+        bakeFourPointStarSprites(arrayOf(Color(0xFFFFF4D6), Color.White))
+    }
+
     private fun buildRhythmPaletteBank(
         sig: Long,
         meshPrimary: Color,
@@ -2895,9 +2925,14 @@ private class AmbientShaderPool {
             accentPrimary, accentSecondary, accentTertiary
         )
         val warmSpark = Color(0xFFFFF5DC)
+        val dynamicColors = arrayOf(accentPrimary, accentSecondary, accentTertiary)
         val sparkColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmSpark, Color.White)
-        val sparkBitmaps = bakeGlowSprites(sparkColors, haloAlpha = 0.42f)
-        val sparkCompositeBitmaps = bakeGlowSprites(sparkColors, haloAlpha = 0.42f, coreDotRadiusRatio = 0.29f)
+        val dynSpark = bakeGlowSprites(dynamicColors, haloAlpha = 0.42f)
+        val dynComposite = bakeGlowSprites(dynamicColors, haloAlpha = 0.42f, coreDotRadiusRatio = 0.29f)
+        val tailHalo = staticRhythmHaloTail
+        val tailComposite = staticRhythmCompositeTail
+        val sparkBitmaps = arrayOf(dynSpark[0], dynSpark[1], dynSpark[2], tailHalo[0], tailHalo[1])
+        val sparkCompositeBitmaps = arrayOf(dynComposite[0], dynComposite[1], dynComposite[2], tailComposite[0], tailComposite[1])
         val sparkCoreColors = IntArray(5) { i -> sparkColors[i].toArgb() }
         val ringAccentColors = intArrayOf(
             accentPrimary.toArgb(),
@@ -2928,6 +2963,83 @@ private class AmbientShaderPool {
             sparkLabs = sparkLabs,
             rawLabs = rawLabs
         )
+    }
+
+    /**
+     * 后台线程预烘焙律动光晕色板与星点精灵，彻底消除连切歌曲期间主线程同步 Raster 引起的 120Hz 掉帧；
+     * 若切歌期间被新歌协程打断则自动丢弃，仅在主线程原子发布。
+     */
+    suspend fun ensureRhythmDualSlotPaletteAsync(
+        meshPrimary: Color,
+        meshSecondary: Color,
+        meshTertiary: Color,
+        accentPrimary: Color,
+        accentSecondary: Color,
+        accentTertiary: Color,
+        currentTransitionProgress: Float,
+        forceImmediateSwap: Boolean = false
+    ): Boolean {
+        val sig = computePaletteSignature(
+            meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary
+        )
+        val cur = rhythmCurrentBank
+        val prevIncoming = rhythmIncomingBank
+        if (cur != null && !forceImmediateSwap) {
+            val activeTargetSig = prevIncoming?.signature ?: cur.signature
+            if (activeTargetSig == sig) return false
+        }
+        val prepared = withContext(Dispatchers.Default) {
+            if (cur == null || forceImmediateSwap) {
+                Triple(
+                    buildRhythmPaletteBank(sig, meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary),
+                    null as RhythmPaletteBank?,
+                    null as RhythmShaderBundle?
+                )
+            } else {
+                val nextCurrent: RhythmPaletteBank = if (prevIncoming != null) {
+                    when {
+                        currentTransitionProgress >= 0.99f -> prevIncoming
+                        currentTransitionProgress > 0.01f -> {
+                            val liveU = smoothstepFloat(0f, 1f, currentTransitionProgress)
+                            val snapMp = Color(lerpOklabToArgb(cur.rawLabs, 0, prevIncoming.rawLabs, 0, liveU))
+                            val snapMs = Color(lerpOklabToArgb(cur.rawLabs, 3, prevIncoming.rawLabs, 3, liveU))
+                            val snapMt = Color(lerpOklabToArgb(cur.rawLabs, 6, prevIncoming.rawLabs, 6, liveU))
+                            val snapAp = Color(lerpOklabToArgb(cur.rawLabs, 9, prevIncoming.rawLabs, 9, liveU))
+                            val snapAs = Color(lerpOklabToArgb(cur.rawLabs, 12, prevIncoming.rawLabs, 12, liveU))
+                            val snapAt = Color(lerpOklabToArgb(cur.rawLabs, 15, prevIncoming.rawLabs, 15, liveU))
+                            buildRhythmPaletteBank(Long.MIN_VALUE, snapMp, snapMs, snapMt, snapAp, snapAs, snapAt)
+                        }
+                        else -> cur
+                    }
+                } else {
+                    cur
+                }
+                val incoming = buildRhythmPaletteBank(
+                    sig, meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary
+                )
+                val deltaAb = maxOf(
+                    chromaLabDist(nextCurrent.rawLabs, 9, incoming.rawLabs, 9),
+                    chromaLabDist(nextCurrent.rawLabs, 12, incoming.rawLabs, 12)
+                )
+                val midBundle = if (deltaAb > OKLAB_MID_BANK_THRESHOLD) {
+                    buildRhythmShaderBundle(
+                        meshPrimary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 0, incoming.rawLabs, 0, 0.5f)),
+                        meshSecondary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 3, incoming.rawLabs, 3, 0.5f)),
+                        meshTertiary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 6, incoming.rawLabs, 6, 0.5f)),
+                        accentPrimary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 9, incoming.rawLabs, 9, 0.5f)),
+                        accentSecondary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 12, incoming.rawLabs, 12, 0.5f)),
+                        accentTertiary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 15, incoming.rawLabs, 15, 0.5f))
+                    )
+                } else {
+                    null
+                }
+                Triple(nextCurrent, incoming, midBundle)
+            }
+        }
+        rhythmCurrentBank = prepared.first
+        rhythmIncomingBank = prepared.second
+        rhythmMidBundle = prepared.third
+        return prepared.second != null
     }
 
     /**
@@ -3061,10 +3173,17 @@ private class AmbientShaderPool {
             accentPrimary, accentSecondary, accentTertiary
         )
         val warmStar = Color(0xFFFFF4D6)
+        val dynamicColors = arrayOf(accentPrimary, accentSecondary, accentTertiary)
         val starColors = arrayOf(accentPrimary, accentSecondary, accentTertiary, warmStar, Color.White)
-        val starHaloBitmaps = bakeGlowSprites(starColors, haloAlpha = 0.34f)
-        val starCompositeBitmaps = bakeGlowSprites(starColors, haloAlpha = 0.36f, coreDotRadiusRatio = 0.31f)
-        val starSpikeBitmaps = bakeFourPointStarSprites(starColors)
+        val dynHalo = bakeGlowSprites(dynamicColors, haloAlpha = 0.34f)
+        val dynComposite = bakeGlowSprites(dynamicColors, haloAlpha = 0.36f, coreDotRadiusRatio = 0.31f)
+        val dynSpike = bakeFourPointStarSprites(dynamicColors)
+        val tailHalo = staticStarHaloTail
+        val tailComposite = staticStarCompositeTail
+        val tailSpike = staticStarSpikeTail
+        val starHaloBitmaps = arrayOf(dynHalo[0], dynHalo[1], dynHalo[2], tailHalo[0], tailHalo[1])
+        val starCompositeBitmaps = arrayOf(dynComposite[0], dynComposite[1], dynComposite[2], tailComposite[0], tailComposite[1])
+        val starSpikeBitmaps = arrayOf(dynSpike[0], dynSpike[1], dynSpike[2], tailSpike[0], tailSpike[1])
         val starCoreColors = IntArray(5) { i -> starColors[i].toArgb() }
         val starLabs = FloatArray(15)
         for (i in 0 until 5) {
@@ -3084,6 +3203,82 @@ private class AmbientShaderPool {
             starLabs = starLabs,
             rawLabs = rawLabs
         )
+    }
+
+    /**
+     * 后台线程预烘焙星尘色板与四芒星芒精灵（复用常量暖白/纯白精灵 -40% 位图分配，且零阻塞主线程 120Hz 切歌动效）。
+     */
+    suspend fun ensureStarlightDualSlotPaletteAsync(
+        meshPrimary: Color,
+        meshSecondary: Color,
+        meshTertiary: Color,
+        accentPrimary: Color,
+        accentSecondary: Color,
+        accentTertiary: Color,
+        currentTransitionProgress: Float,
+        forceImmediateSwap: Boolean = false
+    ): Boolean {
+        val sig = computePaletteSignature(
+            meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary
+        )
+        val cur = starlightCurrentBank
+        val prevIncoming = starlightIncomingBank
+        if (cur != null && !forceImmediateSwap) {
+            val activeTargetSig = prevIncoming?.signature ?: cur.signature
+            if (activeTargetSig == sig) return false
+        }
+        val prepared = withContext(Dispatchers.Default) {
+            if (cur == null || forceImmediateSwap) {
+                Triple(
+                    buildStarlightPaletteBank(sig, meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary),
+                    null as StarlightNebulaPaletteBank?,
+                    null as StarlightShaderBundle?
+                )
+            } else {
+                val nextCurrent: StarlightNebulaPaletteBank = if (prevIncoming != null) {
+                    when {
+                        currentTransitionProgress >= 0.99f -> prevIncoming
+                        currentTransitionProgress > 0.01f -> {
+                            val liveU = smoothstepFloat(0f, 1f, currentTransitionProgress)
+                            val snapMp = Color(lerpOklabToArgb(cur.rawLabs, 0, prevIncoming.rawLabs, 0, liveU))
+                            val snapMs = Color(lerpOklabToArgb(cur.rawLabs, 3, prevIncoming.rawLabs, 3, liveU))
+                            val snapMt = Color(lerpOklabToArgb(cur.rawLabs, 6, prevIncoming.rawLabs, 6, liveU))
+                            val snapAp = Color(lerpOklabToArgb(cur.rawLabs, 9, prevIncoming.rawLabs, 9, liveU))
+                            val snapAs = Color(lerpOklabToArgb(cur.rawLabs, 12, prevIncoming.rawLabs, 12, liveU))
+                            val snapAt = Color(lerpOklabToArgb(cur.rawLabs, 15, prevIncoming.rawLabs, 15, liveU))
+                            buildStarlightPaletteBank(Long.MIN_VALUE, snapMp, snapMs, snapMt, snapAp, snapAs, snapAt)
+                        }
+                        else -> cur
+                    }
+                } else {
+                    cur
+                }
+                val incoming = buildStarlightPaletteBank(
+                    sig, meshPrimary, meshSecondary, meshTertiary, accentPrimary, accentSecondary, accentTertiary
+                )
+                val deltaAb = maxOf(
+                    chromaLabDist(nextCurrent.rawLabs, 9, incoming.rawLabs, 9),
+                    chromaLabDist(nextCurrent.rawLabs, 12, incoming.rawLabs, 12)
+                )
+                val midBundle = if (deltaAb > OKLAB_MID_BANK_THRESHOLD) {
+                    buildStarlightShaderBundle(
+                        meshPrimary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 0, incoming.rawLabs, 0, 0.5f)),
+                        meshSecondary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 3, incoming.rawLabs, 3, 0.5f)),
+                        meshTertiary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 6, incoming.rawLabs, 6, 0.5f)),
+                        accentPrimary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 9, incoming.rawLabs, 9, 0.5f)),
+                        accentSecondary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 12, incoming.rawLabs, 12, 0.5f)),
+                        accentTertiary = Color(lerpOklabToArgb(nextCurrent.rawLabs, 15, incoming.rawLabs, 15, 0.5f))
+                    )
+                } else {
+                    null
+                }
+                Triple(nextCurrent, incoming, midBundle)
+            }
+        }
+        starlightCurrentBank = prepared.first
+        starlightIncomingBank = prepared.second
+        starlightMidBundle = prepared.third
+        return prepared.second != null
     }
 
     fun ensureStarlightDualSlotPalette(
@@ -3448,7 +3643,7 @@ internal fun NowPlayingSelectableBackground(
                 currentTransitionProgress = simulation.paletteTransitionProgress,
                 forceImmediateSwap = forceImmediate
             )
-            PlayerBackgroundStyle.RHYTHM_HALO -> shaderPool.ensureRhythmDualSlotPalette(
+            PlayerBackgroundStyle.RHYTHM_HALO -> shaderPool.ensureRhythmDualSlotPaletteAsync(
                 meshPrimary = meshColorPrimary,
                 meshSecondary = meshColorSecondary,
                 meshTertiary = meshColorTertiary,
@@ -3458,7 +3653,7 @@ internal fun NowPlayingSelectableBackground(
                 currentTransitionProgress = simulation.paletteTransitionProgress,
                 forceImmediateSwap = forceImmediate
             )
-            PlayerBackgroundStyle.STARLIGHT_NEBULA -> shaderPool.ensureStarlightDualSlotPalette(
+            PlayerBackgroundStyle.STARLIGHT_NEBULA -> shaderPool.ensureStarlightDualSlotPaletteAsync(
                 meshPrimary = meshColorPrimary,
                 meshSecondary = meshColorSecondary,
                 meshTertiary = meshColorTertiary,
@@ -3514,16 +3709,17 @@ internal fun NowPlayingSelectableBackground(
     val latestFocalProvider by rememberUpdatedState(focalNormCenterProvider)
     val latestTransitionDurationSec by rememberUpdatedState(paletteTransitionDurationSec)
 
-    // 三端统一按需门控 DSP 频谱遥测：仅在播放页真正可见且处于三款动态背景（流体极光/律动光晕/暗夜星尘）时通过引用计数激活采样，
-    // 封面虚化、离页、被全屏浮层遮挡或息屏切后台立即旁路零开销
-    DisposableEffect(effectiveRenderActive, backgroundStyle) {
-        val wantTelemetry = effectiveRenderActive && backgroundStyle != PlayerBackgroundStyle.COVER_BLUR
+    // 三端统一按需门控 DSP 频谱遥测：仅在播放页真正可见、处于播放态且为三款动态背景时通过引用计数激活采样；
+    // 律动光晕为强实时遥测（立刻退出硬件 Offload），流体极光/暗夜星尘为轻呼吸遥测（亮屏不强拆在途 Offload，消除亮屏微顿）
+    DisposableEffect(effectiveRenderActive, isPlaying, backgroundStyle) {
+        val wantTelemetry = effectiveRenderActive && isPlaying && backgroundStyle != PlayerBackgroundStyle.COVER_BLUR
+        val urgentOffloadExit = backgroundStyle == PlayerBackgroundStyle.RHYTHM_HALO
         if (wantTelemetry) {
-            com.concept.music.service.AudioRhythmTelemetry.acquireConsumer()
+            com.concept.music.service.AudioRhythmTelemetry.acquireConsumer(urgentOffloadExit = urgentOffloadExit)
         }
         onDispose {
             if (wantTelemetry) {
-                com.concept.music.service.AudioRhythmTelemetry.releaseConsumer()
+                com.concept.music.service.AudioRhythmTelemetry.releaseConsumer(urgentOffloadExit = urgentOffloadExit)
             }
         }
     }

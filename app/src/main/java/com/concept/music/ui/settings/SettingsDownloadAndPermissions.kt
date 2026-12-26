@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,8 +48,8 @@ internal fun DownloadSettingsSectionContent(
     refreshTick: Int,
     onOpenDownloadHistory: () -> Unit
 ) {
-    val config by MusicDownloadManager.config.collectAsState()
-    val tasks by MusicDownloadManager.tasks.collectAsState()
+    val config by MusicDownloadManager.config.collectAsStateWithLifecycle()
+    val tasks by MusicDownloadManager.tasks.collectAsStateWithLifecycle()
 
     var storageGrantStatus by remember {
         mutableStateOf(
@@ -853,7 +854,7 @@ fun DownloadQueueScreen(
  */
 @Composable
 internal fun DownloadHistorySubPageContent() {
-    val tasks by MusicDownloadManager.tasks.collectAsState()
+    val tasks by MusicDownloadManager.tasks.collectAsStateWithLifecycle()
     val completedCount = remember(tasks) {
         tasks.count { it.status == DownloadTaskStatus.COMPLETED || it.status == DownloadTaskStatus.SKIPPED_EXISTING }
     }

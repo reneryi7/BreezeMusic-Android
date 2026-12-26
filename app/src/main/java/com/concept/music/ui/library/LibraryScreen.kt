@@ -100,8 +100,8 @@ private fun IsolatedLibraryDownloadShortcut(
     isVisible: Boolean,
     onOpenDownloadQueue: () -> Unit
 ) {
-    val downloadBadgeState by MusicDownloadManager.shortcutBadgeState.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val downloadBadgeState by MusicDownloadManager.shortcutBadgeState.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
     LaunchedEffect(downloadBadgeState.activeCount, downloadBadgeState.hasUnseenSessionCompletion) {
         if (downloadBadgeState.activeCount == 0 && downloadBadgeState.hasUnseenSessionCompletion) {
             kotlinx.coroutines.delay(8_000L)
@@ -173,23 +173,23 @@ fun LibraryScreen(
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
     val isTabletStandalonePortrait = adaptiveInfo.isLargeScreenDevice &&
         adaptiveInfo.navigationMode != com.concept.music.ui.theme.ConceptNavigationMode.DUAL_PANE_HOME
-    val account by viewModel.accountState.collectAsState()
-    val vip by viewModel.vipState.collectAsState()
-    val playlists by viewModel.playlists.collectAsState()
-    val customCoverOverrides by viewModel.customCoverOverrides.collectAsState()
-    val userGrade by viewModel.userGrade.collectAsState()
-    val isGradeSyncing by viewModel.isGradeSyncing.collectAsState()
-    val libraryLoading by viewModel.libraryLoading.collectAsState()
-    val followedArtists by viewModel.followedArtists.collectAsState()
-    val followedArtistsLoading by viewModel.followedArtistsLoading.collectAsState()
-    val purchasedSongs by viewModel.purchasedSongs.collectAsState()
-    val purchasedAlbums by viewModel.purchasedAlbums.collectAsState()
-    val cloudDiskSummary by viewModel.cloudDiskSummary.collectAsState()
-    val localSummary by viewModel.localSummary.collectAsState()
-    val localListenTotalCount by viewModel.totalListenPlayCount.collectAsState()
+    val account by viewModel.accountState.collectAsStateWithLifecycle()
+    val vip by viewModel.vipState.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val customCoverOverrides by viewModel.customCoverOverrides.collectAsStateWithLifecycle()
+    val userGrade by viewModel.userGrade.collectAsStateWithLifecycle()
+    val isGradeSyncing by viewModel.isGradeSyncing.collectAsStateWithLifecycle()
+    val libraryLoading by viewModel.libraryLoading.collectAsStateWithLifecycle()
+    val followedArtists by viewModel.followedArtists.collectAsStateWithLifecycle()
+    val followedArtistsLoading by viewModel.followedArtistsLoading.collectAsStateWithLifecycle()
+    val purchasedSongs by viewModel.purchasedSongs.collectAsStateWithLifecycle()
+    val purchasedAlbums by viewModel.purchasedAlbums.collectAsStateWithLifecycle()
+    val cloudDiskSummary by viewModel.cloudDiskSummary.collectAsStateWithLifecycle()
+    val localSummary by viewModel.localSummary.collectAsStateWithLifecycle()
+    val localListenTotalCount by viewModel.totalListenPlayCount.collectAsStateWithLifecycle()
 
-    val selectedTab by viewModel.selectedAssetTab.collectAsState()
-    val isGridView by viewModel.isGridView.collectAsState()
+    val selectedTab by viewModel.selectedAssetTab.collectAsStateWithLifecycle()
+    val isGridView by viewModel.isGridView.collectAsStateWithLifecycle()
 
     val myPlaylists = remember(playlists, customCoverOverrides) {
         playlists.filter { it.isCreatedByMe && !it.isLiked && !it.isDefaultCollect }.map { pl ->
@@ -207,7 +207,7 @@ fun LibraryScreen(
     }
     val favoritePlaylists = remember(playlists) { playlists.filter { it.isFavorite && !it.isDefaultCollect } }
     val likedPlaylist = remember(playlists) { playlists.firstOrNull { it.isLiked } }
-    val recentHistorySongs by viewModel.recentHistorySongs.collectAsState()
+    val recentHistorySongs by viewModel.recentHistorySongs.collectAsStateWithLifecycle()
     val historyCount = recentHistorySongs.size
 
     var showCreateDialog by remember { mutableStateOf(false) }

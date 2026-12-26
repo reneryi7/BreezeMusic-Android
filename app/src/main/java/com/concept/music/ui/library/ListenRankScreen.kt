@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -144,13 +145,13 @@ fun ListenRankScreen(
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val pagerScope = rememberCoroutineScope()
 
-    val weekList by viewModel.listenRankWeek.collectAsState()
-    val monthList by viewModel.listenRankMonth.collectAsState()
-    val allList by viewModel.listenRankAll.collectAsState()
-    val weekPlayedMs by viewModel.listenRankWeekPlayedMs.collectAsState()
-    val monthPlayedMs by viewModel.listenRankMonthPlayedMs.collectAsState()
-    val allPlayedMs by viewModel.listenRankAllPlayedMs.collectAsState()
-    val artistMetaCache by viewModel.rankArtistMetaCache.collectAsState()
+    val weekList by viewModel.listenRankWeek.collectAsStateWithLifecycle()
+    val monthList by viewModel.listenRankMonth.collectAsStateWithLifecycle()
+    val allList by viewModel.listenRankAll.collectAsStateWithLifecycle()
+    val weekPlayedMs by viewModel.listenRankWeekPlayedMs.collectAsStateWithLifecycle()
+    val monthPlayedMs by viewModel.listenRankMonthPlayedMs.collectAsStateWithLifecycle()
+    val allPlayedMs by viewModel.listenRankAllPlayedMs.collectAsStateWithLifecycle()
+    val artistMetaCache by viewModel.rankArtistMetaCache.collectAsStateWithLifecycle()
 
     val scopes = ListenRankScope.entries
     val pagerState = rememberPagerState(

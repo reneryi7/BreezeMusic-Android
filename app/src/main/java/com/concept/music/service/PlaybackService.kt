@@ -353,6 +353,7 @@ class PlaybackService : MediaLibraryService() {
             )
             svc.crossfadeSecondsSnapshot = clampedSec
             svc.climaxModeEnabledSnapshot = climaxModeEnabled
+            AudioEffectManager.dualDeckCrossfadeActiveHint = clampedSec > 0 || svc.manualSkipCrossfadeSnapshot
             svc.runOnMainThread {
                 val sleepStop = ServiceSleepTimerController.sleepTimerState.value.let {
                     it.pendingStopAtTrackEnd && it.remainingSec <= 0L
@@ -382,6 +383,7 @@ class PlaybackService : MediaLibraryService() {
             )
             svc.crossfadeSecondsSnapshot = clampedSec
             svc.manualSkipCrossfadeSnapshot = manualSkipCrossfadeEnabled
+            AudioEffectManager.dualDeckCrossfadeActiveHint = clampedSec > 0 || manualSkipCrossfadeEnabled
             if (climaxModeEnabled != null) {
                 svc.climaxModeEnabledSnapshot = climaxModeEnabled
             }
@@ -1160,7 +1162,7 @@ class PlaybackService : MediaLibraryService() {
             offloadEnterDebounceRunnable = null
             if (lastAppliedAudioOffloadEnabled) {
                 val hardMustExit = !isPureBypass ||
-                    telemetryActive ||
+                    AudioRhythmTelemetry.requiresImmediateOffloadExit ||
                     usbExclusiveActive ||
                     kotlin.math.abs(params.speed - 1.0f) >= 0.005f ||
                     kotlin.math.abs(params.pitch - 1.0f) >= 0.005f ||
@@ -1168,7 +1170,7 @@ class PlaybackService : MediaLibraryService() {
                     crossfadeSec > 0 ||
                     climaxActive ||
                     !exo.isPlaying
-                // 仅点亮锁屏查看时间且仍为纯直通/无遥测时，延后至下次切歌或暂停再退出 Offload，消除亮屏瞬间音频微顿
+                // 仅点亮锁屏查看时间且仍为纯直通/非紧急遥测时，延后至下次切歌或暂停再退出 Offload，消除亮屏瞬间音频微顿
                 if (hardMustExit || !allowDeferredExitOnScreenOn) {
                     applyAudioOffloadModeToPlayer(exo, enable = false)
                 }
@@ -1761,6 +1763,7 @@ class PlaybackService : MediaLibraryService() {
         crossfadeSecondsSnapshot = prefs.getInt("crossfade_seconds", CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS)
             .coerceIn(CrossfadePolicy.MIN_CROSSFADE_SECONDS, CrossfadePolicy.MAX_CROSSFADE_SECONDS)
         manualSkipCrossfadeSnapshot = prefs.getBoolean("manual_skip_crossfade_enabled", false)
+        AudioEffectManager.dualDeckCrossfadeActiveHint = crossfadeSecondsSnapshot > 0 || manualSkipCrossfadeSnapshot
         climaxModeEnabledSnapshot = prefs.getBoolean("climax_mode_enabled", false)
         exoPlayer.updateCrossfadeConfig(
             crossfadeSeconds = crossfadeSecondsSnapshot,
@@ -1773,7 +1776,10 @@ class PlaybackService : MediaLibraryService() {
             postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
         }
         AudioRhythmTelemetry.onTelemetryActiveChanged = {
-            postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = false)
+            // 仅律动光晕/频谱仪等强依赖实时遥测的场景立刻强退硬件 Offload；
+            // 流体极光/暗夜星尘轻音乐呼吸在已处于硬件 Offload 时允许平滑延后至下曲切出，杜绝亮屏瞬间音频微顿
+            val urgent = AudioRhythmTelemetry.requiresImmediateOffloadExit
+            postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = !urgent)
         }
         if (!isStandaloneCar) {
             UsbExclusiveAudioManager.onRoutingStateChanged = { preferredDevice, exclusiveActive, requiresAudioTrackRebind ->

@@ -24,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,17 +119,17 @@ fun HomeScreen(
     onOpenRecommendationPreference: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val dailySongs by viewModel.dailyRecommendSongs.collectAsState()
-    val personalFmSongs by viewModel.personalFmSongs.collectAsState()
-    val personalFmIndex by viewModel.personalFmIndex.collectAsState()
-    val personalFmRefreshing by viewModel.personalFmRefreshing.collectAsState()
-    val fmSongPoolId by viewModel.fmSongPoolId.collectAsState()
-    val selectedNewSongPeriod by viewModel.selectedNewSongPeriod.collectAsState()
-    val currentNewSongs by viewModel.currentNewSongs.collectAsState()
-    val newSongsLoading by viewModel.newSongsLoading.collectAsState()
-    val fmChannels by viewModel.fmChannels.collectAsState()
-    val ranks by viewModel.ranks.collectAsState()
-    val loading by viewModel.loading.collectAsState()
+    val dailySongs by viewModel.dailyRecommendSongs.collectAsStateWithLifecycle()
+    val personalFmSongs by viewModel.personalFmSongs.collectAsStateWithLifecycle()
+    val personalFmIndex by viewModel.personalFmIndex.collectAsStateWithLifecycle()
+    val personalFmRefreshing by viewModel.personalFmRefreshing.collectAsStateWithLifecycle()
+    val fmSongPoolId by viewModel.fmSongPoolId.collectAsStateWithLifecycle()
+    val selectedNewSongPeriod by viewModel.selectedNewSongPeriod.collectAsStateWithLifecycle()
+    val currentNewSongs by viewModel.currentNewSongs.collectAsStateWithLifecycle()
+    val newSongsLoading by viewModel.newSongsLoading.collectAsStateWithLifecycle()
+    val fmChannels by viewModel.fmChannels.collectAsStateWithLifecycle()
+    val ranks by viewModel.ranks.collectAsStateWithLifecycle()
+    val loading by viewModel.loading.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()

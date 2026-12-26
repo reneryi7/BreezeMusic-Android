@@ -22,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -84,15 +85,15 @@ fun CloudDiskScreen(
     val appContext = remember(context) { context.applicationContext ?: context }
     val isDark = LocalIsDarkTheme.current
     val adaptive = LocalConceptAdaptiveInfo.current
-    val summary by viewModel.cloudDiskSummary.collectAsState()
-    val loading by viewModel.cloudDiskLoading.collectAsState()
-    val loadingMore by viewModel.cloudDiskLoadingMore.collectAsState()
-    val deleting by viewModel.cloudDiskDeleting.collectAsState()
-    val errorMessage by viewModel.cloudDiskError.collectAsState()
-    val playlists by viewModel.playlists.collectAsState()
-    val uploadTasks by viewModel.cloudUploadTasks.collectAsState()
-    val localTracks by viewModel.localTracks.collectAsState()
-    val permissionState by AppPermissionManager.state.collectAsState()
+    val summary by viewModel.cloudDiskSummary.collectAsStateWithLifecycle()
+    val loading by viewModel.cloudDiskLoading.collectAsStateWithLifecycle()
+    val loadingMore by viewModel.cloudDiskLoadingMore.collectAsStateWithLifecycle()
+    val deleting by viewModel.cloudDiskDeleting.collectAsStateWithLifecycle()
+    val errorMessage by viewModel.cloudDiskError.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val uploadTasks by viewModel.cloudUploadTasks.collectAsStateWithLifecycle()
+    val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
+    val permissionState by AppPermissionManager.state.collectAsStateWithLifecycle()
     val downloadEnabled = permissionState.musicDownloadEnabled
 
     val cyanAccent = conceptCyanAccentColor()
