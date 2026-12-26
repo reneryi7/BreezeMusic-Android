@@ -32,6 +32,63 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.7.0",
+        date = "2026-12-27",
+        tag = "重大功能正式版 · USB DAC 源码独占、官方音效中心与 64-bit FFT 卷积引擎、OKLab 3D 取色、独立详情页焕新与动态背景跃迁",
+        summary = "面向高解析音频硬件直通、专业声学卷积、色彩科学、独立详情页视觉重构与 120Hz 渲染能效的重大版本更新：推出纯 Kotlin 零 NDK 系统级 USB DAC 独占播放（支持 Android 14+ Bit-Perfect 硬件直通与旧版高精度直连回退）；接入酷狗官方音效中心（热门耳机适配 + .irs/.wav/.vpf 解析）并自研 513 频点 Hermitian 半谱 64-bit 分段 FFT 立体声卷积引擎与零 FBO 滑动调音控制台；以确定性 64×64 OKLab 三维 K-Means++ 聚类与恒定色相 OKLCH 色阶全面替代旧版 HSV 取色器；重塑歌单、专辑（定制亚克力炫彩唱片盒）、日推、巅峰榜、「我喜欢」与「最近播放」独立详情页舞台及横竖屏解耦的四大高定动态背景；同步实现资源评论楼中楼预览对齐、单次测量平滑折叠组件、全站滚动态顶栏无缝去色差与 16 屏生命周期采集及多处音频/渲染稳定性加固",
+        highlights = listOf(
+            "纯 Kotlin USB DAC 源码独占（手机/平板专属，车机隔离）：Android 14+ 接入系统 MIXER_BEHAVIOR_BIT_PERFECT 硬件直通，旧版平滑回退 USB 高精度直连，自动非破坏性旁路 DSP/交叉淡变/Offload；播放页顶栏新增快捷控制抽屉并收归「播放与外设」设置",
+            "酷狗官方音效中心与 513-bin 64-bit 分段 FFT 卷积引擎：支持官方 .irs/.wav 脉冲响应与 814 字节 .vpf 耳机声学配置（内置热门耳机专区与 ≤20MB 安全 LRU 缓存）；采用双声道打包复数 FFT 与 Hermitian 半谱将卷积算力与内存均压降约 50%，音效中心升级 HorizontalPager 零 FBO 控制台（Skia 显存直降 78%–86%）并独立拆出二级「调音台」",
+            "OKLab 三维 K-Means++ 封面取色与 OKLCH 等色相色阶：替代 24 桶 HSV 直方图，升级确定性 64×64 K=10 聚类、黑白灰银碳忠实通道、反橄榄绿暗黄矫正、OKLab 双簇边缘模式与 C1 连续低色度 OKLCH 色阶，统一深浅模式 WCAG AA+ 对比度",
+            "全站独立详情页与横竖屏解耦动态背景焕新：歌单/专辑升级全出血沉浸头图与 64dp 居中播放光球（专辑新增炫彩亚克力唱片盒），日推/我喜欢/最近播放升级立体叠卡舞台，巅峰榜去不可播并回填预览；横屏封面与背景彻底解耦持久化，升级沉浸薄雾面纱及流体极光/律动光晕/暗夜星尘视觉与异步渲染能效",
+            "交互细节、并发稳定性与全站无缝顶栏精修：修复列表循环手动切歌双跳与倒切死锁、自动连播评论角标失效与 429/5xx 误归零；资源评论对齐楼中楼预览，听歌排行升级 HorizontalPager 默认近一周，新增单次测量平滑折叠组件，全站滚动态顶栏改为同源舞台切片彻底消除深浅主题色差加深"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、USB DAC 源码独占与酷狗官方音效中心（64-bit 分段 FFT 卷积引擎）",
+                points = listOf(
+                    "新增纯 Kotlin 零 NDK 系统级 USB DAC 独占管理器（UsbExclusiveAudioManager，车机独立版物理隔离）：Android 14+（API 34+）通过 getSupportedMixerAttributes / setPreferredMixerAttributes 请求 MIXER_BEHAVIOR_BIT_PERFECT 硬件直通，Android 8–13 或未开放 HAL 机型自动回退 USB 高精度直连；串行化回调队列、优先立体声候选并内置 48ms 热切换防爆音重载，生效期间自动非破坏性旁路 DSP、音量均衡、双轨交叉淡入淡出与熄屏 Offload",
+                    "新增播放页顶栏 USB DAC 胶囊与快捷控制面板（UsbExclusiveQuickControlSheet）实时展示协商采样率/位深与硬件能力，并将 USB 独占设置项收归「设置 → 播放与外设」（同步接入同义词搜索与 phone/tablet 专属 MODIFY_AUDIO_SETTINGS 权限声明）",
+                    "新增酷狗官方音效接口（KugouOfficialEffectsApi，含 classify=6 热门耳机型号精选）与资产缓存仓库（OfficialEffectAssetStore，支持 .irs/.wav 脉冲响应与 814 字节 ViPER4WindowsX .vpf 声学配置解析、离线守卫、逐跳白名单重定向、可取消下载、先校验后原子落盘及 ≤20MB 有界 LRU 缓存），同步接入车机上下车状态快照与统一缓存清理",
+                    "自研纯 Kotlin 64-bit 均匀分段 FFT 立体声卷积引擎（PartitionedFftConvolver）：采用双声道实信号打包复数 FFT（L+jR）与 513 频点 Hermitian 共轭对称半谱（算力与 FDL 内存均削减 ~50%），配备高采样率自适应分区上限、16ms 截断半余弦淡出窗、相位对齐逐样本 wetMix 斜坡、动态 0/1/2 FDL 池预算及关闭即释 ~4.7MB IR 内存，实现实时音频线程零 LOS 分配",
+                    "扁平化重构音效中心并恢复直观色彩分区美学：主三栏升级 HorizontalPager + 1:1 滑动胶囊、二级分栏改为零 FBO 水平滑移（Skia GPU 显存由 157MB 降至 21–35MB，-78%~-86%），并独立拆分二级「调音台」（SoundEffectTuningScreen）清晰区分「声场调音」修饰与「参数均衡」自制音效工坊"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、OKLab 三维 K-Means++ 封面取色与 OKLCH 恒定色相色阶引擎",
+                points = listOf(
+                    "全面重构 CoverPaletteExtractor，以确定性 64×64 OKLab 三维 K-Means++（K=10）聚类取代旧版 24 桶 HSV 直方图，新增低饱和黑白灰银碳色忠实通道、色域相对色度保持、反橄榄绿暗黄网格矫正、纵向空间主副色对齐与 OKLab 双簇沉浸边缘取色模式",
+                    "升级 CoverColorRolesEngine 中的 CoverTonalPalette 为恒定色相 OKLCH 色阶派生与 C1 连续低色度保持，彻底消除 0.04→0.48 饱和度断崖并坚守 13 阶单调性与 WCAG AA+ 对比度，同步统一沉浸渐变封面深色模式强调色、顶栏与快捷抽屉配色一致性"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、全站独立详情页、炫彩亚克力专辑盒与特殊歌单舞台焕新",
+                points = listOf(
+                    "全新建立全站详情页视觉规范（DetailPageVisualTokens）：歌单与专辑详情页升级全出血沉浸头图、滚动渐显跑马灯标题、定宽下拉简介浮层、放大版 64dp 居中播放光球（配 36dp 侧边功能胶囊，自建歌单直达编辑）与实时毛玻璃多选操作坞，移除顶栏冗余插队与分享干扰",
+                    "专辑详情页推出定制亚克力透明唱片盒（AlbumJewelCaseArtwork）与封面色炫彩极光光碟（静态沟槽与盒体抽入 drawWithCache 并采用零分配扫光反射），配合头部专属渐变层次；修复歌单头图 DstIn 视差接缝与根作用域动画颜色重组",
+                    "重构每日推荐（居中 3 卡立体专辑舞台 + 磨砂日期胶囊 + 纯图标随机控制）、我喜欢（竖向画廊真实封面叠卡舞台）与最近播放（对称横向回声叠卡舞台）；升级巅峰榜大气头图、移除非可播与有声书榜单、以 Semaphore(3) 限流回填原创榜前 3 首预览并彻底修复切榜旧曲目泄漏"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、横竖屏封面/背景独立解耦、四大动态背景美学跃迁与 120Hz 能效治理",
+                points = listOf(
+                    "彻底解耦横屏封面样式、沉浸横屏背景样式与竖屏 coverStyle 并独立持久化，横屏模式常驻背景风格切换入口",
+                    "沉浸渐变歌词与横屏背景升级虚化封面薄雾面纱（Mist Veil）、OKLab 深丝绒遮罩、0-FPS 门控缓动云雾与防色带微粒，并通过 ImmersiveMistVeilDrawPool、1/4 缩放镜像模糊 RenderEffect、30/24 FPS 薄雾节拍与预热缓存键对齐（_mist_s256/_mist_s48）消除逐帧 Shader 分配与重复解码",
+                    "全面升级三大动态背景：流体极光新增丝绸焦散脊线、低频音频微呼吸与 IGN 蓝噪抖动；律动光晕引入 SCREEN 光学日冕、精简波环层次与拖尾冲击波；暗夜星尘升级银河 AGSL 着色器、四角星芒与高频闪烁；同步化简 AGSL 数学公式、将精灵烘焙迁至 Dispatchers.Default 异步复用并拆分 AudioRhythmTelemetry 的 urgentOffloadExit 保护活跃硬件 Audio Offload"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "五、全站无缝顶栏、顺滑折叠交互、评论对齐与并发稳定性修复",
+                points = listOf(
+                    "重构 ConceptScrollAwareTopBarContainer 并新增 drawSeamlessConceptStageTopSlice，滚离顶部后逐像素裁切叠加同源舞台画布顶部切片遮挡滚过卡片，彻底消除深浅主题顶栏底色加深与搜索分栏割裂（覆盖我的、搜索、灵感歌单、歌单/专辑单栏详情与评论三层）",
+                    "新增单次测量临界阻尼平滑折叠容器（ConceptSmoothCollapsible / ConceptSmoothHeightSwap）消除搜索栏、面板与设置展开抖动；统一全二级路由（含账号与登录页）底栏及悬浮迷你播放条滑入滑出转场；听歌排行升级 HorizontalPager 同步指示器并默认「最近一周」",
+                    "修复 REPEAT_ALL 手动下一首双跳、列表循环倒切死锁与连点快切乐观索引同步（显式 player.seekTo、跳过过早 syncPlayer 与 650ms mediaId 宽限守卫）；修复自动连播评论数角标不更新及 HTTP 429/5xx 误归零，资源评论区对齐楼中楼一级回复并发预览预取",
+                    "将 16 个核心 UI 页面全面升级至 collectAsStateWithLifecycle，全站热缓存接入 onTrimMemory / onLowMemory（保留 UI_HIDDEN 热封面色板），补齐官方音效与 USB DAC R8/Compose 稳定性配置及新增 3 组专项回归测试套件"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.6.3",
         date = "2026-12-22",
         tag = "正式版 · 大歌单/我喜欢低流量同步、增量元数据复用、单曲收藏 O(1) 回填与蜂窝预缓存节流",

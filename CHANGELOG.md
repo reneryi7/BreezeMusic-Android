@@ -8,6 +8,55 @@
 
 ---
 
+## [1.7.0] - 2026-12-27
+
+### 新增 (Added)
+- **纯 Kotlin 系统级 USB DAC 源码独占播放（`UsbExclusiveAudioManager`，手机版 / 平板版专属，车机独立版物理隔离）**：
+  - 零 NDK 实现外接 USB DAC 独占播放：Android 14+（API 34+）通过 `AudioManager.getSupportedMixerAttributes` 与 `setPreferredMixerAttributes` 请求 `MIXER_BEHAVIOR_BIT_PERFECT` 硬件源码直通，Android 8–13 或未开放 HAL 机型平滑回退「USB 高精度直连」并透明展示当前硬件能力与协商参数。
+  - 独占生效期间自动非破坏性旁路 64-bit DSP 音效、音量均衡、双轨交叉淡入淡出与熄屏 Audio Offload，拔出外设或关闭开关瞬时无感恢复；串行化回调队列、优先立体声硬件候选配置并内置 `48ms` 防爆音热切换重载。
+  - 播放页顶栏新增 USB DAC 独占/直连快捷胶囊与独立控制抽屉（`UsbExclusiveQuickControlSheet`），设置入口收归「设置 → 播放与外设」（同步支持设置搜索直达），并在 `phone` / `tablet` 清单声明 `MODIFY_AUDIO_SETTINGS`（`car` 变体隔离）。
+- **酷狗官方音效中心、513 频点 64-bit 分段 FFT 立体声卷积引擎与独立二级「调音台」**：
+  - 新增 `KugouOfficialEffectsApi`（对接官方分类与认证社区调音，包含 `classify=6` 热门耳机型号专区：AirPods、FreeBuds、Buds、XM 系列等）与 `OfficialEffectAssetStore`（支持 `.irs`/`.wav` 脉冲响应与 814 字节 `ViPER4WindowsX` `.vpf` 声学参数解析及 `≤20MB` 有界 LRU 磁盘缓存）。
+  - 自研纯 Kotlin 零依赖 64-bit 均匀分段重叠保留 FFT 立体声卷积引擎（`PartitionedFftConvolver`，UPOLS，`B=512 / N=1024`），采用双声道实信号打包复数 FFT（`L+jR`）与 513 频点 Hermitian 半谱（算力与 FDL 内存均压降约 `50%`），支持高采样率自适应分区上限、`16ms` 截断半余弦淡出窗、相位对齐逐样本 `wetMix` 斜坡、动态 `0/1/2` FDL 池预算及实时音频线程零 LOS 堆分配；禁用官方音效即释放约 `4.7MB` IR 内存。
+  - 扁平化重构音效中心并恢复直观色彩分区控制台：主 3 栏升级 `HorizontalPager` 1:1 滑动胶囊，二级分栏改为零 FBO 水平滑移（实机 Skia GPU 显存由 `157MB` 降至 `21–35MB`，`-78%～-86%`、掉帧降幅超 `30%`）；独立拆出二级「调音台」（`SoundEffectTuningScreen`）明确区分「声场调音」二次修饰与「参数均衡」自制音效工坊。
+- **OKLab 三维 K-Means++ 封面取色与恒定色相 OKLCH 色阶引擎（`CoverPaletteExtractor` / `CoverColorRolesEngine`）**：
+  - 彻底取代旧版 24 桶 HSV 直方图，升级为确定性 `64×64` OKLab 三维 K-Means++ 聚类（`K=10`）：引入低饱和黑白灰银碳色忠实通道、色域相对色度保持、反橄榄绿暗黄网格矫正、纵向空间主副色对齐及 OKLab 双簇沉浸边缘取色模式。
+  - `CoverTonalPalette` 升级为恒定色相 OKLCH 色阶派生与 C1 连续低色度保持（消除 `0.04→0.48` 饱和度悬崖），坚守 13 阶单调性与 WCAG AA+ 对比度，并统一沉浸渐变封面深色模式强调色、顶栏与快捷抽屉色彩角色。
+- **全站独立详情页头图、定制炫彩亚克力专辑盒与特殊歌单舞台焕新（`DetailPageVisualTokens` / `AlbumJewelCaseArtwork`）**：
+  - 歌单与专辑详情页升级全出血沉浸头图、滚动渐显跑马灯标题、定宽下拉简介浮层、放大版 `64dp` 居中播放光球（配紧凑 `36dp` 侧边功能胶囊，自建歌单直达编辑）与实时毛玻璃多选操作坞，去除顶栏冗余插队/分享干扰。
+  - 专辑详情页新增定制亚克力透明唱片盒（`AlbumJewelCaseArtwork`）与封面色炫彩极光光碟（静态沟槽与盒体抽入 `drawWithCache` 并配合零分配扫光反射）及头部专属渐变层次。
+  - 每日推荐重塑为居中 3 卡立体专辑舞台 + 磨砂日期胶囊 + 纯图标随机控制；「我喜欢」与「最近播放」分别升级竖向画廊与对称横向回声真实封面叠卡舞台；官方巅峰榜升级大气头图、剔除非可播/有声书榜单并回填原创榜前 3 首预览。
+- **横竖屏封面/背景样式完全解耦持久化与四大动态背景美学跃迁**：
+  - 横屏封面样式与沉浸横屏背景样式彻底脱离竖屏 `coverStyle` 独立持久化，横屏播放页常驻背景风格切换入口。
+  - 沉浸渐变歌词/横屏背景新增虚化封面薄雾面纱（Mist Veil）、OKLab 深丝绒遮罩、0-FPS 门控缓动云雾与缓存防色带微粒；**流体极光**新增丝绸焦散脊线、低频微呼吸与 IGN 蓝噪抖动；**律动光晕**新增 `SCREEN` 光学日冕、精简波环层次与拖尾冲击波；**暗夜星尘**升级银河 AGSL 着色器、四角星芒与高频星光闪烁。
+- **单次测量平滑折叠容器与听歌排行翻页升级**：
+  - 在 `MotionTokens.kt` 新增 `ConceptSmoothCollapsible` 与 `ConceptSmoothHeightSwap`，以单次测量高度 + 临界阻尼弹簧消除搜索栏、底部面板及设置项展开/收起抖动；听歌排行（`ListenRankScreen`）升级为 `HorizontalPager` 同步指示器并默认定位「最近一周（`WEEK`）」。
+
+### 优化 (Changed)
+- **沉浸薄雾零帧分配、AGSL/异步精灵、Audio Offload 保护与 16 屏生命周期采集升级**：
+  - `ImmersiveFadeCoverStage` 引入 `ImmersiveMistVeilDrawPool` 彻底消除逐帧 `Brush`/`Shader` 分配，叠加 `1/4` 缩放镜像模糊 `RenderEffect`、`derivedStateOf` 挂载门控与 `30/24 FPS` 薄雾节拍，并在 `MainGlobalOverlaysHost` 对齐预热缓存键（`_mist_s256` / `_mist_s48`）杜绝重复 `400×400` 解码。
+  - 化简流体极光与暗夜星尘 AGSL 数学公式（代数幂与平方距离），将律动/星尘精灵烘焙卸载至 `Dispatchers.Default` 并复用常量白/暖精灵，缓存 `DetailCenterPlayOrbButton` 径向光晕。
+  - 同步 `AudioRhythmTelemetry` 引用计数并拆分 `urgentOffloadExit`，避免在流体极光/暗夜星尘下唤醒时误拆活跃硬件 Audio Offload；全站 16 个核心 UI 界面统一升级至 `collectAsStateWithLifecycle`，并把全站缓存接入 `onTrimMemory` / `onLowMemory`（保留 `UI_HIDDEN` 热封面色板）。
+- **歌单/专辑资源评论区能力对齐与并发限流**：
+  - `KugouResourceCommentsApi` 与 `ResourceCommentsScreen` 对齐歌曲主评论体验，支持热评/最新排序与每页前 4 条含回复评论的楼中楼一级回复并发预览预取；榜单预览回填接入 `Semaphore(3)` 限流并加固评论页协程与状态回收。
+- **统一全路由迷你播放条转场与三端回归测试扩充**：
+  - 统一底栏与悬浮迷你播放条在全部二级详情页（含账号/登录页）的入退场滑动转场，同步补齐官方音效与 USB DAC 的 R8 混淆保留规则与 Compose 稳定性白名单，并新增 `OfficialSoundEffectsAndConvolverTest`、`UsbExclusiveAndCommentsParityTest` 与 `ComprehensiveOptimizationRegressionTest` 3 组专项测试套件。
+
+### 修复 (Fixed)
+- **彻底消除全站深浅主题滚动态顶栏底色加深与局部割裂**：
+  - 重构 `ConceptScrollAwareTopBarContainer` 并新增 `ConceptStageBackgroundMetrics` + `drawSeamlessConceptStageTopSlice`，滚离顶部后按宿主舞台尺寸逐像素裁切叠加同源背景切片遮挡滚过内容，移除旧版 `0.90f/0.94f` 纯色加深矩形，覆盖「我的」、搜索页（结果分栏态自动去除冗余分隔线）、灵感歌单、歌单/专辑单栏详情及评论三层页面。
+- **修复列表循环切歌双跳、倒切死锁与连点快切索引漂移**：
+  - `REPEAT_ALL` 手动切歌改为显式 `player.seekTo(nextMediaIndex, 0L)` 彻底根除双跳；跳过跨曲 `onPositionDiscontinuity` 过早触发 `syncPlayer()` 以维持连续预取；修复列表循环倒退切歌死锁与无版权曲目跳过反向保持，新增 `650ms` 已派发 `mediaId` 宽限守卫与快切乐观索引同步。
+- **修复自动连播评论数角标失效、HTTP 限流误归零与详情页渲染边界瑕疵**：
+  - 修复曲目自动连播后评论数角标不刷新问题，区分 HTTP 429/5xx 故障与真实 0 评论并合并有界缓存；修复歌单头图 `DstIn` 视差接缝、根作用域动画颜色重组、弹窗锚点/多选 `freezeBackdrop` 及切榜残留旧曲目泄漏。
+
+### 安全 (Security)
+- **官方音效资产下载逐跳白名单防越域与 USB 音频权限三端隔离**：
+  - `OfficialEffectAssetStore` 加固离线守卫、单文件 `2MB` 上限、逐跳 `*.kugou.com` 域白名单防重定向越域、可取消网络请求及「先解析校验、再原子落盘」缓存策略，接入车机上下车状态快照与统一缓存清理。
+  - `MODIFY_AUDIO_SETTINGS` 仅在手机与平板变体清单按需声明，车机独立版继续保持物理隔离零冗余权限。
+
+---
+
 ## [1.6.3] - 2026-12-22
 
 ### 优化 (Changed)
@@ -432,7 +481,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...v1.7.0
 [1.6.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.0...v1.6.1

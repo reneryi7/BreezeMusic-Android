@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.6.3-00E5FF?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v1.7.0-00E5FF?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026--34)-3898FF?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Language-Kotlin%201.9-7F52FF?style=flat-square" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20120fps%20Spring-0EA5E9?style=flat-square" alt="Compose" />
@@ -20,7 +20,7 @@
 
 **BreezeMusic Android（微风音乐安卓端）** 是一款采用 **Kotlin + Jetpack Compose (Material 3) + AndroidX Media3** 原生构建的轻量、纯粹、高解析 Android 音乐客户端，提供 **手机端 (`phone`)**、**平板与大屏端 (`tablet`)** 与 **独立车机端 (`car`)** 三构建变体（独立包名与独立签名，支持同设备共存零冲突）。
 
-客户端将第三方概念版（`appid = 3116`、`clientver = 11440`）的协议通信、加解密签名与音源解析能力 **100% 纯 Kotlin 端侧直连化**，不依赖任何 Node.js / Python / Go 中转服务器；并在此基础上自研了 **FFmpeg 混合 Hi-Res 音频解码与硬件 Audio Offload 管线、64-bit 纯线性双二阶 (Pure LTI Biquad) 母带级 DSP 与车载座舱声学引擎、流光玻璃车机独立座舱、全站 OKLab AGSL 实时毛玻璃、液态杂志/轻盈水彩画廊双风格四规格桌面小组件、三款高定播放封面（含全屏无界沉浸渐变与精密 S 型唱臂黑胶唱机）与四款动态背景、本地/云盘双页音乐中心与零云同步本地歌单、Android 15/16 动态 120Hz LTPO 与全链路省电治理、统一 `LyricMotionEngine` KRC 逐字流光与锁屏/流体云实时歌词、Android 16 平板自适应布局及全链路 6 阶段安全稳定性加固架构**。
+客户端将第三方概念版（`appid = 3116`、`clientver = 11440`）的协议通信、加解密签名与音源解析能力 **100% 纯 Kotlin 端侧直连化**，不依赖任何 Node.js / Python / Go 中转服务器；并在此基础上自研了 **FFmpeg 混合 Hi-Res 音频解码与硬件 Audio Offload 管线、纯 Kotlin 系统级 USB DAC 源码独占、64-bit 纯线性双二阶 (Pure LTI Biquad) 母带级 DSP 与 513 频点 Hermitian 半谱分段 FFT 立体声卷积引擎、流光玻璃车机独立座舱、确定性 OKLab 3D K-Means++ 取色与全站 OKLab AGSL 实时毛玻璃、液态杂志/轻盈水彩画廊双风格四规格桌面小组件、三款高定播放封面与横竖屏解耦的四款动态背景、全站沉浸详情页与定制炫彩亚克力专辑盒、本地/云盘双页音乐中心与零云同步本地歌单、Android 15/16 动态 120Hz LTPO 与全链路省电治理、统一 `LyricMotionEngine` KRC 逐字流光与锁屏/流体云实时歌词、Android 16 平板自适应布局及全链路安全稳定性加固架构**。
 
 > [!NOTE]
 > 桌面端同系列客户端请参阅姐妹仓库：[**BreezeMusic-Desktop (Windows)**](https://github.com/reneryi7/BreezeMusic-Desktop)。
@@ -70,11 +70,12 @@
 * **自建歌单进阶管理、大歌单低流量增量同步与封面自动同步**：支持云端编辑元信息、队列级平滑拖拽排序、长按批量多选、音频文件名扩展名自动清洗与 6 种排序模式；支持基于云端版本指纹的按需跳过、大歌单增量元数据复用与单曲收藏 O(1) 轻量回填，大幅降低数千首大歌单流量消耗；支持沉浸式 **1:1 拖动缩放封面裁剪上传**、一键恢复默认封面，以及未自定义封面时增删曲目自动同步最新标准歌曲封面至云端与本机。
 * **多平台在线设备检测与酷狗双端双向分享**：账号管理页支持加密设备列表解析、完整独立行展示各设备具体「最近活跃」日期时间并支持安全远程下线；支持标准版与概念版双向唤醒分享，内置 `KugouShareLinkParser` 零网络离线解码与外部歌单预览/一键批量导入。
 
-### 2. FFmpeg 混合高解析解码、64-bit 母带 DSP、智能蓝牙与车载座舱声学
+### 2. FFmpeg 混合高解析解码、USB DAC 独占、64-bit 母带与 FFT 卷积 DSP、智能蓝牙及车载座舱声学
 * **混合 Hi-Res 音频解码、硬件 Audio Offload 与精准帧定位**：集成 `org.jellyfin.media3:media3-ffmpeg-decoder` 彻底根治 Android 8–12 机型 24-bit Hi-Res FLAC/APE/ALAC Codec2 崩溃；按格式智能路由 FFmpeg 与 MediaCodec（支持零拷贝 DSP 旁路与防抖息屏 Audio Offload），精简为纯音频 Media3 管线并采用 `SeekParameters.EXACT` + MP3 索引实现点击歌词零卡顿精准定位；支持 [RFC 9639](https://www.rfc-editor.org/info/rfc9639) 轻量 `Range` 硬件采样率/位深探测、坏缓存自动驱逐与无版权防死循环自动跳过。
-* **64-bit 纯线性时不变 (`Pure LTI Biquad`) 母带级 DSP (`ConceptMasteringAudioProcessor`)**：
-  * 全链路 64-bit 双精度块级交错双二阶滤波器网络（`THD = 0.000%`、`IMD = 0.000%`），配备零爆音软限幅与微淡变、0 dB 平直频段短路加速、批量 PEQ 响应计算（提速 `16.4×`）及 NaN/混响状态自愈。
-  * **声场调音工作台与 10 段全参数均衡器 (PEQ)**：超重低音下潜、6 档低频分频谐振、3D 声场宽度与舞台纵深、Bauer 耳机交叉馈送、Schroeder 空间混响、人声通透与 6.2 kHz 齿音抑制；10 段独立增益（`-10 dB ~ +10 dB`、`0.1 dB` 步进）、5 种滤波器拓扑、`HPF / LPF`、一键 A/B 对比、5 大参考曲线与 `A / B / C` 自定义记忆槽。
+* **纯 Kotlin 系统级 USB DAC 源码独占（手机版 / 平板版专属，车机隔离）**：零 NDK 支持外接 USB DAC 独占播放——Android 14+ 接入系统 `MIXER_BEHAVIOR_BIT_PERFECT` 硬件直通，旧版或未开放 HAL 机型平滑回退「USB 高精度直连」；生效期自动非破坏性旁路 64-bit DSP、音量均衡、双轨交叉与熄屏 Offload，提供播放页顶栏实时状态胶囊、快捷控制抽屉（`UsbExclusiveQuickControlSheet`）与「设置 → 播放与外设」统一入口。
+* **酷狗官方音效中心、513-bin 64-bit 分段 FFT 立体声卷积与 64-bit 母带 DSP (`ConceptMasteringAudioProcessor`)**：
+  * 接入酷狗官方音效分类、认证社区调音与 `classify=6` 热门耳机型号适配，支持 `.irs`/`.wav` 脉冲响应与 814 字节 `ViPER4WindowsX` `.vpf` 声学配置解析及 `≤20MB` 安全 LRU 缓存；自研纯 Kotlin 64-bit 均匀分段 FFT 卷积引擎（`PartitionedFftConvolver`，513 频点 Hermitian 半谱与 `L+jR` 打包复数 FFT，算力与内存均压降约 `50%`，实时音频线程零 LOS 分配）。
+  * 全链路 64-bit 双精度块级交错双二阶滤波器网络（`THD = 0.000%`、`IMD = 0.000%`），配备零爆音软限幅与微淡变、0 dB 平直频段短路加速、批量 PEQ 响应计算（提速 `16.4×`）及 NaN/混响状态自愈；音效中心升级 `HorizontalPager` 零 FBO 三栏滑动控制台并独立拆出二级「调音台」（清晰区分「声场调音」修饰与 10 段全参数均衡器「参数均衡」自制工坊）。
 * **智能四类蓝牙路由、手机端车载互联与 64-bit 座舱声学矩阵（手机版专属，平板变体静默隔离）**：
   * 升级四分类蓝牙音频路由引擎（车机 / 耳机 / 音箱 / 手表），支持无打扰自动切入车载模式与一键覆盖、全蓝牙通用 AVRCP 歌词（自动排除手表延迟偏移）；`PlaybackService` 基于 AndroidX Media3 `MediaLibraryService`，内置 UID 校验车联媒体浏览树，兼容 **Android Auto / 华为 HiCar / 小米 CarWith / Carlink / CarLife**（含纯本地歌单浏览）。
   * 内置 **主驾皇帝位（左声道 `2.25ms` ITD 先导微延迟 + 右侧声压补偿 + 仪表台声像抬升 + 胎噪低频补偿）/ 全车均衡环绕 / 车载重低音炮 / 原车音响直通** 四大座舱声学模式，上下车原子快照自愈还原日常音效。
@@ -84,10 +85,11 @@
   * 落地五大车机性能治理：冷启动极简瘦身、三档硬件算力与高温热降频自适应渲染（高配座舱 / 均衡流畅 / 极简省电）、车机调优 Coil 缓存与内存释放、默认 2GB 隧道/地库缓存（45s–180s 长缓冲 + 下一首预缓存）及 DSP 律动遥测按需门控；支持语音点歌、受控防伪点火续播、酷狗/QQ 大屏双扫码、只读 U 盘无损直播与独立渲染的 4×2 车机专属桌面小组件。
 * **进阶播放控制**：支持高潮副歌速刷（Climax 30s）、KTV 伴奏切换、真·双轨等功率 48kHz DSP 交叉淡入淡出（默认关闭保留息屏 Audio Offload，支持 `0–12s` 自动重叠混音、独立 `1000ms` 手动切歌平滑交叉与副 Deck `6MB` 有界缓存自动回收）、ReplayGain 响度均衡、0.5x–2.0x 倍速与升降调调节、三档音频焦点混音/闪避及有线耳机多击线控定制。
 
-### 3. 三款高定封面、四款无限动态背景、双风格桌面小组件与统一歌词生态
-* **三款高定播放封面 × 四款无限动态背景**：
-  * **三款高定封面样式**：高保真 **精密黑胶唱机**（`304dp` 预烘焙微沟槽/死蜡带/蝴蝶结折光 + 正超距切线 `22.8°` S 型拉丝钛合金唱臂 + 横屏黑胶开关与抬臂切歌）、**圆角方形封面**（离屏烘焙 7 层色散光晕 + 4 层棱镜流光框）与全新全屏无界 **沉浸渐变 (`IMMERSIVE`)**（上下柔雾无接缝融色 + WCAG AA 深浅自适应 `CoverColorRoles` 动态色彩角色）。
-  * **四款无限动态背景**：**封面虚化 / 三气团液态丝绸流体极光（API 33+ 降采样 AGSL FBM 域扭曲、smin 元球融合与 Softmax 连续物理场） / 无限连续 OKLab 律动光晕 / 预烘焙精灵暗夜星尘**，采用 Draw-Phase 零分配连续渲染与 `680ms` 双槽 OKLab 平滑溶色引擎（长时播放零周期跳变，过渡完自动停帧），配原生 **120Hz VSYNC 满帧渲染**、24 FPS 省电档及离页/遮挡/息屏 **0 FPS 门控**。
+### 3. 三款高定封面、横竖屏解耦动态背景、炫彩详情页舞台、双风格小组件与统一歌词生态
+* **三款高定播放封面 × 横竖屏解耦四款无限动态背景**：
+  * **三款高定封面样式**：高保真 **精密黑胶唱机**（`304dp` 预烘焙微沟槽/死蜡带/蝴蝶结折光 + 正超距切线 `22.8°` S 型拉丝钛合金唱臂 + 横屏黑胶开关与抬臂切歌）、**圆角方形封面**（离屏烘焙 7 层色散光晕 + 4 层棱镜流光框）与全屏无界 **沉浸渐变 (`IMMERSIVE`)**（虚化封面薄雾面纱、OKLab 深丝绒遮罩、0-FPS 缓动云雾与 WCAG AA 深浅自适应 `CoverColorRoles` 动态色彩角色）；横屏封面与背景样式彻底脱离竖屏独立持久化并常驻切换入口。
+  * **四款无限动态背景**：**封面虚化 / 三气团液态丝绸流体极光（API 33+ 降采样 AGSL 丝绸焦散脊线、低频微呼吸与 IGN 蓝噪抖动） / 无限连续 OKLab 律动光晕（`SCREEN` 光学日冕与拖尾冲击波） / 银河 AGSL 暗夜星尘（四角星芒与高频星光闪烁）**，采用 Draw-Phase 零分配连续渲染、异步离线精灵烘焙与 `680ms` 双槽 OKLab 平滑溶色引擎（长时播放零周期跳变，过渡完自动停帧），配原生 **120Hz VSYNC 满帧渲染**、24 FPS 省电档及离页/遮挡/息屏 **0 FPS 门控**。
+* **全站独立详情页舞台焕新与无缝顶栏**：歌单与专辑详情页采用全出血沉浸头图、滚动跑马灯标题、放大版 `64dp` 居中主播放光球与实时毛玻璃多选坞；专辑详情页配备定制透明亚克力唱片盒（`AlbumJewelCaseArtwork`）与封面色炫彩极光光碟；每日推荐、我喜欢与最近播放升级立体叠卡舞台；全站滚动态顶栏通过同源舞台切片（`drawSeamlessConceptStageTopSlice`）无缝遮挡滚过内容，彻底消除深浅主题色差加深，并配套单次测量平滑折叠容器与 `HorizontalPager` 听歌排行。
 * **四规格双风格微风桌面小组件、独立配置与跨 OEM 融合**：零外部依赖基于原生 `RemoteViews` + 离屏 `Canvas` 打造 **4×2 / 4×1 / 2×2 / 4×4** 四种规格与 **液态杂志（全出血海报 + 柔雾玻璃 + 4×4 纯音乐居中大封面）/ 轻盈水彩画廊（宣纸云团 + 倾角明信片 + 4×4 诗意大字引号歌词）** 两大风格，支持单组件独立配置、小组件工坊一键预设、全矢量图标、RGB_565 Bayer 抖动与 `<450KB` 安全 Binder 载荷，独立升格一级设置分类并适配 6 大国产 ROM。
 * **全表面统一 `LyricMotionEngine`、锁屏/流体云实时歌词与通知栏控台**：抽出竖屏封面页、横屏播放页、独立歌词页与系统悬浮桌面歌词共享的 `LyricMotionEngine` 逐字扫光/抬升/缩放管线（全端统一 `DEDICATED_PAGE` 流光规格与 `18dp` 无硬边辉光缓冲），彻底消除 HWUI 串色与拖尾，并搭配无缝 `LyricTimeline` 间奏时间轴与 C1 连续矢量波点；支持 ColorOS 16 等系统锁屏/流体云 `MediaMetadata.title` 实时逐行歌词（KRC 词界切分、息屏还原原歌名与一键开关）；通知栏与流体云统一「双向同步红心收藏 + 三态桌面歌词/解锁」控键（Android 8–12 五键对称排布）；支持 2K 超清歌词海报与 1000P 高清封面预览导出。
 
@@ -96,10 +98,10 @@
 * **全栈冷启动、120Hz LTPO 与 4 批次低功耗治理**：15 个高频核心模型手写零反射流式稀疏 `FastModelTypeAdapters`（JSON 体积 `-65.2%`、解析提速 `4.30×`），内置 ART `baseline-prof.txt` 与双阶段 Choreographer 首页秒开；Android 15/16 动态 LTPO 刷新率投票直绑 `AndroidComposeView`（活跃锁 120Hz，静默 12s 自动释放回落低刷，OPPO Find X6 实测 6 场景综合掉帧 `7.50% → 1.20%`、Skia 显存 `-85.6%~-88.5%`）；全链路缓存态降级 `WAKE_MODE_LOCAL`、`collectAsStateWithLifecycle` 与有界内存 `onTrimMemory` 守护，并内置心流专注舱（番茄钟 + 程序化环境白噪音混音）。
 * **手机、平板与车机三端独立自适应与极简双语界面**：基于 `WindowSizeClass` 与 Android 16 大屏规范，平板横屏支持发现/我的双栏平铺、设置页 Master-Detail 左右分栏与合并式黑胶/歌词舞台；平板竖屏与分屏支持左侧垂直居中悬浮胶囊导航栏与 90° 全屏横屏画布翻转；车机独立版按屏幕宽高比自动在带鱼屏、标准横屏、旋转竖屏与导航分屏卡之间切换；手机版与平板版内置零 AppCompat 轻量极简英文界面（支持「跟随系统 / 简体中文 / English」，Android 13+ 双向同步系统应用语言），车机独立版物理锁死纯中文。
 
-### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.6.3`)
+### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.7.0`)
 * **Fail-Safe 硬件级 AES-256-GCM 加密与 33 模型原子持久化**：账号登录凭证与内部 256-bit IPC 能力令牌均基于 **AndroidKeyStore 256-bit AES-GCM**（随机 IV + AAD 绑定）加密持久化并强化 Fail-Safe 会话保护；33 个核心数据模型接入 `AtomicFilePersistence`（损坏自动 `.corrupt.*.bak` 隔离与反序列化类型安全清洗）；全面禁云备份与 Android 12+ 换机/USB 数据提取（`allowBackup="false"` + `data_extraction_rules.xml`）。
 * **敏感窗口纵深防护与 12 项权限全闭环**：登录页、车机大屏双扫码与安全验证弹窗（含独立 Dialog 窗口）接入引用计数式安全窗口守卫，统一启用 `FLAG_SECURE`、Android 12+ 隐藏悬浮窗与 `filterTouchesWhenObscured` 防点击劫持；WebView 验证码弹窗使用 `WebViewAssetLoader` + `WebMessageListener` + 严格 CSP 沙箱隔离；完整闭环 12 项运行权限并按手机（12）/ 平板（11）/ 车机（10）三端变体裁剪可见权限。
-* **全链路网络安全、预发布过滤与稳定性守卫**：核心登录、用户信息、更新与验证域名系统级强制 TLS，QQ 扫码 OAuth 网关独立物理隔离；全链路接入公网 DNS 防重绑定（切网自动失效缓存）、逐跳重定向校验与图像 Fail-Closed 解压炸弹防护；在线更新强制权威源或跨独立镜像双共识、严格过滤 `draft` / `prerelease` 预发布版并强钉扎官方 Releases 路径；跨 176 文件落地 FGS 5 秒契约、解析器 32 位溢出防护、KRC 确定性释放与 Gradle USB 默认 `--user 0` 防多用户残留保护。
+* **全链路网络安全、预发布过滤与稳定性守卫**：核心登录、用户信息、更新与验证域名系统级强制 TLS，QQ 扫码 OAuth 网关独立物理隔离；全链路接入公网 DNS 防重绑定（切网自动失效缓存）、逐跳重定向校验（覆盖官方 `.irs`/`.wav`/`.vpf` 音效资产先验后写原子缓存）与图像 Fail-Closed 解压炸弹防护；在线更新强制权威源或跨独立镜像双共识、严格过滤 `draft` / `prerelease` 预发布版并强钉扎官方 Releases 路径；跨百余文件落地 FGS 5 秒契约、解析器 32 位溢出防护、KRC 确定性释放与 Gradle USB 默认 `--user 0` 防多用户残留保护。
 
 ---
 
@@ -109,8 +111,8 @@
 | :--- | :--- |
 | **开发语言与并发** | Kotlin 1.9+ · Kotlin Coroutines & StateFlow / SharedFlow · `collectAsStateWithLifecycle` · ART Baseline Profile |
 | **声明式 UI、小组件与动效** | Jetpack Compose (BOM 2024.06 + Strong Skipping) · Material 3 · `WindowSizeClass` 平板与车机四形态自适应 · 零依赖 OKLab AGSL 实时毛玻璃 · 原生 `RemoteViews` + 离屏 `Canvas` 双风格四规格小组件 · 动态 120Hz LTPO 投票 |
-| **音频播放、DSP 与车联** | AndroidX Media3 (`ExoPlayer` · `MediaLibraryService` · `SimpleCache`) · Jellyfin Media3 FFmpeg Hi-Res 混合软解扩展 · 息屏 Audio Offload · 自研 64-bit Pure LTI Biquad 母带与座舱声学 DSP · 四分类蓝牙与车联语音点歌 |
-| **网络、协议与图像** | OkHttp 4.12 · Gson 2.11 + 手写零反射稀疏 `FastModelTypeAdapters` · 纯端侧 `KugouSigner` & 独立 `DirectQqQrAuthGateway` · Coil Compose 2.6 · 24-bin 三色特征与 `CoverColorRoles` 动态色阶 |
+| **音频播放、DSP 与车联** | AndroidX Media3 (`ExoPlayer` · `MediaLibraryService` · `SimpleCache`) · Jellyfin Media3 FFmpeg Hi-Res 混合软解扩展 · 纯 Kotlin USB DAC 独占 (`Bit-Perfect`) · 息屏 Audio Offload · 自研 64-bit Pure LTI Biquad & 513-bin 分段 FFT 卷积 DSP · 四分类蓝牙与车联语音点歌 |
+| **网络、协议与图像** | OkHttp 4.12 · Gson 2.11 + 手写零反射稀疏 `FastModelTypeAdapters` · 纯端侧 `KugouSigner` & 独立 `DirectQqQrAuthGateway` · Coil Compose 2.6 · 确定性 `64×64` OKLab 3D K-Means++ 取色与恒定色相 OKLCH `CoverColorRoles` 动态色阶 |
 | **安全与本地音频引擎** | AndroidKeyStore (Fail-Safe AES-256-GCM) · `AtomicFilePersistence` · `SecurityGuards` 全链路纵深防护 · 自研零依赖流式 `LocalAudioMetadataParser` & `AudioMetadataEmbedder` |
 
 ---
@@ -123,9 +125,9 @@
 
 | 安装包变体 | 文件名示例 | 包名与特性说明 |
 | :--- | :--- | :--- |
-| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.6.3.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
-| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.6.3.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
-| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.6.3.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
+| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.7.0.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
+| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.7.0.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
+| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.7.0.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
 
 > [!TIP]
 > **安装、校验与回退旧版本提示**
@@ -189,7 +191,7 @@ BreezeMusic-Android/
 │       ├── player-portrait.jpg                      # 全屏沉浸播放页（竖屏）
 │       └── player-landscape.jpg                     # 横屏沉浸歌词播放页
 ├── app/
-│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.6.3 / Build 27, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res 与 ARM 精简)
+│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.7.0 / Build 28, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res 与 ARM 精简)
 │   ├── compose_compiler_config.conf                 # Compose 编译器稳定性白名单配置
 │   ├── proguard-rules.pro                           # Release 混淆、R8 精简、Gson 模型保留与日志剥离规则
 │   └── src/
@@ -210,12 +212,12 @@ BreezeMusic-Android/
 │       │   │   │   ├── repository/                  # 本地音乐扫描、纯本地歌单零云同步、封面覆盖、播放历史、本机听歌统计与 SWR/云盘缓存仓库
 │       │   │   │   ├── share/                       # 酷狗双端双向分享与零网络离线链接解析器
 │       │   │   │   └── vip/                         # 全局仓库门面 (VipManager) 与双通道听歌等级管理
-│       │   │   ├── service/                         # Media3 MediaLibraryService、双轨等功率 DSP 交叉淡入淡出、FFmpeg 混合解码与 Audio Offload、64-bit DSP、四类蓝牙路由、锁屏/桌面歌词与权限中心
+│       │   │   ├── service/                         # Media3 MediaLibraryService、USB DAC 独占、双轨等功率 DSP 交叉淡入淡出、FFmpeg 混合解码与 Audio Offload、64-bit DSP & 分段 FFT 卷积、四类蓝牙路由、锁屏/桌面歌词与权限中心
 │       │   │   ├── ui/                              # Jetpack Compose 声明式界面（account / comment / components / home / library / lyric / navigation / search / settings / theme / viewmodel）
 │       │   │   ├── widget/                          # 液态杂志/轻盈水彩画廊双风格四规格桌面小组件、车机 4×2 独立渲染器与全厂商一键添加适配器
 │       │   │   └── util/                            # 全链路安全守卫 (SecurityGuards)、轻量应用语言管理 (AppLanguageManager)、原子持久化 (AtomicFilePersistence) 与有界内存缓存 (BoundedLruCache)
 │       │   └── res/                                 # Android 资源（含 values-en 极简英文文案）、小组件布局/WebP 预览、automotive_app_desc、network_security_config、data_extraction_rules 与双套启动页图标
-│       ├── test/java/com/concept/music/             # 39 组 JVM 单元与基准回归测试套件（跨 phone/tablet/car 三变体全覆盖）
+│       ├── test/java/com/concept/music/             # 42 组 JVM 单元与基准回归测试套件（跨 phone/tablet/car 三变体全覆盖）
 │       └── androidTest/java/com/concept/music/      # 仪器化测试（加密存储与 WebView WASM 验证）
 ├── gradle/wrapper/                                  # Gradle 8.7 Wrapper
 ├── build.gradle.kts                                 # 根项目构建脚本
