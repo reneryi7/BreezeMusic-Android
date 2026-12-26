@@ -153,8 +153,10 @@ internal fun LandscapePlayerPage(
     rawPositionProvider: () -> Long = { rawPositionMs },
     playMode: PlayMode,
     coverStyle: CoverStyle = CoverStyle.SQUARE,
+    portraitCoverStyle: CoverStyle = coverStyle,
     rotationProvider: () -> Float = { 0f },
     playerBackgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.COVER_BLUR,
+    landscapeImmersiveBackgroundStyle: PlayerBackgroundStyle? = null,
     lyricData: LyricData,
     currentLyricIndex: Int,
     isFavorite: Boolean,
@@ -193,6 +195,7 @@ internal fun LandscapePlayerPage(
     onOpenLyricSettings: () -> Unit,
     onSelectCoverStyle: (CoverStyle) -> Unit = {},
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit = {},
+    onSelectLandscapeImmersiveBackgroundStyle: (PlayerBackgroundStyle?) -> Unit = {},
     onLongPressCover: () -> Unit = {},
     onQualityClick: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
@@ -209,14 +212,7 @@ internal fun LandscapePlayerPage(
     val adaptiveInfo = LocalConceptAdaptiveInfo.current
     val isTabletLandscape = adaptiveInfo.isLargeScreenDevice
     var showBgPickerMenu by remember { mutableStateOf(false) }
-    var lastNonVinylStyle by remember {
-        mutableStateOf(if (coverStyle == CoverStyle.IMMERSIVE) CoverStyle.IMMERSIVE else CoverStyle.SQUARE)
-    }
-    LaunchedEffect(coverStyle) {
-        if (coverStyle != CoverStyle.VINYL) {
-            lastNonVinylStyle = coverStyle
-        }
-    }
+    val isPortraitImmersiveMode = portraitCoverStyle == CoverStyle.IMMERSIVE
     var coverSwitchHintText by remember { mutableStateOf<String?>(null) }
     var coverSwitchHintSeq by remember { mutableIntStateOf(0) }
     LaunchedEffect(coverSwitchHintSeq) {
@@ -1255,7 +1251,7 @@ internal fun LandscapePlayerPage(
                             onClick = {
                                 topBarHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                 showBgPickerMenu = false
-                                val targetStyle = if (isVinylLandscapeCover) lastNonVinylStyle else CoverStyle.VINYL
+                                val targetStyle = if (isVinylLandscapeCover) CoverStyle.SQUARE else CoverStyle.VINYL
                                 onSelectCoverStyle(targetStyle)
                                 coverSwitchHintText = if (targetStyle == CoverStyle.VINYL) "已切换为黑胶唱片" else "已切换为圆角封面"
                                 coverSwitchHintSeq++
@@ -1280,26 +1276,24 @@ internal fun LandscapePlayerPage(
                     }
                 }
 
-                if (coverStyle != CoverStyle.IMMERSIVE) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .softClickable(
-                                pressScale = 0.82f,
-                                onClick = { showBgPickerMenu = !showBgPickerMenu }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LandscapeBackgroundPrismCanvasIcon(
-                            accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
-                            secondaryColor = readableAccentSecondary
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .softClickable(
+                            pressScale = 0.82f,
+                            onClick = { showBgPickerMenu = !showBgPickerMenu }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LandscapeBackgroundPrismCanvasIcon(
+                        accentColor = if (showBgPickerMenu) readableAccentPrimary else Color.White.copy(alpha = 0.86f),
+                        secondaryColor = readableAccentSecondary
+                    )
                 }
             }
 
             AnimatedVisibility(
-                visible = showBgPickerMenu && coverStyle != CoverStyle.IMMERSIVE,
+                visible = showBgPickerMenu,
                 enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.90f, animationSpec = ConceptMotion.expressiveSpring()),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.90f, animationSpec = ConceptMotion.spatialSheetSpring())
             ) {
@@ -1313,13 +1307,39 @@ internal fun LandscapePlayerPage(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isPortraitImmersiveMode) {
+                            val immersiveSelected = landscapeImmersiveBackgroundStyle == null
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (immersiveSelected) accentPrimary.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.05f),
+                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                                    onSelectLandscapeImmersiveBackgroundStyle(null)
+                                }
+                            ) {
+                                Text(
+                                    text = "沉浸微澜",
+                                    color = if (immersiveSelected) readableAccentPrimary else Color.White.copy(alpha = 0.82f),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (immersiveSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                         PlayerBackgroundStyle.entries.forEach { bgStyle ->
-                            val selected = playerBackgroundStyle == bgStyle
+                            val selected = if (isPortraitImmersiveMode) {
+                                landscapeImmersiveBackgroundStyle == bgStyle
+                            } else {
+                                playerBackgroundStyle == bgStyle
+                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) accentPrimary.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.05f),
                                 modifier = Modifier.softCardClickable(shape = RoundedCornerShape(10.dp)) {
-                                    onSelectPlayerBackgroundStyle(bgStyle)
+                                    if (isPortraitImmersiveMode) {
+                                        onSelectLandscapeImmersiveBackgroundStyle(bgStyle)
+                                    } else {
+                                        onSelectPlayerBackgroundStyle(bgStyle)
+                                    }
                                 }
                             ) {
                                 Text(

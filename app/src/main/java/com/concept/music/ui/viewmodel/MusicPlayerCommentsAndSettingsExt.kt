@@ -88,8 +88,19 @@ internal fun MusicPlayerViewModel.setCoverStyleImpl(style: CoverStyle) {
     persistPlaybackStateAsync()
 }
 
+internal fun MusicPlayerViewModel.setLandscapeCoverStyleImpl(style: CoverStyle) {
+    val normalized = normalizeLandscapeCoverStyle(style)
+    mutableState.update { it.copy(landscapeCoverStyle = normalized) }
+    persistPlaybackStateAsync()
+}
+
 internal fun MusicPlayerViewModel.setPlayerBackgroundStyleImpl(style: PlayerBackgroundStyle) {
     mutableState.update { it.copy(playerBackgroundStyle = style) }
+    persistPlaybackStateAsync()
+}
+
+internal fun MusicPlayerViewModel.setLandscapeImmersiveBackgroundStyleImpl(style: PlayerBackgroundStyle?) {
+    mutableState.update { it.copy(landscapeImmersiveBackgroundStyle = style) }
     persistPlaybackStateAsync()
 }
 

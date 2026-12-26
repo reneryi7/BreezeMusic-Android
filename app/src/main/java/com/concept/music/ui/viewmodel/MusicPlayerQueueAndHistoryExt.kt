@@ -612,11 +612,20 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         val raw = prefs.getString("cover_style", CoverStyle.VINYL.name) ?: CoverStyle.VINYL.name
         CoverStyle.valueOf(raw)
     }.getOrDefault(CoverStyle.VINYL)
+    val defaultLandscapeCover = normalizeLandscapeCoverStyle(savedCover)
+    val savedLandscapeCover = runCatching {
+        val rawLand = prefs.getString("landscape_cover_style", null)
+        if (rawLand.isNullOrBlank()) defaultLandscapeCover else normalizeLandscapeCoverStyle(CoverStyle.valueOf(rawLand))
+    }.getOrDefault(defaultLandscapeCover)
     val savedBgStyle = runCatching {
         val rawBg = prefs.getString("player_bg_style", PlayerBackgroundStyle.COVER_BLUR.name)
             ?: PlayerBackgroundStyle.COVER_BLUR.name
         PlayerBackgroundStyle.valueOf(rawBg)
     }.getOrDefault(PlayerBackgroundStyle.COVER_BLUR)
+    val savedLandscapeImmersiveBgStyle = runCatching {
+        val rawLandBg = prefs.getString("landscape_immersive_bg_style", null)
+        if (rawLandBg.isNullOrBlank()) null else PlayerBackgroundStyle.valueOf(rawLandBg)
+    }.getOrNull()
     val savedDynamicAccent = prefs.getBoolean("dynamic_cover_accent_enabled", true)
     val savedTransScale = prefs.getFloat("lyric_translation_scale", 0.84f).takeIf { it.isFinite() }?.coerceIn(0.65f, 0.95f) ?: 0.84f
     val savedSpeed = prefs.getFloat("playback_speed", 1.0f).takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
@@ -732,7 +741,9 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     mutableState.update { cur ->
         cur.copy(
             coverStyle = savedCover,
+            landscapeCoverStyle = savedLandscapeCover,
             playerBackgroundStyle = savedBgStyle,
+            landscapeImmersiveBackgroundStyle = savedLandscapeImmersiveBgStyle,
             dynamicCoverAccentEnabled = savedDynamicAccent,
             lyricTranslationScale = savedTransScale,
             smoothPlayPauseFade = savedSmoothFade,
@@ -1122,7 +1133,9 @@ private fun computeSettingsSignature(
 ): Int {
     val persistedAllowMix = persistedFocusMode != AudioFocusMode.EXCLUSIVE
     var h = snapshot.coverStyle.ordinal
+    h = 31 * h + snapshot.landscapeCoverStyle.ordinal
     h = 31 * h + snapshot.playerBackgroundStyle.ordinal
+    h = 31 * h + (snapshot.landscapeImmersiveBackgroundStyle?.ordinal ?: -1)
     h = 31 * h + snapshot.dynamicCoverAccentEnabled.hashCode()
     h = 31 * h + snapshot.lyricTranslationScale.toBits()
     h = 31 * h + snapshot.smoothPlayPauseFade.hashCode()
@@ -1186,7 +1199,9 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
         PlaybackCoordinator.persistAsync(prefs) {
             if (snapWriteSettings) {
                 putString("cover_style", snap.coverStyle.name)
+                putString("landscape_cover_style", snap.landscapeCoverStyle.name)
                 putString("player_bg_style", snap.playerBackgroundStyle.name)
+                putString("landscape_immersive_bg_style", snap.landscapeImmersiveBackgroundStyle?.name.orEmpty())
                 putBoolean("dynamic_cover_accent_enabled", snap.dynamicCoverAccentEnabled)
                 putFloat("lyric_translation_scale", snap.lyricTranslationScale)
                 putBoolean("smooth_play_pause_fade", snap.smoothPlayPauseFade)
@@ -1660,7 +1675,9 @@ internal fun MusicPlayerViewModel.clearQueueImpl() {
     mutablePositionFlow.value = PlaybackPositionSnapshot(playbackSpeed = st.playbackSpeed)
     mutableState.value = PlayerUiState(
         coverStyle = st.coverStyle,
+        landscapeCoverStyle = st.landscapeCoverStyle,
         playerBackgroundStyle = st.playerBackgroundStyle,
+        landscapeImmersiveBackgroundStyle = st.landscapeImmersiveBackgroundStyle,
         dynamicCoverAccentEnabled = st.dynamicCoverAccentEnabled,
         lyricTranslationScale = st.lyricTranslationScale,
         smoothPlayPauseFade = st.smoothPlayPauseFade,

@@ -533,4 +533,132 @@ class ComprehensiveOptimizationRegressionTest {
             Regex("""UsbExclusiveQuickControlSheet\(\s*accentColor = targetAccentPrimary""").containsMatchIn(npSrc)
         )
     }
+
+    @Test
+    fun testImmersiveMistVeilLandscapeIsolationAndDynamicBackgroundUpgrades() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").exists() }
+
+        // 1. 横屏封面与背景彻底隔离：沉浸渐变进入横屏默认沉浸微澜，独立切换背景/封面均不影响竖屏沉浸渐变
+        assertEquals(
+            com.concept.music.ui.viewmodel.CoverStyle.SQUARE,
+            com.concept.music.ui.viewmodel.normalizeLandscapeCoverStyle(com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE)
+        )
+        assertEquals(
+            com.concept.music.ui.viewmodel.CoverStyle.VINYL,
+            com.concept.music.ui.viewmodel.normalizeLandscapeCoverStyle(com.concept.music.ui.viewmodel.CoverStyle.VINYL)
+        )
+        val immPortraitBg = com.concept.music.ui.viewmodel.resolveNowPlayingActiveBackground(
+            portraitCoverStyle = com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE,
+            playerBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.FLUID_AURORA,
+            landscapeImmersiveBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA,
+            effectiveLandscape = false
+        )
+        assertTrue("竖屏沉浸渐变不受横屏独立背景覆写影响，必须继续使用沉浸宿主", immPortraitBg.useImmersiveHost)
+
+        val immLandDefaultBg = com.concept.music.ui.viewmodel.resolveNowPlayingActiveBackground(
+            portraitCoverStyle = com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE,
+            playerBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.FLUID_AURORA,
+            landscapeImmersiveBackgroundStyle = null,
+            effectiveLandscape = true
+        )
+        assertTrue("沉浸渐变进入横屏默认保持沉浸微澜背景，不跳回旧背景", immLandDefaultBg.useImmersiveHost)
+
+        val immLandOverrideBg = com.concept.music.ui.viewmodel.resolveNowPlayingActiveBackground(
+            portraitCoverStyle = com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE,
+            playerBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR,
+            landscapeImmersiveBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.RHYTHM_HALO,
+            effectiveLandscape = true
+        )
+        assertFalse("沉浸渐变在横屏单独选择动效背景时应切至所选背景宿主", immLandOverrideBg.useImmersiveHost)
+        assertEquals(com.concept.music.ui.viewmodel.PlayerBackgroundStyle.RHYTHM_HALO, immLandOverrideBg.ambientStyle)
+
+        val vinylLandBg = com.concept.music.ui.viewmodel.resolveNowPlayingActiveBackground(
+            portraitCoverStyle = com.concept.music.ui.viewmodel.CoverStyle.VINYL,
+            playerBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA,
+            landscapeImmersiveBackgroundStyle = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.RHYTHM_HALO,
+            effectiveLandscape = true
+        )
+        assertFalse(vinylLandBg.useImmersiveHost)
+        assertEquals(com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA, vinylLandBg.ambientStyle)
+
+        val landscapeSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt").readText(Charsets.UTF_8)
+        assertTrue("横屏右上角沉浸模式下应允许独立切换背景并显示沉浸微澜胶囊", landscapeSrc.contains("沉浸微澜") && landscapeSrc.contains("onSelectLandscapeImmersiveBackgroundStyle"))
+        assertFalse("横屏右上角背景按钮不应再在沉浸模式下隐藏", landscapeSrc.contains("if (coverStyle != CoverStyle.IMMERSIVE)"))
+
+        val npSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        assertTrue("NowPlayingSheet 应基于横竖屏独立封面样式决定黑胶旋转 isActiveStageVinyl", npSrc.contains("val isActiveStageVinyl = if (effectiveLandscape)"))
+        assertTrue("NowPlayingSheet 应通过 resolveNowPlayingActiveBackground 解析当前背景宿主", npSrc.contains("resolveNowPlayingActiveBackground("))
+
+        // 2. 沉浸渐变歌词页「柔雾封面微澜」OKLab 深绒压暗调色板可读性与视觉层次契约
+        val velvet = com.concept.music.ui.components.resolveImmersiveVelvetVeilPalette(
+            meshPrimary = androidx.compose.ui.graphics.Color(0xFF28143C),
+            meshSecondary = androidx.compose.ui.graphics.Color(0xFF162742),
+            meshTertiary = androidx.compose.ui.graphics.Color(0xFF1A1E3A),
+            bottomDeepColor = androidx.compose.ui.graphics.Color(0xFFF3E2CE),
+            accentPrimary = androidx.compose.ui.graphics.Color(0xFFE85A6B),
+            accentSecondary = androidx.compose.ui.graphics.Color(0xFF3898FF),
+            accentTertiary = androidx.compose.ui.graphics.Color(0xFF9C7AFF),
+            lyricDarkScrimAlpha = 0.72f,
+            isLandscape = false
+        )
+        assertTrue("中段深绒压暗应比上下略通透以透出柔雾封面微澜", velvet.midAlpha < velvet.topAlpha && velvet.midAlpha < velvet.bottomAlpha)
+        assertTrue("纯白歌词在深绒中段底色上应具备高对比度", androidx.compose.ui.graphics.Color.White.wcagContrastRatio(velvet.midVelvet) >= 10.0f)
+        assertTrue("纯白歌词在浅色封面深绒底部上同样应具备高对比度", androidx.compose.ui.graphics.Color.White.wcagContrastRatio(velvet.bottomVelvet) >= 10.0f)
+
+        val immStageSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        assertTrue("沉浸歌词页应具备镜像高斯模糊封面微雾与抗色带丝绒微粒", immStageSrc.contains("TileMode.MIRROR") && immStageSrc.contains("ImmersiveVelvetGrainCache"))
+        assertTrue("沉浸歌词页柔雾云雾动画应严格门控暂停/封面页 0 FPS", immStageSrc.contains("val shouldAnimateMistClouds = !showFullBleedArtwork"))
+
+        // 3. 三款动态背景升级（流体极光丝绸折光+轻呼吸 / 律动光晕光学日冕+带尾波纹 / 暗夜星尘银河AGSL+四芒星芒+高频微闪）
+        val bgEngineSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readText(Charsets.UTF_8)
+        assertTrue("流体极光 AGSL 应含丝绸折光褶皱 silkRidge、轻音乐呼吸 uAudio 与 IGN 抗色带", bgEngineSrc.contains("silkRidge") && bgEngineSrc.contains("uniform float2 uAudio;") && bgEngineSrc.contains("ignDither"))
+        assertTrue("律动光晕应升级 SCREEN 光学日冕提纯与带内侧拖尾光带的节拍波纹", bgEngineSrc.contains("enableScreenBlend(shaderPool.rhythmGlowStrokePaint") && bgEngineSrc.contains("tailLagPx"))
+        assertTrue("暗夜星尘应含银河丝缕星云 AGSL 与预烘焙四芒星芒精灵", bgEngineSrc.contains("class StarlightNebulaAgslRendererApi33") && bgEngineSrc.contains("bakeFourPointStarSprites"))
+
+        // 仿真验证：流体极光与暗夜星尘接入真实遥测可平滑呼吸，并在暂停后彻底收敛至 0 FPS
+        val fluidSim = com.concept.music.ui.components.AmbientBackgroundSimulation(seed = 2026)
+        repeat(120) {
+            fluidSim.step(
+                dtSec = 1f / 60f,
+                isPlaying = true,
+                style = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.FLUID_AURORA,
+                telemetryActive = true,
+                rawTelemetryBass = 0.78f,
+                rawTelemetryMid = 0.65f,
+                rawTelemetryHigh = 0.50f
+            )
+        }
+        assertTrue("流体极光在实时音频下应平滑抬升轻音乐呼吸包络", fluidSim.fluidAudioBloom > 0.25f && fluidSim.fluidBassBreath > 0.35f)
+        var fluidRunning = true
+        repeat(240) {
+            if (fluidRunning) {
+                fluidRunning = fluidSim.step(dtSec = 1f / 60f, isPlaying = false, style = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.FLUID_AURORA)
+            }
+        }
+        assertFalse("流体极光暂停后音频呼吸与动量应彻底归零并停帧 0 FPS", fluidRunning)
+        assertEquals(0f, fluidSim.fluidAudioBloom, 0.0001f)
+
+        val starSim = com.concept.music.ui.components.AmbientBackgroundSimulation(seed = 2027)
+        repeat(90) {
+            starSim.step(
+                dtSec = 1f / 60f,
+                isPlaying = true,
+                style = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA,
+                telemetryActive = true,
+                rawTelemetryBass = 0.45f,
+                rawTelemetryMid = 0.52f,
+                rawTelemetryHigh = 0.85f
+            )
+        }
+        assertTrue("暗夜星尘在高频音色下应平滑抬升高频星芒轻闪与银河呼吸包络", starSim.starHighSparkle > 0.40f && starSim.starNebulaBloom > 0.20f)
+        var starRunning = true
+        repeat(240) {
+            if (starRunning) {
+                starRunning = starSim.step(dtSec = 1f / 60f, isPlaying = false, style = com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA)
+            }
+        }
+        assertFalse("暗夜星尘暂停后高频星闪与星云呼吸应彻底归零并停帧 0 FPS", starRunning)
+        assertEquals(0f, starSim.starHighSparkle, 0.0001f)
+    }
 }

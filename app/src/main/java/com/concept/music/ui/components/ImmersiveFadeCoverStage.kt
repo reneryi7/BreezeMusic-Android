@@ -1,8 +1,14 @@
 package com.concept.music.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Paint
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader as AndroidShader
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
@@ -58,9 +64,13 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -86,11 +96,13 @@ import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.perceptualLuminance
 import com.concept.music.ui.theme.readableOnDarkSurface
+import com.concept.music.ui.theme.rememberIsPowerSaveMode
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.rememberOklabAnimatedColorState
 import com.concept.music.ui.theme.softCardClickable
@@ -103,7 +115,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * 全屏「沉浸渐变」封面自适应前景与动态取色语义色板（上下分区独立判定 WCAG AA 对比度）：
@@ -319,11 +333,100 @@ internal fun resolveImmersiveInkPalette(
 private val ImmersiveBackgroundOklabEasing = CubicBezierEasing(0.22f, 0.0f, 0.18f, 1.0f)
 
 /**
- * 全屏「沉浸渐变」融合背景 + 居中下移满宽羽化专辑封面宿主（独立隔离颜色动画，0 FPS 循环唤醒，零重组泄露）：
- * - 封面居中下移布局：不再贴死屏幕顶端，而是下移至顶栏与歌词区之间的黄金中轴（约 40%~42% 屏高处），
- *   按 1:1 比例克制裁切，完整保留专辑主体构图，并通过 `CompositingStrategy.Offscreen + BlendMode.DstIn`
- *   上下双端宽幅 S 曲线柔雾羽化，零接缝融入上下提取主色与微风动态取色柔光画布；
- * - 切入专属歌词页或横屏页时：自动柔滑淡出封面并叠加深色阅读暗幕，确保纯白歌词流光高可读性。
+ * 沉浸渐变歌词页 / 沉浸横屏「柔雾封面微澜 (Cover Mist Veil)」OKLab 深绒压暗与三色云雾调色板：
+ * - 摒弃扁平死板的 72% 纯黑蒙版，依据当前专辑封面的 OKLab 暗绒色阶生成上/中/下三段呼吸通透的深绒压暗层；
+ * - 中段适度透出大半径虚化封面微雾纹理，同时确保纯白/封面动态流光歌词稳定满足高对比度阅读要求。
+ */
+@Immutable
+internal data class ImmersiveVelvetVeilPalette(
+    val topVelvet: Color,
+    val midVelvet: Color,
+    val bottomVelvet: Color,
+    val topAlpha: Float,
+    val midAlpha: Float,
+    val bottomAlpha: Float,
+    val cloudPrimary: Color,
+    val cloudSecondary: Color,
+    val cloudTertiary: Color
+)
+
+internal fun resolveImmersiveVelvetVeilPalette(
+    meshPrimary: Color,
+    meshSecondary: Color,
+    meshTertiary: Color,
+    bottomDeepColor: Color,
+    accentPrimary: Color = ConceptPrimary,
+    accentSecondary: Color = ConceptCyanAccent,
+    accentTertiary: Color = ConceptVioletAccent,
+    lyricDarkScrimAlpha: Float = 0.72f,
+    isLandscape: Boolean = false
+): ImmersiveVelvetVeilPalette {
+    val safeDim = lyricDarkScrimAlpha.coerceIn(0.40f, 0.92f)
+    val dimNorm = ((safeDim - 0.40f) / 0.52f).coerceIn(0f, 1f)
+
+    // 以封面提取深阶为色相骨架融合夜空基色，杜绝浅色封面发灰与深色封面死黑
+    val deepBottomAnchor = bottomDeepColor.toTonalPalette().tone(14)
+    val topVelvet = lerp(Color(0xFF060911), meshPrimary, 0.62f)
+    val midVelvet = lerp(Color(0xFF070B14), lerp(meshPrimary, meshSecondary, 0.50f), 0.56f)
+    val bottomVelvet = lerp(Color(0xFF05080F), lerp(deepBottomAnchor, meshTertiary, 0.48f), 0.58f)
+
+    val landscapeAttenuation = if (isLandscape) 0.88f else 1.0f
+    val topAlpha = ((0.38f + dimNorm * 0.48f) * landscapeAttenuation).coerceIn(0.32f, 0.88f)
+    val midAlpha = ((0.28f + dimNorm * 0.46f) * landscapeAttenuation).coerceIn(0.24f, 0.84f)
+    val bottomAlpha = ((0.42f + dimNorm * 0.46f) * landscapeAttenuation).coerceIn(0.36f, 0.90f)
+
+    return ImmersiveVelvetVeilPalette(
+        topVelvet = topVelvet,
+        midVelvet = midVelvet,
+        bottomVelvet = bottomVelvet,
+        topAlpha = topAlpha,
+        midAlpha = midAlpha,
+        bottomAlpha = bottomAlpha,
+        cloudPrimary = accentPrimary.readableOnDarkSurface(minLuminance = 0.46f),
+        cloudSecondary = accentSecondary.readableOnDarkSurface(minLuminance = 0.50f),
+        cloudTertiary = accentTertiary.readableOnDarkSurface(minLuminance = 0.46f)
+    )
+}
+
+/**
+ * 极轻量 128×128 可平铺细腻微粒抗色带贴图缓存（全进程 64KB，0 帧分配，彻底消除 OLED 暗部渐变色带并赋予丝绒胶片质感）。
+ */
+private object ImmersiveVelvetGrainCache {
+    @Volatile
+    private var cachedShader: BitmapShader? = null
+
+    fun getOrCreateShader(): BitmapShader {
+        cachedShader?.let { return it }
+        synchronized(this) {
+            cachedShader?.let { return it }
+            val size = 128
+            val pixels = IntArray(size * size)
+            var state = 0x6D2B79F5
+            for (i in pixels.indices) {
+                var x = state
+                x = x xor (x shl 13)
+                x = x xor (x ushr 17)
+                x = x xor (x shl 5)
+                state = x
+                val v1 = ((x ushr 8) and 0xFF)
+                val v2 = ((x ushr 16) and 0xFF)
+                // 三角分布微粒（均值 128，分布紧凑自然无粗噪点）
+                val lum = (v1 + v2) ushr 1
+                pixels[i] = (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
+            }
+            val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+            val shader = BitmapShader(bmp, AndroidShader.TileMode.REPEAT, AndroidShader.TileMode.REPEAT)
+            cachedShader = shader
+            return shader
+        }
+    }
+}
+
+/**
+ * 全屏「沉浸渐变」融合背景 + 居中下移满宽羽化专辑封面宿主 + 歌词页/横屏「柔雾封面微澜」引擎：
+ * - 竖屏封面页：封面居中下移并上下双端宽幅 S 曲线羽化融入上下提取主色（0 FPS 静态零唤醒）；
+ * - 切入专属歌词页或沉浸横屏时：封面不再直接消失成死黑，而是平滑放大铺满并化作大半径柔雾纹理，
+ *   叠加 OKLab 封面深绒三段压暗层、3 团超缓呼吸漂移的三色柔光云雾与抗色带丝绒微粒（暂停/离页/减弱动态即刻回落 0 FPS）。
  */
 @Composable
 internal fun IsolatedImmersiveGradientBackgroundHost(
@@ -331,15 +434,49 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
     targetTopColor: Color,
     targetBottomColor: Color,
     targetBottomDeepColor: Color,
+    targetMeshPrimary: Color = Color(0xFF0E1A2F),
+    targetMeshSecondary: Color = Color(0xFF13233F),
+    targetMeshTertiary: Color = Color(0xFF191B38),
     targetAccentPrimary: Color = ConceptPrimary,
     targetAccentSecondary: Color = ConceptCyanAccent,
+    targetAccentTertiary: Color = ConceptVioletAccent,
     dynamicCoverAccentEnabled: Boolean = true,
     showFullBleedArtwork: Boolean,
     lyricDarkScrimAlpha: Float,
+    isPlaying: Boolean = false,
+    renderActive: Boolean = true,
+    isLandscape: Boolean = false,
     coverDragXProvider: () -> Float
 ) {
     val reducedMotion = LocalReducedMotionEnabled.current
+    val isScreenVisible = rememberIsScreenActiveAndVisible()
+    val isPowerSaveMode = rememberIsPowerSaveMode()
     val bgAnimMs = if (reducedMotion) 120 else 680
+
+    val targetVelvet = remember(
+        targetMeshPrimary,
+        targetMeshSecondary,
+        targetMeshTertiary,
+        targetBottomDeepColor,
+        targetAccentPrimary,
+        targetAccentSecondary,
+        targetAccentTertiary,
+        dynamicCoverAccentEnabled,
+        lyricDarkScrimAlpha,
+        isLandscape
+    ) {
+        resolveImmersiveVelvetVeilPalette(
+            meshPrimary = targetMeshPrimary,
+            meshSecondary = targetMeshSecondary,
+            meshTertiary = targetMeshTertiary,
+            bottomDeepColor = targetBottomDeepColor,
+            accentPrimary = if (dynamicCoverAccentEnabled) targetAccentPrimary else ConceptPrimary,
+            accentSecondary = if (dynamicCoverAccentEnabled) targetAccentSecondary else ConceptCyanAccent,
+            accentTertiary = if (dynamicCoverAccentEnabled) targetAccentTertiary else ConceptVioletAccent,
+            lyricDarkScrimAlpha = lyricDarkScrimAlpha,
+            isLandscape = isLandscape
+        )
+    }
 
     // 全部保持为 State<Color> / State<Float>，仅在 drawBehind 绘制阶段读取 .value，
     // 彻底消除切歌与开关取色期间对 Crossfade / AsyncImage 的 60+ 次无谓重组
@@ -368,6 +505,51 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
         animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
         label = "immersiveAmbientAccent2"
     )
+    val velvetTopState = animateColorAsState(
+        targetValue = targetVelvet.topVelvet,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveVelvetTop"
+    )
+    val velvetMidState = animateColorAsState(
+        targetValue = targetVelvet.midVelvet,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveVelvetMid"
+    )
+    val velvetBottomState = animateColorAsState(
+        targetValue = targetVelvet.bottomVelvet,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveVelvetBot"
+    )
+    val cloudPrimaryState = animateColorAsState(
+        targetValue = targetVelvet.cloudPrimary,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveMistCloud1"
+    )
+    val cloudSecondaryState = animateColorAsState(
+        targetValue = targetVelvet.cloudSecondary,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveMistCloud2"
+    )
+    val cloudTertiaryState = animateColorAsState(
+        targetValue = targetVelvet.cloudTertiary,
+        animationSpec = tween(durationMillis = bgAnimMs, easing = ImmersiveBackgroundOklabEasing),
+        label = "immersiveMistCloud3"
+    )
+    val velvetTopAlphaState = animateFloatAsState(
+        targetValue = targetVelvet.topAlpha,
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 360, easing = FastOutSlowInEasing),
+        label = "immersiveVelvetTopAlpha"
+    )
+    val velvetMidAlphaState = animateFloatAsState(
+        targetValue = targetVelvet.midAlpha,
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 360, easing = FastOutSlowInEasing),
+        label = "immersiveVelvetMidAlpha"
+    )
+    val velvetBottomAlphaState = animateFloatAsState(
+        targetValue = targetVelvet.bottomAlpha,
+        animationSpec = tween(durationMillis = if (reducedMotion) 90 else 360, easing = FastOutSlowInEasing),
+        label = "immersiveVelvetBotAlpha"
+    )
     val isTargetBotLight = remember(targetBottomColor) {
         targetBottomColor.perceptualLuminance() >= 0.30f
     }
@@ -387,24 +569,79 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
     val artworkAlphaState = animateFloatAsState(
         targetValue = if (showFullBleedArtwork) 1f else 0f,
         animationSpec = tween(
-            durationMillis = if (reducedMotion) 90 else 360,
+            durationMillis = if (reducedMotion) 90 else 400,
             easing = FastOutSlowInEasing
         ),
         label = "immersiveArtworkAlpha"
     )
-    val darkScrimAlphaState = animateFloatAsState(
-        targetValue = if (showFullBleedArtwork) 0f else lyricDarkScrimAlpha.coerceIn(0.58f, 0.88f),
+    val veilProgressState = animateFloatAsState(
+        targetValue = if (showFullBleedArtwork) 0f else 1f,
         animationSpec = tween(
-            durationMillis = if (reducedMotion) 90 else 360,
+            durationMillis = if (reducedMotion) 90 else 420,
             easing = FastOutSlowInEasing
         ),
-        label = "immersiveLyricScrim"
+        label = "immersiveCoverMistVeilProgress"
     )
 
+    // 柔雾微澜 3 团超缓云雾漂移相位：仅在歌词页/沉浸横屏且播放前台可见时低功耗驱动，竖屏封面页与暂停态严格 0 FPS
+    val mistElapsedSecState = remember { mutableDoubleStateOf(11.3) }
+    val shouldAnimateMistClouds = !showFullBleedArtwork &&
+        isPlaying &&
+        renderActive &&
+        isScreenVisible &&
+        !reducedMotion
+    val targetMistFps = resolveAmbientBackgroundTargetFps(explicitMaxFps = 0, isPowerSaveMode = isPowerSaveMode)
+    LaunchedEffect(shouldAnimateMistClouds, targetMistFps) {
+        if (!shouldAnimateMistClouds) return@LaunchedEffect
+        val frameIntervalMs = if (targetMistFps > 0) (1000L / targetMistFps).coerceAtLeast(8L) else 0L
+        val minIntervalNanos = if (targetMistFps > 0) ((1_000_000_000L / targetMistFps) - 2_000_000L).coerceAtLeast(0L) else 0L
+        var lastNanos = 0L
+        var lastEmittedNanos = 0L
+        var lastEmitSystemNanos = 0L
+        while (isActive) {
+            if (frameIntervalMs > 0L && lastEmitSystemNanos > 0L) {
+                val sleepMs = frameIntervalMs - ((System.nanoTime() - lastEmitSystemNanos) / 1_000_000L) - 2L
+                if (sleepMs > 0L) delay(sleepMs)
+            }
+            withFrameNanos { nanos ->
+                if (minIntervalNanos > 0L && lastEmittedNanos > 0L && (nanos - lastEmittedNanos) < minIntervalNanos) {
+                    return@withFrameNanos
+                }
+                lastEmittedNanos = nanos
+                lastEmitSystemNanos = System.nanoTime()
+                val dt = if (lastNanos == 0L) 0.016 else ((nanos - lastNanos) / 1_000_000_000.0).coerceIn(0.001, 0.08)
+                lastNanos = nanos
+                mistElapsedSecState.doubleValue += dt
+            }
+        }
+    }
+
     val context = LocalContext.current
+    val density = LocalDensity.current
     val resolvedArtworkUrl = remember(coverUrl) {
         if (coverUrl.isBlank()) ""
         else normalizeKugouThumbUrl(coverUrl, "720").ifBlank { coverUrl }
+    }
+    val resolvedMistCoverUrl = remember(coverUrl) {
+        if (coverUrl.isBlank()) ""
+        else normalizeKugouThumbUrl(coverUrl, "400").ifBlank { coverUrl }
+    }
+    val mistBlurRenderEffect = remember(density) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val radiusPx = with(density) { 42.dp.toPx() }.coerceIn(28f, 140f)
+            AndroidRenderEffect.createBlurEffect(
+                radiusPx,
+                radiusPx,
+                AndroidShader.TileMode.MIRROR
+            ).asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
+    val grainPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = ImmersiveVelvetGrainCache.getOrCreateShader()
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -475,6 +712,52 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                     )
                 }
         ) {
+            // 柔雾封面微澜 Layer 1：进入歌词页或沉浸横屏时，将封面柔和放大并施加大半径镜像高斯模糊（常量 RenderEffect 零重建）
+            val shouldMountMistArtwork = !showFullBleedArtwork || veilProgressState.value > 0.004f
+            if (resolvedMistCoverUrl.isNotBlank() && shouldMountMistArtwork) {
+                val mistDecodeSize = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 256 else 48
+                Crossfade(
+                    targetState = resolvedMistCoverUrl,
+                    animationSpec = tween(durationMillis = if (reducedMotion) 100 else 520),
+                    label = "immersiveMistCoverCrossfade",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val vp = veilProgressState.value
+                            alpha = vp
+                            val mistScale = 1.12f + 0.14f * vp
+                            scaleX = mistScale
+                            scaleY = mistScale
+                            if (mistBlurRenderEffect != null) {
+                                renderEffect = mistBlurRenderEffect
+                            }
+                        }
+                ) { mistUrl ->
+                    val managedLocal = remember(mistUrl) {
+                        com.concept.music.data.repository.PlaylistCoverOverrideRepository
+                            .resolveVerifiedManagedCoverFile(context, mistUrl)
+                    }
+                    val mistRequest = remember(mistUrl, managedLocal, mistDecodeSize) {
+                        ImageRequest.Builder(context)
+                            .data(managedLocal ?: mistUrl)
+                            .size(mistDecodeSize, mistDecodeSize)
+                            .precision(coil.size.Precision.INEXACT)
+                            .memoryCacheKey("${mistUrl}_mist_s$mistDecodeSize")
+                            .diskCacheKey(mistUrl)
+                            .allowHardware(Build.VERSION.SDK_INT < 34)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = mistRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
             if (resolvedArtworkUrl.isNotBlank()) {
                 val featherMaskBrush = remember {
                     Brush.verticalGradient(
@@ -561,14 +844,106 @@ internal fun IsolatedImmersiveGradientBackgroundHost(
                 )
             }
 
-            // 进入专属全屏歌词页或横屏时的深色阅读遮罩（Draw-Phase 零重组）
+            // 柔雾封面微澜 Layer 2 + 3：OKLab 封面深绒压暗 + 3 团超缓呼吸三色柔光云雾 + 丝绒微粒抗色带（Draw-Phase 零重组）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
-                        val sAlpha = darkScrimAlphaState.value
-                        if (sAlpha > 0.001f) {
-                            drawRect(Color(0xFF060A12).copy(alpha = sAlpha))
+                        val vp = veilProgressState.value
+                        if (vp <= 0.002f) return@drawBehind
+
+                        val w = size.width
+                        val h = size.height
+                        val maxDim = maxOf(w, h)
+                        val t = mistElapsedSecState.doubleValue
+
+                        // 1. OKLab 封面同色相深绒三段压暗层（替代单调死黑蒙版，让柔雾封面隐约透出质感层次）
+                        val vTop = velvetTopState.value.copy(alpha = (velvetTopAlphaState.value * vp).coerceIn(0f, 0.94f))
+                        val vMid = velvetMidState.value.copy(alpha = (velvetMidAlphaState.value * vp).coerceIn(0f, 0.90f))
+                        val vBot = velvetBottomState.value.copy(alpha = (velvetBottomAlphaState.value * vp).coerceIn(0f, 0.95f))
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to vTop,
+                                0.44f to vMid,
+                                1.00f to vBot
+                            )
+                        )
+
+                        // 2. 三团无理频超缓漂移柔光云雾（BlendMode.Screen 光学叠加，呼吸周期 ~35–55s 静谧高级）
+                        val c1X = w * (0.24f + 0.14f * cos(t * 0.115).toFloat() + 0.05f * sin(t * 0.186).toFloat())
+                        val c1Y = h * (0.26f + 0.11f * sin(t * 0.097).toFloat() + 0.04f * cos(t * 0.151).toFloat())
+                        val c1Breath = (0.17f + 0.045f * sin(t * 0.163 + 0.5).toFloat()) * vp
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    cloudPrimaryState.value.copy(alpha = c1Breath.coerceIn(0f, 0.28f)),
+                                    cloudPrimaryState.value.copy(alpha = (c1Breath * 0.36f).coerceIn(0f, 0.12f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(c1X, c1Y),
+                                radius = maxDim * 0.64f
+                            ),
+                            blendMode = BlendMode.Screen
+                        )
+
+                        val c2X = w * (0.78f - 0.14f * sin(t * 0.107 * 1.4142 + 1.3).toFloat())
+                        val c2Y = h * (0.70f + 0.12f * cos(t * 0.112 * 1.6180 + 0.8).toFloat())
+                        val c2Breath = (0.15f + 0.042f * cos(t * 0.149 + 2.1).toFloat()) * vp
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    cloudSecondaryState.value.copy(alpha = c2Breath.coerceIn(0f, 0.25f)),
+                                    cloudSecondaryState.value.copy(alpha = (c2Breath * 0.34f).coerceIn(0f, 0.10f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(c2X, c2Y),
+                                radius = maxDim * 0.60f
+                            ),
+                            blendMode = BlendMode.Screen
+                        )
+
+                        val c3X = w * (0.52f + 0.16f * sin(t * 0.091 * 1.7320 + 2.7).toFloat())
+                        val c3Y = h * (0.48f - 0.11f * cos(t * 0.103 * 1.4142 + 1.1).toFloat())
+                        val c3Breath = (0.11f + 0.035f * sin(t * 0.137 + 3.4).toFloat()) * vp
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    cloudTertiaryState.value.copy(alpha = c3Breath.coerceIn(0f, 0.20f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(c3X, c3Y),
+                                radius = maxDim * 0.52f
+                            ),
+                            blendMode = BlendMode.Screen
+                        )
+
+                        // 3. 轻盈光学暗角与横屏右侧歌词保护薄纱（保障高可读性同时保持中央通透微澜）
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.00f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                1.00f to Color(0xFF04070E).copy(alpha = (0.28f * vp).coerceIn(0f, 0.34f)),
+                                center = Offset(w * 0.5f, h * 0.46f),
+                                radius = maxDim * 0.82f
+                            )
+                        )
+                        if (isLandscape) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.46f to Color.Transparent,
+                                    0.76f to Color(0xFF050810).copy(alpha = (0.12f * vp).coerceIn(0f, 0.18f)),
+                                    1.00f to Color(0xFF04070E).copy(alpha = (0.20f * vp).coerceIn(0f, 0.26f))
+                                )
+                            )
+                        }
+
+                        // 4. 细腻丝绒微粒抗 OLED 暗部色带（0 堆分配平铺 BitmapShader）
+                        drawIntoCanvas { canvas ->
+                            grainPaint.alpha = (vp * 8.5f).roundToInt().coerceIn(0, 12)
+                            if (grainPaint.alpha > 0) {
+                                canvas.nativeCanvas.drawRect(0f, 0f, w, h, grainPaint)
+                            }
                         }
                     }
             )

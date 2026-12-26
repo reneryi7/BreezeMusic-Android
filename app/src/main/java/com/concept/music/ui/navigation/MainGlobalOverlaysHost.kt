@@ -943,7 +943,9 @@ private fun ActiveSongCoverAndPalettePrewarmEffect(
     val isScreenActive = com.concept.music.ui.theme.rememberIsScreenActiveAndVisible()
     val coverUrl = currentSong?.coverUrl.orEmpty()
     val needsBlurThumb = musicPlayerViewModel.uiState.value.playerBackgroundStyle ==
-        com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR
+        com.concept.music.ui.viewmodel.PlayerBackgroundStyle.COVER_BLUR ||
+        musicPlayerViewModel.uiState.value.coverStyle ==
+        com.concept.music.ui.viewmodel.CoverStyle.IMMERSIVE
     LaunchedEffect(coverUrl, isScreenActive, needsBlurThumb) {
         if (!isScreenActive || coverUrl.isBlank()) return@LaunchedEffect
         // 让出切歌与冷启动首帧 180ms 黄金窗口，优先保证音频解码与主线程 UI 帧率
@@ -1055,10 +1057,14 @@ private fun IsolatedNowPlayingHost(
             musicPlayerViewModel.deleteRecentQueue(targetQueueId)
         },
         coverStyle = playerUiState.coverStyle,
+        landscapeCoverStyle = playerUiState.landscapeCoverStyle,
         playerBackgroundStyle = playerUiState.playerBackgroundStyle,
+        landscapeImmersiveBackgroundStyle = playerUiState.landscapeImmersiveBackgroundStyle,
         dynamicCoverAccentEnabled = playerUiState.dynamicCoverAccentEnabled,
         onSelectCoverStyle = { musicPlayerViewModel.setCoverStyle(it) },
+        onSelectLandscapeCoverStyle = { musicPlayerViewModel.setLandscapeCoverStyle(it) },
         onSelectPlayerBackgroundStyle = { musicPlayerViewModel.setPlayerBackgroundStyle(it) },
+        onSelectLandscapeImmersiveBackgroundStyle = { musicPlayerViewModel.setLandscapeImmersiveBackgroundStyle(it) },
         onSetDynamicCoverAccentEnabled = { musicPlayerViewModel.setDynamicCoverAccentEnabled(it) },
         showTranslation = playerUiState.showTranslation,
         showPhonetic = playerUiState.showPhonetic,

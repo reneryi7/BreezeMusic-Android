@@ -2786,7 +2786,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun toggleTranslation() = toggleTranslationImpl()
     fun togglePhonetic() = togglePhoneticImpl()
     fun setCoverStyle(style: CoverStyle) = setCoverStyleImpl(style)
+    fun setLandscapeCoverStyle(style: CoverStyle) = setLandscapeCoverStyleImpl(style)
     fun setPlayerBackgroundStyle(style: PlayerBackgroundStyle) = setPlayerBackgroundStyleImpl(style)
+    fun setLandscapeImmersiveBackgroundStyle(style: PlayerBackgroundStyle?) =
+        setLandscapeImmersiveBackgroundStyleImpl(style)
     fun setDynamicCoverAccentEnabled(enabled: Boolean) = setDynamicCoverAccentEnabledImpl(enabled)
     fun setLyricTranslationScale(scale: Float) = setLyricTranslationScaleImpl(scale)
     fun setSmoothPlayPauseFade(enabled: Boolean) = setSmoothPlayPauseFadeImpl(enabled)

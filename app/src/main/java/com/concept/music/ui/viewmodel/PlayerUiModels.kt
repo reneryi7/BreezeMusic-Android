@@ -28,6 +28,54 @@ enum class CoverStyle(val label: String) {
 }
 
 /**
+ * 归一化横屏封面样式：横屏舞台仅展示「拟真黑胶」或「圆角方形」，与竖屏 `coverStyle`（尤其是 `IMMERSIVE`）彻底隔离。
+ */
+internal fun normalizeLandscapeCoverStyle(style: CoverStyle): CoverStyle =
+    if (style == CoverStyle.VINYL) CoverStyle.VINYL else CoverStyle.SQUARE
+
+/**
+ * 统一解析播放页当前生效的背景宿主与样式：
+ * - 竖屏态：选「沉浸渐变」由全屏沉浸引擎接管，其余走 `playerBackgroundStyle`；
+ * - 横屏态：当竖屏为「沉浸渐变」时，默认使用沉浸微澜背景（`landscapeImmersiveBackgroundStyle == null`），
+ *   用户亦可在横屏右上角独立切换 4 款动效背景，且全程不改变竖屏的「沉浸渐变」设置。
+ */
+internal data class ResolvedNowPlayingBackground(
+    val useImmersiveHost: Boolean,
+    val ambientStyle: PlayerBackgroundStyle
+)
+
+internal fun resolveNowPlayingActiveBackground(
+    portraitCoverStyle: CoverStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
+    landscapeImmersiveBackgroundStyle: PlayerBackgroundStyle?,
+    effectiveLandscape: Boolean
+): ResolvedNowPlayingBackground {
+    if (portraitCoverStyle != CoverStyle.IMMERSIVE) {
+        return ResolvedNowPlayingBackground(
+            useImmersiveHost = false,
+            ambientStyle = playerBackgroundStyle
+        )
+    }
+    if (!effectiveLandscape) {
+        return ResolvedNowPlayingBackground(
+            useImmersiveHost = true,
+            ambientStyle = playerBackgroundStyle
+        )
+    }
+    return if (landscapeImmersiveBackgroundStyle == null) {
+        ResolvedNowPlayingBackground(
+            useImmersiveHost = true,
+            ambientStyle = playerBackgroundStyle
+        )
+    } else {
+        ResolvedNowPlayingBackground(
+            useImmersiveHost = false,
+            ambientStyle = landscapeImmersiveBackgroundStyle
+        )
+    }
+}
+
+/**
  * 封面播放页四款高定背景视觉模式
  */
 enum class PlayerBackgroundStyle(val label: String, val subtitle: String) {
@@ -109,7 +157,9 @@ data class PlayerUiState(
     val currentLyric: LyricData = LyricData(),
     val currentLyricIndex: Int = -1,
     val coverStyle: CoverStyle = CoverStyle.VINYL,
+    val landscapeCoverStyle: CoverStyle = CoverStyle.SQUARE,
     val playerBackgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.COVER_BLUR,
+    val landscapeImmersiveBackgroundStyle: PlayerBackgroundStyle? = null,
     val dynamicCoverAccentEnabled: Boolean = true,
     val showTranslation: Boolean = false,
     val showPhonetic: Boolean = false,

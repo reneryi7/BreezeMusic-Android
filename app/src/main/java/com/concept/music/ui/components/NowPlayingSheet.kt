@@ -85,6 +85,8 @@ import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import com.concept.music.ui.viewmodel.SavedPlayQueue
+import com.concept.music.ui.viewmodel.normalizeLandscapeCoverStyle
+import com.concept.music.ui.viewmodel.resolveNowPlayingActiveBackground
 import androidx.compose.ui.platform.LocalConfiguration
 import android.provider.Settings
 import kotlin.math.min
@@ -231,7 +233,9 @@ fun NowPlayingSheet(
     activeQueueId: String = "",
     isFavorite: Boolean = false,
     coverStyle: CoverStyle = CoverStyle.VINYL,
+    landscapeCoverStyle: CoverStyle = normalizeLandscapeCoverStyle(coverStyle),
     playerBackgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.COVER_BLUR,
+    landscapeImmersiveBackgroundStyle: PlayerBackgroundStyle? = null,
     dynamicCoverAccentEnabled: Boolean = true,
     showTranslation: Boolean = false,
     showPhonetic: Boolean = false,
@@ -273,7 +277,9 @@ fun NowPlayingSheet(
     onToggleFavorite: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onSelectCoverStyle: (CoverStyle) -> Unit = {},
+    onSelectLandscapeCoverStyle: (CoverStyle) -> Unit = {},
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit = {},
+    onSelectLandscapeImmersiveBackgroundStyle: (PlayerBackgroundStyle?) -> Unit = {},
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit = {},
     onToggleTranslation: () -> Unit = {},
     onTogglePhonetic: () -> Unit = {},
@@ -720,13 +726,20 @@ fun NowPlayingSheet(
         onDispose { latestOnVerticalDragActiveChanged(false) }
     }
 
-    // 仅在黑胶封面模式且播放页真正可见时驱动连续旋转相位；切至全屏歌词页、被遮挡、离页、熄屏、开启减弱动态效果、或正在滑动切歌时自动原位挂起旋转
+    // 仅在当前活动舞台（竖屏或横屏独立封面样式）处于黑胶模式且播放页真正可见时驱动连续旋转相位；
+    // 切至全屏歌词页、被遮挡、离页、熄屏、开启减弱动态效果、或正在滑动切歌时自动原位挂起旋转
+    val effectiveLandscapeCoverStyle = normalizeLandscapeCoverStyle(landscapeCoverStyle)
+    val isActiveStageVinyl = if (effectiveLandscape) {
+        effectiveLandscapeCoverStyle == CoverStyle.VINYL
+    } else {
+        coverStyle == CoverStyle.VINYL
+    }
     var isVinylSwipeActive by remember { mutableStateOf(false) }
     val rotationAnim = remember(song.id) { Animatable(0f) }
     var wasVinylPlaying by remember(song.id) { mutableStateOf(isPlaying) }
-    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && !playerReducedMotion && (!showLyricView || effectiveLandscape) && coverStyle == CoverStyle.VINYL && !isVinylSwipeActive
-    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, playerReducedMotion, song.id, coverStyle, isVinylSwipeActive) {
-        if (coverStyle == CoverStyle.VINYL) {
+    val shouldSpinVinyl = isPlaying && isPlayerRenderActive && !playerReducedMotion && (!showLyricView || effectiveLandscape) && isActiveStageVinyl && !isVinylSwipeActive
+    LaunchedEffect(shouldSpinVinyl, isPlaying, isPlayerRenderActive, playerReducedMotion, song.id, isActiveStageVinyl, isVinylSwipeActive) {
+        if (isActiveStageVinyl) {
             if (shouldSpinVinyl) {
                 wasVinylPlaying = true
                 while (isActive) {
@@ -992,38 +1005,62 @@ fun NowPlayingSheet(
         // P2-2 动态 LTPO 刷新率租约：全屏播放页播放且可见期间保持满帧 120Hz；暂停/遮挡/收起后释放放行自动降频
         com.concept.music.ui.theme.KeepHighRefreshRateWhile(active = isPlaying && isPlayerRenderActive)
 
-        // 1. 背景层：选中「沉浸渐变」时由全屏无界封面融色引擎独占接管（0 FPS 零冲突）；切回黑胶/方形自动恢复所选背景动效
+        // 1. 背景层：依据竖屏/横屏隔离契约选择「沉浸渐变（含柔雾封面微澜）」或「四款高定背景」，切背景时 420ms 平滑淡化无闪跳
+        val activeBackground = resolveNowPlayingActiveBackground(
+            portraitCoverStyle = coverStyle,
+            playerBackgroundStyle = playerBackgroundStyle,
+            landscapeImmersiveBackgroundStyle = landscapeImmersiveBackgroundStyle,
+            effectiveLandscape = effectiveLandscape
+        )
+        val bgHostFadeMs = if (playerReducedMotion) 100 else 420
         NowPlayingAccentColorScope {
-            if (isImmersiveStyle) {
-                IsolatedImmersiveGradientBackgroundHost(
-                    coverUrl = song.coverUrl,
-                    targetTopColor = extractedPalette.immersiveTopColor,
-                    targetBottomColor = extractedPalette.immersiveBottomColor,
-                    targetBottomDeepColor = extractedPalette.immersiveBottomDeepColor,
-                    targetAccentPrimary = targetAccentPrimary,
-                    targetAccentSecondary = targetAccentSecondary,
-                    dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
-                    showFullBleedArtwork = !showLyricView && !effectiveLandscape,
-                    lyricDarkScrimAlpha = lyricBackgroundDim.coerceIn(0.60f, 0.88f),
-                    coverDragXProvider = { immersiveCoverDragX.value }
-                )
-            } else {
-                IsolatedNowPlayingBackgroundHost(
-                    coverUrl = song.coverUrl,
-                    songKey = song.id,
-                    backgroundStyle = playerBackgroundStyle,
-                    isPlaying = isPlaying,
-                    showLyricView = bgLyricDimState.applyLyricDimOverlay,
-                    dimAlpha = dimAlpha,
-                    targetMeshPrimary = extractedPalette.meshPrimary,
-                    targetMeshSecondary = extractedPalette.meshSecondary,
-                    targetMeshTertiary = extractedPalette.meshTertiary,
-                    targetAccentPrimary = targetAccentPrimary,
-                    targetAccentSecondary = targetAccentSecondary,
-                    targetAccentTertiary = targetAccentTertiary,
-                    focalNormCenterProvider = { measuredCoverFocalNormState.value },
-                    renderActive = isPlayerRenderActive
-                )
+            AnimatedContent(
+                targetState = activeBackground.useImmersiveHost,
+                transitionSpec = {
+                    fadeIn(tween(durationMillis = bgHostFadeMs, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(durationMillis = bgHostFadeMs, easing = FastOutSlowInEasing)))
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "NowPlayingBackgroundHostSwap"
+            ) { useImmersiveHost ->
+                if (useImmersiveHost) {
+                    IsolatedImmersiveGradientBackgroundHost(
+                        coverUrl = song.coverUrl,
+                        targetTopColor = extractedPalette.immersiveTopColor,
+                        targetBottomColor = extractedPalette.immersiveBottomColor,
+                        targetBottomDeepColor = extractedPalette.immersiveBottomDeepColor,
+                        targetMeshPrimary = extractedPalette.meshPrimary,
+                        targetMeshSecondary = extractedPalette.meshSecondary,
+                        targetMeshTertiary = extractedPalette.meshTertiary,
+                        targetAccentPrimary = targetAccentPrimary,
+                        targetAccentSecondary = targetAccentSecondary,
+                        targetAccentTertiary = targetAccentTertiary,
+                        dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
+                        showFullBleedArtwork = !showLyricView && !effectiveLandscape,
+                        lyricDarkScrimAlpha = lyricBackgroundDim.coerceIn(0.40f, 0.92f),
+                        isPlaying = isPlaying,
+                        renderActive = isPlayerRenderActive,
+                        isLandscape = effectiveLandscape,
+                        coverDragXProvider = { immersiveCoverDragX.value }
+                    )
+                } else {
+                    IsolatedNowPlayingBackgroundHost(
+                        coverUrl = song.coverUrl,
+                        songKey = song.id,
+                        backgroundStyle = activeBackground.ambientStyle,
+                        isPlaying = isPlaying,
+                        showLyricView = bgLyricDimState.applyLyricDimOverlay,
+                        dimAlpha = dimAlpha,
+                        targetMeshPrimary = extractedPalette.meshPrimary,
+                        targetMeshSecondary = extractedPalette.meshSecondary,
+                        targetMeshTertiary = extractedPalette.meshTertiary,
+                        targetAccentPrimary = targetAccentPrimary,
+                        targetAccentSecondary = targetAccentSecondary,
+                        targetAccentTertiary = targetAccentTertiary,
+                        focalNormCenterProvider = { measuredCoverFocalNormState.value },
+                        renderActive = isPlayerRenderActive
+                    )
+                }
             }
         }
 
@@ -1050,9 +1087,11 @@ fun NowPlayingSheet(
                     rawPositionProvider = rawPositionProvider,
                     durationMs = durationMs,
                     playMode = playMode,
-                    coverStyle = coverStyle,
+                    coverStyle = effectiveLandscapeCoverStyle,
+                    portraitCoverStyle = coverStyle,
                     rotationProvider = { rotationAnim.value % 360f },
                     playerBackgroundStyle = playerBackgroundStyle,
+                    landscapeImmersiveBackgroundStyle = landscapeImmersiveBackgroundStyle,
                     lyricData = lyricData,
                     currentLyricIndex = currentLyricIndex,
                     isFavorite = isFavorite,
@@ -1089,8 +1128,9 @@ fun NowPlayingSheet(
                     onToggleTranslation = onToggleTranslation,
                     onTogglePhonetic = onTogglePhonetic,
                     onOpenLyricSettings = { showLyricSettingsDialog = true },
-                    onSelectCoverStyle = onSelectCoverStyle,
+                    onSelectCoverStyle = onSelectLandscapeCoverStyle,
                     onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
+                    onSelectLandscapeImmersiveBackgroundStyle = onSelectLandscapeImmersiveBackgroundStyle,
                     onLongPressCover = { showCoverPreviewDialog = true },
                     onQualityClick = { showQualityDialog = true },
                     onAddToPlaylist = onAddToPlaylist,
@@ -1538,7 +1578,13 @@ fun NowPlayingSheet(
                 sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
                 accentColor = targetAccentPrimary,
                 secondaryAccentColor = targetAccentSecondary,
-            onSelectCoverStyle = onSelectCoverStyle,
+            onSelectCoverStyle = { chosen ->
+                onSelectCoverStyle(chosen)
+                // 在横屏/平板横屏中通过更多面板切换黑胶或方形时同步横屏封面形态，选沉浸渐变则保留横屏独立封面偏好
+                if (effectiveLandscape && chosen != CoverStyle.IMMERSIVE) {
+                    onSelectLandscapeCoverStyle(chosen)
+                }
+            },
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
             onToggleClimaxMode = onToggleClimaxMode,

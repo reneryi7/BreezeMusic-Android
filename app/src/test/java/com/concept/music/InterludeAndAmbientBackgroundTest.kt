@@ -501,7 +501,10 @@ class InterludeAndAmbientBackgroundTest {
         assertTrue("横屏封面舞台应使用 onPlaced 替代 onGloballyPositioned", landscapeCode.contains("onPlaced(onCoverStagePositioned)") && !landscapeCode.contains("onGloballyPositioned"))
 
         val sheetCode = File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
-        assertTrue("NowPlayingSheet 应向 LandscapePlayerPage 透传 onSelectCoverStyle", sheetCode.contains("onSelectCoverStyle = onSelectCoverStyle"))
+        assertTrue(
+            "NowPlayingSheet 应向 LandscapePlayerPage 透传独立横屏封面回调 onSelectLandscapeCoverStyle（不干扰竖屏沉浸渐变与背景）",
+            sheetCode.contains("onSelectCoverStyle = onSelectLandscapeCoverStyle")
+        )
         assertTrue("NowPlayingSheet 应实测封面舞台中心并零重组透传给动态背景", sheetCode.contains("focalNormCenterProvider = { measuredCoverFocalNormState.value }"))
         assertTrue("NowPlayingSheet 应使用 onPlaced 替代 onGloballyPositioned", !sheetCode.contains("onGloballyPositioned"))
         assertTrue("NowPlayingSheet 滑动黑胶切歌期间应原位暂停旋转", sheetCode.contains("!isVinylSwipeActive"))
