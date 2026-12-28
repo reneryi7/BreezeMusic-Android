@@ -437,7 +437,7 @@ class OfficialSoundEffectsAndConvolverTest {
         // 3. 源码安全契约：离线权限拦截、逐跳白名单重定向、真正可取消 enqueue、先校验再落盘
         val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { java.io.File(it, "app/src/main/java/com/concept/music/service/OfficialEffectAssetStore.kt").exists() }
-        val storeSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/OfficialEffectAssetStore.kt").readText(Charsets.UTF_8)
+        val storeSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/OfficialEffectAssetStore.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("应接入 NETWORK_ACCESS 离线权限守卫", storeSrc.contains("AppPermissionType.NETWORK_ACCESS"))
         assertTrue("应禁用自动重定向以逐跳校验白名单", storeSrc.contains("followRedirects(false)") && storeSrc.contains("followSslRedirects(false)"))
         assertTrue("应使用 suspendCancellableCoroutine + call.cancel() 支持协程立即取消", storeSrc.contains("suspendCancellableCoroutine") && storeSrc.contains("call.cancel()"))

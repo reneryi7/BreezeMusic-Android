@@ -69,40 +69,40 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PlaybackService : MediaLibraryService() {
 
-    private var player: DualDeckCrossfadePlayer? = null
-    private var mediaSession: MediaLibrarySession? = null
-    private var carForwardingPlayer: CarLyricForwardingPlayer? = null
-    private val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val serviceIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal var player: DualDeckCrossfadePlayer? = null
+    internal var mediaSession: MediaLibrarySession? = null
+    internal var carForwardingPlayer: CarLyricForwardingPlayer? = null
+    internal val libraryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val serviceIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @kotlin.OptIn(ExperimentalCoroutinesApi::class)
-    private val audioDeviceSerialDispatcher = Dispatchers.IO.limitedParallelism(1)
-    private val audioDeviceEventSeq = AtomicLong(0L)
-    private var audioManager: AudioManager? = null
-    private var unifiedFocusRequest: AudioFocusRequest? = null
-    private var duckReleaseHoldRunnable: Runnable? = null
-    private var hasActiveAudioFocus: Boolean = false
-    private var pausedForTransientFocusLoss: Boolean = false
-    private var isInternalTransientFocusPause: Boolean = false
-    private var audioDeviceCallback: AudioDeviceCallback? = null
-    private var bgAutoAdvanceRunnable: Runnable? = null
-    private var carNetworkRetryRunnable: Runnable? = null
-    private var carBootResumeRunnable: Runnable? = null
-    private var fgsBootstrapTimeoutRunnable: Runnable? = null
-    private var isForegroundNotificationActive: Boolean = false
-    private var lastAppliedCustomLayoutSig: String? = null
-    private var carNetworkRetryCount: Int = 0
-    private var bgRecoveryAttemptedMediaId: String? = null
-    private var bgRecoveryAttemptCount: Int = 0
-    private var bgConsecutiveErrorSkips: Int = 0
-    private var initialDeviceEnumerationDone: Boolean = false
+    internal val audioDeviceSerialDispatcher = Dispatchers.IO.limitedParallelism(1)
+    internal val audioDeviceEventSeq = AtomicLong(0L)
+    internal var audioManager: AudioManager? = null
+    internal var unifiedFocusRequest: AudioFocusRequest? = null
+    internal var duckReleaseHoldRunnable: Runnable? = null
+    internal var hasActiveAudioFocus: Boolean = false
+    internal var pausedForTransientFocusLoss: Boolean = false
+    internal var isInternalTransientFocusPause: Boolean = false
+    internal var audioDeviceCallback: AudioDeviceCallback? = null
+    internal var bgAutoAdvanceRunnable: Runnable? = null
+    internal var carNetworkRetryRunnable: Runnable? = null
+    internal var carBootResumeRunnable: Runnable? = null
+    internal var fgsBootstrapTimeoutRunnable: Runnable? = null
+    internal var isForegroundNotificationActive: Boolean = false
+    internal var lastAppliedCustomLayoutSig: String? = null
+    internal var carNetworkRetryCount: Int = 0
+    internal var bgRecoveryAttemptedMediaId: String? = null
+    internal var bgRecoveryAttemptCount: Int = 0
+    internal var bgConsecutiveErrorSkips: Int = 0
+    internal var initialDeviceEnumerationDone: Boolean = false
     @Volatile
-    private var isScreenInteractive: Boolean = true
-    private val connectedWiredIds = mutableSetOf<Int>()
-    private val connectedBluetoothIds = mutableSetOf<Int>()
-    private val connectedCarBusIds = mutableSetOf<Int>()
-    private val verifiedCarControllers = CopyOnWriteArraySet<MediaSession.ControllerInfo>()
+    internal var isScreenInteractive: Boolean = true
+    internal val connectedWiredIds = mutableSetOf<Int>()
+    internal val connectedBluetoothIds = mutableSetOf<Int>()
+    internal val connectedCarBusIds = mutableSetOf<Int>()
+    internal val verifiedCarControllers = CopyOnWriteArraySet<MediaSession.ControllerInfo>()
 
-    private fun runOnMainThread(action: () -> Unit) {
+    internal fun runOnMainThread(action: () -> Unit) {
         val mainLooper = Looper.getMainLooper()
         if (mainLooper == null || Looper.myLooper() == mainLooper) {
             action()
@@ -111,7 +111,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun pausePlayerForTransientFocusLoss() {
+    internal fun pausePlayerForTransientFocusLoss() {
         val p = player ?: return
         isInternalTransientFocusPause = true
         try {
@@ -128,7 +128,7 @@ class PlaybackService : MediaLibraryService() {
      * 双轨内部 ExoPlayer 统一禁用独立焦点申请（handleAudioFocus = false），
      * 确保交叉混音时双 Deck 内部绝不互抢焦点，同时外部来电/导航/其他应用抢焦可同步暂停或闪避两路音频。
      */
-    private val unifiedAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    internal val unifiedAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
         duckReleaseHoldRunnable = null
         val mode = currentAudioFocusMode
@@ -213,7 +213,7 @@ class PlaybackService : MediaLibraryService() {
         @Volatile
         var isAppPlaybackActive: Boolean = false
 
-        private val _isAppPlaybackActiveFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        internal val _isAppPlaybackActiveFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
         val isAppPlaybackActiveFlow: StateFlow<Boolean> = _isAppPlaybackActiveFlow
 
         internal fun updatePlaybackActiveSignal(active: Boolean) {
@@ -230,7 +230,7 @@ class PlaybackService : MediaLibraryService() {
 
         fun consumeViewModelTrackEndStopAck(): Boolean = ServiceSleepTimerController.consumeViewModelTrackEndStopAck()
 
-        private fun safeServiceElapsedRealtime(): Long = ServiceSleepTimerController.safeServiceElapsedRealtime()
+        internal fun safeServiceElapsedRealtime(): Long = ServiceSleepTimerController.safeServiceElapsedRealtime()
 
         fun startServiceSleepTimer(minutes: Int, stopAfterCurrentSong: Boolean) =
             ServiceSleepTimerController.startServiceSleepTimer(minutes, stopAfterCurrentSong) { activeServiceInstance?.player }
@@ -255,7 +255,7 @@ class PlaybackService : MediaLibraryService() {
         const val EXTRA_STARTED_AS_FGS = "com.concept.music.extra.STARTED_AS_FGS"
         const val MEDIA_NOTIFICATION_CHANNEL_ID = "breeze_media_playback_channel"
         const val MEDIA_NOTIFICATION_ID = 1001
-        private const val FGS_BOOTSTRAP_IDLE_TIMEOUT_MS = 4_000L
+        internal const val FGS_BOOTSTRAP_IDLE_TIMEOUT_MS = 4_000L
         internal const val LEGACY_MEDIA_NOTIFICATION_ACCENT_COLOR: Int = 0xFF38BDF8.toInt()
 
         /**
@@ -268,56 +268,18 @@ class PlaybackService : MediaLibraryService() {
 
         internal fun activePlayerOrNull(): Player? = activeServiceInstance?.player
 
-        private val mediaNotificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal val mediaNotificationChannelEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        private const val AUDIO_OFFLOAD_ENTER_DEBOUNCE_MS = 3_000L
+        internal const val AUDIO_OFFLOAD_ENTER_DEBOUNCE_MS = 3_000L
 
-        private val FFMPEG_EXCLUSIVE_LOSSLESS_MIMES = setOf(
-            "audio/ape",
-            "audio/x-ape",
-            "audio/alac",
-            "audio/x-alac",
-            "audio/x-wavpack",
-            "audio/tta",
-            "audio/x-tta"
-        )
-
-        /**
-         * P2-1 智能音频解码分流判定（兼顾旧机型零崩溃与新机型硬件省电解码 / Offload）：
-         * - APE / ALAC / WavPack / TTA 始终优先走 FFmpeg 软解；
-         * - FLAC：Android 8–12 (API <= 31) 全量优先 FFmpeg（彻底规避旧机型损坏的 `c2.android.flac.decoder`）；
-         *   Android 12L–16 (API >= 32) 仅 24-bit/32-bit/Float 或 >48kHz Hi-Res FLAC 优先 FFmpeg，
-         *   标准 16-bit <=48kHz FLAC 放行硬件 `MediaCodecAudioRenderer`（并保留 `EXTENSION_RENDERER_MODE_ON` 自动回退 FFmpeg）；
-         * - MP3 / AAC / Opus / Vorbis / OGG 优先走硬件 `MediaCodecAudioRenderer`（支持熄屏 Audio Offload）。
-         */
         @OptIn(UnstableApi::class)
         internal fun shouldPreferFfmpegForFormat(
             mimeType: String?,
             pcmEncoding: Int,
             sampleRate: Int,
             sdkInt: Int = Build.VERSION.SDK_INT
-        ): Boolean {
-            val mime = mimeType?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
-            if (mime.isEmpty()) return false
-            if (mime in FFMPEG_EXCLUSIVE_LOSSLESS_MIMES) return true
-            if (mime == androidx.media3.common.MimeTypes.AUDIO_FLAC || mime == "audio/x-flac") {
-                if (sdkInt <= Build.VERSION_CODES.S) return true
-                val isHighBitDepth = pcmEncoding == C.ENCODING_PCM_24BIT ||
-                    pcmEncoding == C.ENCODING_PCM_32BIT ||
-                    pcmEncoding == C.ENCODING_PCM_FLOAT ||
-                    pcmEncoding == C.ENCODING_PCM_24BIT_BIG_ENDIAN ||
-                    pcmEncoding == C.ENCODING_PCM_32BIT_BIG_ENDIAN
-                return isHighBitDepth || sampleRate > 48_000
-            }
-            return false
-        }
+        ): Boolean = shouldPreferFfmpegForFormatPolicy(mimeType, pcmEncoding, sampleRate, sdkInt)
 
-        /**
-         * P2-1 熄屏动态 Media3 Audio Offload 资格判定：
-         * - 仅 Android 11+ (API 30+，具备成熟 gapless offload 支持) 且非车机独立包；
-         * - 必须处于熄屏态、纯直通 DSP（无 EQ/响度均衡/声道偏移/座舱声学）、无律动遥测采样、
-         *   1.0x 变速/变调、无焦点闪避、无跨曲淡入淡出与高潮速刷包络。
-         */
         internal fun shouldEnableDynamicAudioOffload(
             sdkInt: Int = Build.VERSION.SDK_INT,
             isCarFlavor: Boolean = com.concept.music.BuildConfig.IS_CAR_FLAVOR,
@@ -330,20 +292,11 @@ class PlaybackService : MediaLibraryService() {
             climaxFadeActive: Boolean,
             isScreenInteractive: Boolean,
             usbExclusiveActive: Boolean = false
-        ): Boolean {
-            if (sdkInt < Build.VERSION_CODES.R) return false
-            if (isCarFlavor) return false
-            if (usbExclusiveActive) return false
-            if (isScreenInteractive) return false
-            if (!isPureBypass || telemetrySamplingEnabled) return false
-            if (!playbackSpeed.isFinite() || !playbackPitch.isFinite()) return false
-            if (kotlin.math.abs(playbackSpeed - 1.0f) >= 0.005f || kotlin.math.abs(playbackPitch - 1.0f) >= 0.005f) {
-                return false
-            }
-            if (!focusDuckGain.isFinite() || focusDuckGain < 0.99f) return false
-            if (crossfadeSeconds > 0 || climaxFadeActive) return false
-            return true
-        }
+        ): Boolean = shouldEnableDynamicAudioOffloadPolicy(
+            sdkInt, isCarFlavor, isPureBypass, telemetrySamplingEnabled,
+            playbackSpeed, playbackPitch, focusDuckGain, crossfadeSeconds,
+            climaxFadeActive, isScreenInteractive, usbExclusiveActive
+        )
 
         fun updateAudioOffloadEnvelopeHints(crossfadeSeconds: Int, climaxModeEnabled: Boolean) {
             val svc = activeServiceInstance ?: return
@@ -426,14 +379,6 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        /**
-         * 纯函数计算当前播放态最优 ExoPlayer WakeMode：
-         * - 守护权限关闭且非车机包：`C.WAKE_MODE_NONE`；
-         * - 本地音频 / SimpleCache 已完整落盘 / 非加载态且已缓冲至曲末 1 秒内 /
-         *   非加载态且内存余量充足（>= 15s 缓冲平台期，待 `onIsLoadingChanged(true)` 时再即时回升）：
-         *   `C.WAKE_MODE_LOCAL`（仅保留 CPU 唤醒锁，释放 `WifiLock` 放行 Wi-Fi DTIM 深度休眠）；
-         * - 其余在线流式缓冲或低余量阶段：`C.WAKE_MODE_NETWORK`。
-         */
         internal fun resolveOptimalWakeMode(
             guardianEnabled: Boolean,
             isLocalUri: Boolean,
@@ -442,19 +387,10 @@ class PlaybackService : MediaLibraryService() {
             bufferedPositionMs: Long,
             durationMs: Long,
             currentPositionMs: Long = 0L
-        ): Int {
-            if (!guardianEnabled) return C.WAKE_MODE_NONE
-            val fullyBufferedInRam = !isLoading && durationMs > 0L && bufferedPositionMs >= (durationMs - 1_000L)
-            val bufferedAheadIdle = !isLoading &&
-                bufferedPositionMs > 0L &&
-                currentPositionMs >= 0L &&
-                (bufferedPositionMs - currentPositionMs) >= 15_000L
-            return if (isLocalUri || isFullyCached || fullyBufferedInRam || bufferedAheadIdle) {
-                C.WAKE_MODE_LOCAL
-            } else {
-                C.WAKE_MODE_NETWORK
-            }
-        }
+        ): Int = resolveOptimalWakeModePolicy(
+            guardianEnabled, isLocalUri, isFullyCached, isLoading,
+            bufferedPositionMs, durationMs, currentPositionMs
+        )
 
         /**
          * 应用内切换语言后立即同步更新媒体通知渠道名称与通知栏自定义按钮标签（零重启，车机包无操作）。
@@ -545,91 +481,19 @@ class PlaybackService : MediaLibraryService() {
         val SESSION_COMMAND_TOGGLE_DESKTOP_LYRIC_LOCK: SessionCommand
             get() = SessionCommand(ACTION_CUSTOM_TOGGLE_DESKTOP_LYRIC_LOCK, Bundle())
 
-        /**
-         * 构建统一适配全版本 Android (8~16) 媒体通知栏、锁屏卡片、控制中心媒体面板及各厂商“灵动岛”
-         * （OPPO ColorOS 流体云、小米 HyperOS 超级岛、vivo OriginOS 原子岛、荣耀 MagicOS 灵动胶囊、三星 OneUI Now Bar 等）的自定义控制按钮布局：
-         * - 左下角（Slot 0）：收藏红心按钮（实时同步已收藏/未收藏图标状态，并注入 Media3 兼容心形语义图标 extras）；
-         * - 右下角（Slot 1）：桌面歌词与解锁合并按钮——未锁定态始终显示桌面歌词开关图标（开启/关闭），
-         *   仅在桌面歌词已开启且处于锁定时切换为解锁按钮，杜绝未锁定却提前露出解锁图标的不合理交互；
-         * - 车机独立包（IS_CAR_FLAVOR）已剥离跨应用悬浮窗桌面歌词，保持车机媒体通知纯净（收藏由标准 HeartRating 承载）。
-         */
         fun buildNotificationCustomLayout(
             isFavorite: Boolean = PlaybackCoordinator.currentSongFavoriteSnapshot,
             lyricEnabled: Boolean = SystemLyricBridge.state.value.floatingCapsuleEnabled,
             lyricLocked: Boolean = SystemLyricBridge.state.value.floatingCapsuleLocked
-        ): List<CommandButton> {
-            if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                return emptyList()
-            }
-            if (!AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)) {
-                return emptyList()
-            }
-            val favoriteExtras = buildFavoriteCommandExtras(isFavorite)
-            val favoriteBtn = CommandButton.Builder()
-                .setDisplayName(
-                    if (isFavorite) {
-                        com.concept.music.util.AppLanguageManager.text("取消收藏", "Unfavorite")
-                    } else {
-                        com.concept.music.util.AppLanguageManager.text("收藏歌曲", "Favorite")
-                    }
-                )
-                .setSessionCommand(SessionCommand(ACTION_CUSTOM_TOGGLE_FAVORITE, favoriteExtras))
-                .setExtras(Bundle(favoriteExtras))
-                .setIconResId(if (isFavorite) R.drawable.ic_notif_favorite_on else R.drawable.ic_notif_favorite_off)
-                .setEnabled(true)
-                .build()
+        ): List<CommandButton> = buildNotificationCustomLayoutPolicy(
+            isFavorite, lyricEnabled, lyricLocked
+        )
 
-            val showUnlock = lyricEnabled && lyricLocked
-            val lyricOrUnlockBtn = CommandButton.Builder()
-                .setDisplayName(
-                    when {
-                        showUnlock -> com.concept.music.util.AppLanguageManager.text("解锁桌面歌词", "Unlock Lyrics")
-                        lyricEnabled -> com.concept.music.util.AppLanguageManager.text("关闭桌面歌词", "Hide Lyrics")
-                        else -> com.concept.music.util.AppLanguageManager.text("开启桌面歌词", "Lyrics")
-                    }
-                )
-                .setSessionCommand(SESSION_COMMAND_DESKTOP_LYRIC_OR_UNLOCK)
-                .setIconResId(
-                    when {
-                        showUnlock -> R.drawable.ic_notif_lyric_locked
-                        lyricEnabled -> R.drawable.ic_notif_lyric_on
-                        else -> R.drawable.ic_notif_lyric_off
-                    }
-                )
-                .setEnabled(true)
-                .build()
-
-            return listOf(favoriteBtn, lyricOrUnlockBtn)
-        }
-
-        /**
-         * 为 Android 8~12 低版本及沿用传统 Notification.Action 的 ROM 通知栏/锁屏卡片重排五键顺序：
-         * 将 Media3 默认生成的 `[上一曲, 播放/暂停, 下一曲, 收藏, 桌面歌词/解锁]` 重排为与 Android 13+ / 控制中心完全一致的
-         * 对称五键布局 `[收藏, 上一曲, 播放/暂停, 下一曲, 桌面歌词/解锁]`，同时保留中间三键的 Compact View 折叠索引不变。
-         */
         internal fun reorderLegacyNotificationMediaButtons(
             defaultButtons: List<CommandButton>,
             customLayout: List<CommandButton>
-        ): com.google.common.collect.ImmutableList<CommandButton> {
-            if (customLayout.isEmpty()) {
-                return com.google.common.collect.ImmutableList.copyOf(defaultButtons)
-            }
-            val transportButtons = defaultButtons.filter { it.sessionCommand == null }
-            val resolvedCustom = defaultButtons.filter { it.sessionCommand != null }
-                .ifEmpty { customLayout.filter { it.isEnabled } }
-            if (transportButtons.isEmpty() || resolvedCustom.isEmpty()) {
-                return com.google.common.collect.ImmutableList.copyOf(defaultButtons)
-            }
-            val builder = com.google.common.collect.ImmutableList.builder<CommandButton>()
-            builder.add(resolvedCustom.first())
-            builder.addAll(transportButtons)
-            if (resolvedCustom.size > 1) {
-                for (i in 1 until resolvedCustom.size) {
-                    builder.add(resolvedCustom[i])
-                }
-            }
-            return builder.build()
-        }
+        ): com.google.common.collect.ImmutableList<CommandButton> =
+            reorderLegacyNotificationMediaButtonsPolicy(defaultButtons, customLayout)
 
         fun notifyFavoriteMetadataUpdated() {
             val svc = activeServiceInstance ?: return
@@ -659,23 +523,23 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        private val mainHandler: Handler? by lazy {
+        internal val mainHandler: Handler? by lazy {
             runCatching {
                 val looper = Looper.getMainLooper()
                 if (looper != null) Handler(looper) else null
             }.getOrNull()
         }
-        private var pendingHeadsetRunnable: Runnable? = null
+        internal var pendingHeadsetRunnable: Runnable? = null
 
         @Volatile
-        private var activeServiceInstance: PlaybackService? = null
+        internal var activeServiceInstance: PlaybackService? = null
 
         @Volatile
-        private var fallbackAppContext: Context? = null
+        internal var fallbackAppContext: Context? = null
 
         @Volatile
         var currentAudioFocusMode: AudioFocusMode = AudioFocusMode.EXCLUSIVE
-            private set
+            internal set
 
         @Volatile
         var audioFocusDuckGain: Float = 1.0f
@@ -770,39 +634,10 @@ class PlaybackService : MediaLibraryService() {
             }
         )
 
-        internal fun isWiredHeadsetDeviceType(type: Int): Boolean = when (type) {
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_USB_ACCESSORY -> true
-            else -> false
-        }
-
-        internal fun isBluetoothAudioDeviceType(type: Int): Boolean = when (type) {
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_BLE_SPEAKER,
-            AudioDeviceInfo.TYPE_BLE_BROADCAST -> true
-            else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == AudioDeviceInfo.TYPE_HEARING_AID
-        }
-
-        internal fun resolveActiveBluetoothAudioOutput(am: AudioManager, fallbackConnected: Boolean): Boolean {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val routed = runCatching {
-                    val attrs = android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                    am.getAudioDevicesForAttributes(attrs)
-                }.getOrNull()
-                if (!routed.isNullOrEmpty()) {
-                    return routed.any { isBluetoothAudioDeviceType(it.type) }
-                }
-            }
-            return fallbackConnected
-        }
+        internal fun isWiredHeadsetDeviceType(type: Int): Boolean = isWiredHeadsetDeviceTypePolicy(type)
+        internal fun isBluetoothAudioDeviceType(type: Int): Boolean = isBluetoothAudioDeviceTypePolicy(type)
+        internal fun resolveActiveBluetoothAudioOutput(am: AudioManager, fallbackConnected: Boolean): Boolean =
+            resolveActiveBluetoothAudioOutputPolicy(am, fallbackConnected)
 
         /**
          * 实时刷新并回补蓝牙音频输出路由连接状态（解决冷启动 ViewModel 先于/晚于 Service 初始化、
@@ -825,114 +660,40 @@ class PlaybackService : MediaLibraryService() {
             return activeBt
         }
 
-        internal fun isCarBusAudioDeviceType(type: Int): Boolean {
-            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_BUS
-        }
-
-        /**
-         * 校验是否应激活车载蓝牙 AVRCP 呼吸歌词推送：
-         * - 独立车机变体：仅在 `STANDALONE_CAR_UNIT` 且用户显式开启车机歌词时生效；
-         * - 手机变体：严格限定 `CONFIRMED_BLUETOOTH` 且当前媒体输出确实路由在车载蓝牙/车机总线上
-         *   （彻底排除 `PROJECTION_HOST` 车联投屏和 `MANUAL_PREVIEW` 手动预览误推 AVRCP 歌词）；
-         * - 平板变体：永不激活车载 AVRCP 歌词。
-         */
+        internal fun isCarBusAudioDeviceType(type: Int): Boolean = isCarBusAudioDeviceTypePolicy(type)
         internal fun shouldEnableCarAvrcpLyric(
             isStandaloneCarFlavor: Boolean,
             isPhoneCarFeatureSupported: Boolean,
             carState: CarInterconnectState,
             hasNotificationMediaPermission: Boolean,
             isRoutedToCarBluetooth: Boolean
-        ): Boolean {
-            if (!hasNotificationMediaPermission) return false
-            if (!carState.isCarModeActive || !carState.carBluetoothLyricEnabled) return false
-            if (isStandaloneCarFlavor) {
-                return carState.activeConnectionSource == CarConnectionSource.STANDALONE_CAR_UNIT
-            }
-            if (!isPhoneCarFeatureSupported) return false
-            return carState.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH &&
-                isRoutedToCarBluetooth
-        }
-
-        /**
-         * 计算当前实时歌词元数据输出模式（免开关、与媒体通知权限直接绑定）：
-         * - 开启媒体通知权限且命中真实车载蓝牙路由 -> `CAR_BLUETOOTH_AVRCP`；
-         * - 开启媒体通知权限、非独立车机变体且非车联投屏宿主 -> 默认启用 `NOTIFICATION_CARD` 锁屏/通知卡片实时歌词；
-         * - 其他情况 -> `NONE`（原样透传曲目元数据）。
-         */
+        ): Boolean = shouldEnableCarAvrcpLyricPolicy(
+            isStandaloneCarFlavor, isPhoneCarFeatureSupported, carState,
+            hasNotificationMediaPermission, isRoutedToCarBluetooth
+        )
         internal fun resolveLiveLyricMetadataMode(
             isStandaloneCarFlavor: Boolean,
             isPhoneCarFeatureSupported: Boolean,
             carState: CarInterconnectState,
             hasNotificationMediaPermission: Boolean,
             isRoutedToCarBluetooth: Boolean
-        ): LiveLyricMetadataMode {
-            if (!hasNotificationMediaPermission) return LiveLyricMetadataMode.NONE
-            if (shouldEnableCarAvrcpLyric(
-                    isStandaloneCarFlavor = isStandaloneCarFlavor,
-                    isPhoneCarFeatureSupported = isPhoneCarFeatureSupported,
-                    carState = carState,
-                    hasNotificationMediaPermission = hasNotificationMediaPermission,
-                    isRoutedToCarBluetooth = isRoutedToCarBluetooth
-                )
-            ) {
-                return LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP
-            }
-            if (isStandaloneCarFlavor) return LiveLyricMetadataMode.NONE
-            if (isPhoneCarFeatureSupported &&
-                carState.isCarModeActive &&
-                carState.activeConnectionSource == CarConnectionSource.PROJECTION_HOST
-            ) {
-                return LiveLyricMetadataMode.NONE
-            }
-            return LiveLyricMetadataMode.NOTIFICATION_CARD
-        }
-
-        /**
-         * 实时歌词低功耗调度器运行判定：
-         * - `CAR_BLUETOOTH_AVRCP`：熄屏仍继续推送（行车时手机息屏但车机中控/仪表盘亮屏）；
-         * - `NOTIFICATION_CARD`：仅亮屏运行，黑屏（SCREEN_OFF）立即暂停零唤醒省电，亮屏瞬间补推。
-         */
+        ): LiveLyricMetadataMode = resolveLiveLyricMetadataModePolicy(
+            isStandaloneCarFlavor, isPhoneCarFeatureSupported, carState,
+            hasNotificationMediaPermission, isRoutedToCarBluetooth
+        )
         internal fun shouldRunLiveLyricTicker(
             isPlaying: Boolean,
             mode: LiveLyricMetadataMode,
             isScreenInteractive: Boolean
-        ): Boolean {
-            if (!isPlaying) return false
-            return when (mode) {
-                LiveLyricMetadataMode.NONE -> false
-                LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP -> true
-                LiveLyricMetadataMode.NOTIFICATION_CARD -> isScreenInteractive
-            }
-        }
-
-        /**
-         * 根据当前实际媒体路由设备信息校验是否真的输出到车载蓝牙（非扬声器、非有线耳机、非同连的非车机耳机/音箱/手表）
-         */
+        ): Boolean = shouldRunLiveLyricTickerPolicy(isPlaying, mode, isScreenInteractive)
         internal fun isRoutedDeviceMatchingActiveCar(
             routedDeviceType: Int,
             routedProductName: String,
             routedAddress: String,
             carState: CarInterconnectState
-        ): Boolean {
-            if (carState.activeConnectionSource != CarConnectionSource.CONFIRMED_BLUETOOTH) return false
-            if (isCarBusAudioDeviceType(routedDeviceType)) return true
-            if (!isBluetoothAudioDeviceType(routedDeviceType)) return false
-
-            val cleanAddr = routedAddress.trim()
-            val cleanName = routedProductName.trim()
-            val matchedSink = carState.currentBluetoothSinks.firstOrNull { sink ->
-                (cleanAddr.isNotBlank() && sink.macAddress.isNotBlank() &&
-                    sink.macAddress.equals(cleanAddr, ignoreCase = true)) ||
-                    (cleanName.isNotBlank() && sink.displayName.equals(cleanName, ignoreCase = true))
-            }
-            if (matchedSink != null) {
-                return CarSessionManager.isSinkEffectiveCar(matchedSink, carState.knownDevices)
-            }
-            // 若系统隐藏了路由设备名/地址（未授附近蓝牙权限场景），只要当前已确认活跃车载蓝牙且路由确为蓝牙音频即放行
-            return carState.currentBluetoothSinks.any { sink ->
-                CarSessionManager.isSinkEffectiveCar(sink, carState.knownDevices)
-            }
-        }
+        ): Boolean = isRoutedDeviceMatchingActiveCarPolicy(
+            routedDeviceType, routedProductName, routedAddress, carState
+        )
 
         fun updateHandleAudioBecomingNoisy(enabled: Boolean) {
             val effectiveEnabled = enabled && AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
@@ -1092,402 +853,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     @Volatile
-    private var backgroundGuardianEnabledSnapshot: Boolean = false
-    private var lastAppliedWakeMode: Int = C.WAKE_MODE_NONE
+    internal var backgroundGuardianEnabledSnapshot: Boolean = false
+    internal var lastAppliedWakeMode: Int = C.WAKE_MODE_NONE
 
     @Volatile
-    private var crossfadeSecondsSnapshot: Int = CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS
+    internal var crossfadeSecondsSnapshot: Int = CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS
 
     @Volatile
-    private var manualSkipCrossfadeSnapshot: Boolean = false
+    internal var manualSkipCrossfadeSnapshot: Boolean = false
 
     @Volatile
-    private var climaxModeEnabledSnapshot: Boolean = false
+    internal var climaxModeEnabledSnapshot: Boolean = false
 
-    private var lastAppliedAudioOffloadEnabled: Boolean = false
-    private var offloadEnterDebounceRunnable: Runnable? = null
-
-    private fun postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn: Boolean = false) {
-        val mainLooper = Looper.getMainLooper()
-        if (mainLooper == null || Looper.myLooper() == mainLooper) {
-            syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = allowDeferredExitOnScreenOn)
-        } else {
-            mainHandler?.post {
-                syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = allowDeferredExitOnScreenOn)
-            }
-        }
-    }
-
-    private fun applyAudioOffloadModeToPlayer(dualPlayer: DualDeckCrossfadePlayer, enable: Boolean) {
-        if (lastAppliedAudioOffloadEnabled == enable) return
-        lastAppliedAudioOffloadEnabled = enable
-        runCatching {
-            val offloadPrefs = if (enable) {
-                androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                    .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
-                    .setIsGaplessSupportRequired(true)
-                    .setIsSpeedChangeSupportRequired(false)
-                    .build()
-            } else {
-                androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                    .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
-                    .build()
-            }
-            dualPlayer.applyAudioOffloadPreferences(offloadPrefs)
-        }
-    }
-
-    private fun syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn: Boolean = false) {
-        val exo = player ?: return
-        val isPureBypass = AudioEffectManager.isPureBypassState()
-        val telemetryActive = AudioRhythmTelemetry.telemetrySamplingEnabled
-        val params = exo.playbackParameters
-        val duckGain = audioFocusDuckGain
-        val crossfadeSec = if (exo.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot
-        val climaxActive = climaxModeEnabledSnapshot
-        val usbExclusiveActive = UsbExclusiveAudioManager.state.value.isExclusiveActive
-        val wantOffload = shouldEnableDynamicAudioOffload(
-            isPureBypass = isPureBypass,
-            telemetrySamplingEnabled = telemetryActive,
-            playbackSpeed = params.speed,
-            playbackPitch = params.pitch,
-            focusDuckGain = duckGain,
-            crossfadeSeconds = crossfadeSec,
-            climaxFadeActive = climaxActive,
-            isScreenInteractive = isScreenInteractive,
-            usbExclusiveActive = usbExclusiveActive
-        )
-        if (!wantOffload) {
-            offloadEnterDebounceRunnable?.let { mainHandler?.removeCallbacks(it) }
-            offloadEnterDebounceRunnable = null
-            if (lastAppliedAudioOffloadEnabled) {
-                val hardMustExit = !isPureBypass ||
-                    AudioRhythmTelemetry.requiresImmediateOffloadExit ||
-                    usbExclusiveActive ||
-                    kotlin.math.abs(params.speed - 1.0f) >= 0.005f ||
-                    kotlin.math.abs(params.pitch - 1.0f) >= 0.005f ||
-                    duckGain < 0.99f ||
-                    crossfadeSec > 0 ||
-                    climaxActive ||
-                    !exo.isPlaying
-                // 仅点亮锁屏查看时间且仍为纯直通/非紧急遥测时，延后至下次切歌或暂停再退出 Offload，消除亮屏瞬间音频微顿
-                if (hardMustExit || !allowDeferredExitOnScreenOn) {
-                    applyAudioOffloadModeToPlayer(exo, enable = false)
-                }
-            }
-            return
-        }
-        if (lastAppliedAudioOffloadEnabled) return
-        if (!exo.isPlaying) {
-            offloadEnterDebounceRunnable?.let { mainHandler?.removeCallbacks(it) }
-            offloadEnterDebounceRunnable = null
-            applyAudioOffloadModeToPlayer(exo, enable = true)
-            return
-        }
-        // 熄屏后延迟 3 秒再下沉硬件 Offload，避免短按熄屏又立刻亮屏引发频繁音轨重选
-        if (offloadEnterDebounceRunnable == null) {
-            val task = Runnable {
-                offloadEnterDebounceRunnable = null
-                val curPlayer = player ?: return@Runnable
-                val stillWant = shouldEnableDynamicAudioOffload(
-                    isPureBypass = AudioEffectManager.isPureBypassState(),
-                    telemetrySamplingEnabled = AudioRhythmTelemetry.telemetrySamplingEnabled,
-                    playbackSpeed = curPlayer.playbackParameters.speed,
-                    playbackPitch = curPlayer.playbackParameters.pitch,
-                    focusDuckGain = audioFocusDuckGain,
-                    crossfadeSeconds = if (curPlayer.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot,
-                    climaxFadeActive = climaxModeEnabledSnapshot,
-                    isScreenInteractive = isScreenInteractive,
-                    usbExclusiveActive = UsbExclusiveAudioManager.state.value.isExclusiveActive
-                )
-                if (stillWant) {
-                    applyAudioOffloadModeToPlayer(curPlayer, enable = true)
-                }
-            }
-            offloadEnterDebounceRunnable = task
-            mainHandler?.postDelayed(task, AUDIO_OFFLOAD_ENTER_DEBOUNCE_MS)
-        }
-    }
-
-    private fun syncDynamicWakeMode() {
-        val p = player ?: return
-        val item = p.currentMediaItem
-        val uri = item?.localConfiguration?.uri
-        val scheme = uri?.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
-        val isLocalUri = scheme == "file" || scheme == "content" || scheme == "android.resource"
-        val cacheKey = item?.localConfiguration?.customCacheKey.orEmpty()
-        val isFullyCached = !isLocalUri && cacheKey.isNotBlank() && AudioCacheManager.isFullyCachedFast(cacheKey)
-        val dur = p.duration.takeIf { it > 0L } ?: 0L
-        val targetMode = resolveOptimalWakeMode(
-            guardianEnabled = backgroundGuardianEnabledSnapshot,
-            isLocalUri = isLocalUri,
-            isFullyCached = isFullyCached,
-            isLoading = p.isLoading,
-            bufferedPositionMs = p.bufferedPosition,
-            durationMs = dur,
-            currentPositionMs = p.currentPosition.coerceAtLeast(0L)
-        )
-        if (targetMode != lastAppliedWakeMode) {
-            lastAppliedWakeMode = targetMode
-            runCatching { p.setWakeMode(targetMode) }
-        }
-    }
-
-    private fun applyAudioFocusModeInternal(mode: AudioFocusMode) {
-        val p = player ?: return
-        // 双轨内部 ExoPlayer 统一禁用独立焦权管理，由服务级统一协调器管控全部 3 种模式
-        p.setAudioAttributes(p.audioAttributes, false)
-        when (mode) {
-            AudioFocusMode.EXCLUSIVE,
-            AudioFocusMode.DUCK -> {
-                if (mode != AudioFocusMode.DUCK) {
-                    audioFocusDuckGain = 1.0f
-                }
-                if (p.isPlaying || p.playWhenReady) {
-                    if (!hasActiveAudioFocus) {
-                        requestUnifiedAudioFocus()
-                    }
-                }
-            }
-            AudioFocusMode.MIX -> {
-                abandonUnifiedAudioFocusRequest()
-                audioFocusDuckGain = 1.0f
-            }
-        }
-    }
-
-    private fun requestUnifiedAudioFocus() {
-        val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it } ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = unifiedFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAcceptsDelayedFocusGain(true)
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(unifiedAudioFocusChangeListener, mainHandler ?: Handler(Looper.getMainLooper()))
-                .build()
-                .also { unifiedFocusRequest = it }
-            runCatching { am.requestAudioFocus(req) }
-                .onSuccess { res ->
-                    when (res) {
-                        AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                            hasActiveAudioFocus = true
-                            pausedForTransientFocusLoss = false
-                        }
-                        AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                            // 来电通话中延迟授焦：立即暂停并等待 AUDIOFOCUS_GAIN 回调，绝不无视来电继续出声
-                            hasActiveAudioFocus = false
-                            pausedForTransientFocusLoss = true
-                            audioFocusDuckGain = 1.0f
-                            pausePlayerForTransientFocusLoss()
-                        }
-                        else -> {
-                            // AUDIOFOCUS_REQUEST_FAILED：拒绝授焦时暂停，避免无视通话强行出声
-                            hasActiveAudioFocus = false
-                            pausedForTransientFocusLoss = false
-                            audioFocusDuckGain = 1.0f
-                            player?.pause()
-                        }
-                    }
-                }
-        }
-    }
-
-    private fun abandonUnifiedAudioFocusRequest() {
-        duckReleaseHoldRunnable?.let { mainHandler?.removeCallbacks(it) }
-        duckReleaseHoldRunnable = null
-        hasActiveAudioFocus = false
-        pausedForTransientFocusLoss = false
-        val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            unifiedFocusRequest?.let { req ->
-                runCatching { am.abandonAudioFocusRequest(req) }
-            }
-        }
-    }
-
-    private fun setupAudioDeviceMonitor() {
-        val am = (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it } ?: return
-        val appCtx = applicationContext
-
-        val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                if (addedDevices == null) return
-                var newlyAddedWired = false
-                var newlyAddedBluetooth = false
-                var newlyAddedCarBus = false
-                for (dev in addedDevices) {
-                    if (!dev.isSink) continue
-                    if (isWiredHeadsetDeviceType(dev.type)) {
-                        if (connectedWiredIds.add(dev.id) && initialDeviceEnumerationDone) {
-                            newlyAddedWired = true
-                        }
-                    }
-                    if (isBluetoothAudioDeviceType(dev.type)) {
-                        if (connectedBluetoothIds.add(dev.id) && initialDeviceEnumerationDone) {
-                            newlyAddedBluetooth = true
-                        }
-                    }
-                    if (isCarBusAudioDeviceType(dev.type)) {
-                        if (connectedCarBusIds.add(dev.id) && initialDeviceEnumerationDone) {
-                            newlyAddedCarBus = true
-                        }
-                    }
-                }
-                initialDeviceEnumerationDone = true
-                val fallbackBtConnected = connectedBluetoothIds.isNotEmpty()
-                val newlyAddedCarSink = newlyAddedBluetooth || newlyAddedCarBus
-                val eventSeq = audioDeviceEventSeq.incrementAndGet()
-                serviceIoScope.launch(audioDeviceSerialDispatcher) {
-                    if (!newlyAddedWired && !newlyAddedBluetooth && !newlyAddedCarBus &&
-                        eventSeq != audioDeviceEventSeq.get()
-                    ) {
-                        return@launch
-                    }
-                    val btConnectedNow = resolveActiveBluetoothAudioOutput(am, fallbackBtConnected)
-                    if (eventSeq == audioDeviceEventSeq.get() && isBluetoothAudioOutputConnected != btConnectedNow) {
-                        isBluetoothAudioOutputConnected = btConnectedNow
-                        onBluetoothConnectionChanged?.invoke(btConnectedNow)
-                        SystemLyricBridge.refreshBackgroundEffectiveOffset(appCtx)
-                    }
-                    if (eventSeq == audioDeviceEventSeq.get() || newlyAddedCarSink) {
-                        CarSessionManager.reevaluateActiveConnections(
-                            context = appCtx,
-                            newlyAddedBluetooth = newlyAddedCarSink,
-                            isInitialBoot = false
-                        )
-                    }
-                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR &&
-                        (eventSeq == audioDeviceEventSeq.get() || newlyAddedWired)
-                    ) {
-                        val outputsNow = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
-                        UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, outputsNow)
-                    }
-                    // 若新增蓝牙/车机总线设备已归属车机响应链路，严格交由车载专属自动续播开关 (`autoPlayOnCarConnect`) 独立控制
-                    val handledByCarPolicy = newlyAddedCarSink &&
-                        CarSessionManager.state.value.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH
-                    withContext(Dispatchers.Main.immediate) {
-                        if (activeServiceInstance !== this@PlaybackService) return@withContext
-                        refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
-                        if (!handledByCarPolicy &&
-                            autoPlayOnHeadsetConnectEnabled &&
-                            AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
-                        ) {
-                            val shouldTriggerWired = newlyAddedWired && autoPlayOnWiredConnectEnabled
-                            val shouldTriggerBt = newlyAddedBluetooth && autoPlayOnBluetoothConnectEnabled
-                            if (shouldTriggerWired || shouldTriggerBt) {
-                                PlaybackCoordinator.handleResumeOnHeadsetConnected(appCtx, player)
-                            }
-                        }
-                    }
-                }
-            }
-
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (removedDevices == null) return
-                for (dev in removedDevices) {
-                    connectedWiredIds.remove(dev.id)
-                    connectedBluetoothIds.remove(dev.id)
-                    connectedCarBusIds.remove(dev.id)
-                }
-                val fallbackBtConnected = connectedBluetoothIds.isNotEmpty()
-                val eventSeq = audioDeviceEventSeq.incrementAndGet()
-                serviceIoScope.launch(audioDeviceSerialDispatcher) {
-                    if (eventSeq != audioDeviceEventSeq.get()) return@launch
-                    val btConnectedNow = resolveActiveBluetoothAudioOutput(am, fallbackBtConnected)
-                    if (eventSeq != audioDeviceEventSeq.get()) return@launch
-                    if (isBluetoothAudioOutputConnected != btConnectedNow) {
-                        isBluetoothAudioOutputConnected = btConnectedNow
-                        onBluetoothConnectionChanged?.invoke(btConnectedNow)
-                        SystemLyricBridge.refreshBackgroundEffectiveOffset(appCtx)
-                    }
-                    CarSessionManager.reevaluateActiveConnections(
-                        context = appCtx,
-                        newlyAddedBluetooth = false,
-                        isInitialBoot = false
-                    )
-                    if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                        val outputsNow = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
-                        UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, outputsNow)
-                    }
-                    withContext(Dispatchers.Main.immediate) {
-                        if (activeServiceInstance !== this@PlaybackService) return@withContext
-                        refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
-                    }
-                }
-            }
-        }
-        audioDeviceCallback = callback
-
-        // 将冷启动初始音频设备枚举（Binder IPC）移出主线程并走单线程串行执行器，拿到初始快照后再切回主线程注册监听
-        val initSeq = audioDeviceEventSeq.incrementAndGet()
-        serviceIoScope.launch(audioDeviceSerialDispatcher) {
-            val initWired = LinkedHashSet<Int>()
-            val initBt = LinkedHashSet<Int>()
-            val initCarBus = LinkedHashSet<Int>()
-            var btConnected = false
-            var initOutputs: Array<AudioDeviceInfo>? = null
-            runCatching {
-                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                initOutputs = outputs
-                for (dev in outputs) {
-                    if (!dev.isSink) continue
-                    if (isWiredHeadsetDeviceType(dev.type)) initWired.add(dev.id)
-                    if (isBluetoothAudioDeviceType(dev.type)) initBt.add(dev.id)
-                    if (isCarBusAudioDeviceType(dev.type)) initCarBus.add(dev.id)
-                }
-                btConnected = resolveActiveBluetoothAudioOutput(am, initBt.isNotEmpty())
-            }
-            if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-                UsbExclusiveAudioManager.onAudioDevicesChanged(appCtx, initOutputs)
-            }
-            withContext(Dispatchers.Main.immediate) {
-                if (activeServiceInstance !== this@PlaybackService || player == null) return@withContext
-                if (audioDeviceEventSeq.get() == initSeq) {
-                    connectedWiredIds.clear()
-                    connectedWiredIds.addAll(initWired)
-                    connectedBluetoothIds.clear()
-                    connectedBluetoothIds.addAll(initBt)
-                    connectedCarBusIds.clear()
-                    connectedCarBusIds.addAll(initCarBus)
-                    isBluetoothAudioOutputConnected = btConnected
-                    onBluetoothConnectionChanged?.invoke(btConnected)
-                }
-                runCatching {
-                    am.registerAudioDeviceCallback(callback, mainHandler)
-                }
-            }
-            SystemLyricBridge.refreshBackgroundEffectiveOffset(appCtx)
-        }
-    }
-
-    private fun ensureMediaNotificationChannel(forceUpdate: Boolean = false) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (!forceUpdate && mediaNotificationChannelEnsured.get()) return
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
-            val locCtx = com.concept.music.util.AppLanguageManager.localizedContext(this)
-            if (forceUpdate || nm.getNotificationChannel(MEDIA_NOTIFICATION_CHANNEL_ID) == null) {
-                val channel = android.app.NotificationChannel(
-                    MEDIA_NOTIFICATION_CHANNEL_ID,
-                    locCtx.getString(R.string.media_notification_channel_name),
-                    android.app.NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = locCtx.getString(R.string.media_notification_channel_desc)
-                    setShowBadge(false)
-                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-                    setSound(null, null)
-                    enableVibration(false)
-                }
-                nm.createNotificationChannel(channel)
-            }
-            mediaNotificationChannelEnsured.set(true)
-        }
-    }
+    internal var lastAppliedAudioOffloadEnabled: Boolean = false
+    internal var offloadEnterDebounceRunnable: Runnable? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -1561,12 +940,8 @@ class PlaybackService : MediaLibraryService() {
             .setPcmBufferMultiplicationFactor(3)
             .build()
 
-        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
-            .setMp3ExtractorFlags(
-                androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING or
-                    androidx.media3.extractor.mp3.Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING
-            )
         val sharedDataSourceFactory = AudioCacheManager.getDataSourceFactory(this)
+        val sharedMediaSourceFactory = createAudioOnlyMediaSourceFactory(sharedDataSourceFactory)
 
         val shouldUseWakeLock = isStandaloneCar ||
             AppPermissionManager.isPermissionEnabled(AppPermissionType.BACKGROUND_GUARDIAN)
@@ -1711,10 +1086,7 @@ class PlaybackService : MediaLibraryService() {
                 fullDelegate = fullDelegateLoadControl,
                 initialPrimaryRole = initialPrimary
             )
-            val deckMediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this, extractorsFactory)
-                .setDataSourceFactory(sharedDataSourceFactory)
-            val deckExo = ExoPlayer.Builder(this, renderersFactory)
-                .setMediaSourceFactory(deckMediaSourceFactory)
+            val deckExo = ExoPlayer.Builder(this, renderersFactory, sharedMediaSourceFactory)
                 // 双 Deck 统一禁用 ExoPlayer 内部焦权，改由 PlaybackService 统一三档音频焦点协调器管控
                 .setAudioAttributes(audioAttributes, false)
                 .setHandleAudioBecomingNoisy(if (initialPrimary) initialHandleBecomingNoisy else false)
@@ -2254,194 +1626,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun scheduleTransientNetworkRetry(exoPlayer: Player) {
-        if (carNetworkRetryCount >= 3 || exoPlayer.currentMediaItem == null) return
-        val delayMs = when (carNetworkRetryCount) {
-            0 -> 1_000L
-            1 -> 2_500L
-            else -> 5_000L
-        }
-        carNetworkRetryCount += 1
-        carNetworkRetryRunnable?.let { mainHandler?.removeCallbacks(it) }
-        val retryRunnable = Runnable {
-            val activeP = player ?: return@Runnable
-            if (activeP === exoPlayer && activeP.currentMediaItem != null) {
-                runCatching {
-                    activeP.prepare()
-                    activeP.playWhenReady = true
-                }
-            }
-        }
-        carNetworkRetryRunnable = retryRunnable
-        mainHandler?.postDelayed(retryRunnable, delayMs)
-    }
-
-    private fun isActiveMediaOutputRoutedToCarBluetooth(carState: CarInterconnectState): Boolean {
-        if (carState.activeConnectionSource != CarConnectionSource.CONFIRMED_BLUETOOTH) return false
-        val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.also { audioManager = it }
-        if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val routed = runCatching {
-                val attrs = android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                am.getAudioDevicesForAttributes(attrs)
-            }.getOrNull()
-            if (!routed.isNullOrEmpty()) {
-                return routed.any { dev ->
-                    val name = runCatching { dev.productName?.toString().orEmpty() }.getOrDefault("")
-                    val addr = runCatching { dev.address.orEmpty() }.getOrDefault("")
-                    isRoutedDeviceMatchingActiveCar(
-                        routedDeviceType = dev.type,
-                        routedProductName = name,
-                        routedAddress = addr,
-                        carState = carState
-                    )
-                }
-            }
-        }
-        return isBluetoothAudioOutputConnected || connectedCarBusIds.isNotEmpty()
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun resolveCurrentLiveLyricMode(): LiveLyricMetadataMode {
-        val car = CarSessionManager.state.value
-        val isStandaloneCar = CarSessionManager.isStandaloneCarFlavor()
-        val isPhoneCarSupported = CarSessionManager.isPhoneCarFeatureSupported()
-        val hasNotifPermission = AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
-        val routedToCarBt = if (!isStandaloneCar &&
-            isPhoneCarSupported &&
-            car.isCarModeActive &&
-            car.carBluetoothLyricEnabled &&
-            car.activeConnectionSource == CarConnectionSource.CONFIRMED_BLUETOOTH
-        ) {
-            isActiveMediaOutputRoutedToCarBluetooth(car)
-        } else {
-            false
-        }
-        val resolved = resolveLiveLyricMetadataMode(
-            isStandaloneCarFlavor = isStandaloneCar,
-            isPhoneCarFeatureSupported = isPhoneCarSupported,
-            carState = car,
-            hasNotificationMediaPermission = hasNotifPermission,
-            isRoutedToCarBluetooth = routedToCarBt
-        )
-        return if (resolved == LiveLyricMetadataMode.NOTIFICATION_CARD &&
-            !ExternalLyricEcosystemBridge.isNotificationLiveLyricEnabled
-        ) {
-            LiveLyricMetadataMode.NONE
-        } else {
-            resolved
-        }
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun isCarBluetoothLyricActive(): Boolean {
-        return resolveCurrentLiveLyricMode() == LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP
-    }
-
-    private fun resolveCarAdjustedLyricPositionMs(rawPosMs: Long): Long {
-        val car = CarSessionManager.state.value
-        val hwAllowed = AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
-        // 直接实时合并基础手动偏移 + 权威车载偏移，彻底消除修改车机滑块瞬间的协程快照竞态
-        val baseSongOffset = if (PlaybackCoordinator.onTogglePlayDelegate != null) {
-            SystemLyricBridge.manualLyricOffsetMsSnapshot
-        } else {
-            runCatching {
-                applicationContext.getSharedPreferences("concept_player_prefs", Context.MODE_PRIVATE)
-                    .getLong("lyric_offset_ms", 0L)
-            }.getOrDefault(0L)
-        }
-        val carOffset = if (hwAllowed) {
-            car.carLyricOffsetMs.coerceIn(
-                CarSessionManager.CAR_LYRIC_OFFSET_MIN_MS,
-                CarSessionManager.CAR_LYRIC_OFFSET_MAX_MS
-            )
-        } else 0L
-        val effectiveOffset = (baseSongOffset + carOffset).coerceIn(-10_000L, 10_000L)
-        return (rawPosMs + effectiveOffset).coerceAtLeast(0L)
-    }
-
-    private fun resolveNotificationAdjustedLyricPositionMs(rawPosMs: Long): Long {
-        val effectiveOffset = if (PlaybackCoordinator.onTogglePlayDelegate != null) {
-            SystemLyricBridge.lyricOffsetMsSnapshot
-        } else {
-            SystemLyricBridge.computePersistedBackgroundEffectiveOffset(applicationContext).second
-        }
-        return (rawPosMs + effectiveOffset).coerceAtLeast(0L)
-    }
-
-    private fun resolveAdjustedLyricPositionMs(rawPosMs: Long, mode: LiveLyricMetadataMode): Long {
-        return when (mode) {
-            LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP -> resolveCarAdjustedLyricPositionMs(rawPosMs)
-            LiveLyricMetadataMode.NOTIFICATION_CARD -> resolveNotificationAdjustedLyricPositionMs(rawPosMs)
-            LiveLyricMetadataMode.NONE -> rawPosMs.coerceAtLeast(0L)
-        }
-    }
-
-    private fun buildCurrentLiveLyricSnapshot(baseMeta: MediaMetadata): CarAvrcpMetadataSnapshot {
-        val p = player
-        val mode = resolveCurrentLiveLyricMode()
-        val isPlayingNow = p?.isPlaying == true
-        val activeMediaId = p?.currentMediaItem?.mediaId.orEmpty()
-        val bridgeSong = SystemLyricBridge.currentSongSnapshot
-        val matchedBridgeSong = bridgeSong?.takeIf { activeMediaId.isBlank() || it.id == activeMediaId }
-        val resolvedSong = matchedBridgeSong
-            ?: buildFallbackSongFromMediaItem(p?.currentMediaItem, p?.duration?.takeIf { it > 0L } ?: 0L)
-        val lyricData = if (matchedBridgeSong != null) {
-            SystemLyricBridge.currentLyricSnapshot
-        } else {
-            com.concept.music.data.model.LyricData.Empty
-        }
-        val fallbackTitle = baseMeta.title?.toString()?.takeIf { it.isNotBlank() }
-            ?: baseMeta.displayTitle?.toString()?.takeIf { it.isNotBlank() }
-            ?: "微风音乐"
-        val fallbackArtist = baseMeta.artist?.toString()?.takeIf { it.isNotBlank() }
-            ?: baseMeta.subtitle?.toString()?.takeIf { it.isNotBlank() }
-            ?: "未知歌手"
-        if (resolvedSong == null || mode == LiveLyricMetadataMode.NONE) {
-            return CarAvrcpMetadataSnapshot(
-                avrTitle = fallbackTitle,
-                avrArtist = fallbackArtist,
-                notificationTitle = fallbackTitle,
-                notificationArtist = fallbackArtist
-            )
-        }
-        val adjustedPos = resolveAdjustedLyricPositionMs(p?.currentPosition ?: 0L, mode)
-        return when (mode) {
-            LiveLyricMetadataMode.CAR_BLUETOOTH_AVRCP -> {
-                val carState = CarSessionManager.state.value
-                CarAvrcpLyricFormatter.formatMetadataSnapshot(
-                    song = resolvedSong,
-                    lyricData = lyricData,
-                    adjustedPositionMs = adjustedPos,
-                    enableCarLyric = isPlayingNow,
-                    interludeStyle = carState.carInterludeStyle,
-                    showLyricInNotification = !CarSessionManager.isStandaloneCarFlavor()
-                )
-            }
-            LiveLyricMetadataMode.NOTIFICATION_CARD -> {
-                CarAvrcpLyricFormatter.formatNotificationCardSnapshot(
-                    song = resolvedSong,
-                    lyricData = lyricData,
-                    adjustedPositionMs = adjustedPos,
-                    // 播放中息屏仅停 ticker 省电，不再把歌词强改回歌名，避免亮屏首帧先显歌名再闪切歌词；
-                    // 暂停（isPlayingNow == false）时依然平滑回显原歌名与原歌手。
-                    isPlaying = isPlayingNow,
-                    fallbackTitle = fallbackTitle,
-                    fallbackArtist = fallbackArtist
-                )
-            }
-            LiveLyricMetadataMode.NONE -> CarAvrcpMetadataSnapshot(
-                avrTitle = fallbackTitle,
-                avrArtist = fallbackArtist,
-                notificationTitle = fallbackTitle,
-                notificationArtist = fallbackArtist
-            )
-        }
-    }
-
-    private val carAvrcpLyricRunnable = object : Runnable {
+    internal val carAvrcpLyricRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
             val mode = resolveCurrentLiveLyricMode()
@@ -2472,96 +1657,15 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    internal fun refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush: Boolean = false) {
-        ensureScreenStateReceiverRegistered()
-        val h = mainHandler
-        h?.removeCallbacks(carAvrcpLyricRunnable)
-        refreshWidgetLyricTicker()
-        val p = player
-        val mode = resolveCurrentLiveLyricMode()
-        // 非车机模式下手机黑屏期间不执行无意义的周期推送，锁屏亮屏时立即补推当前歌词行
-        val suppressWhileScreenOff = mode == LiveLyricMetadataMode.NOTIFICATION_CARD &&
-            !isScreenInteractive &&
-            p?.isPlaying == true
-        val retryThrottleDelayMs = if (suppressWhileScreenOff) {
-            0L
-        } else {
-            carForwardingPlayer?.pushAvrcpMetadataIfChanged(force = forceImmediatePush) ?: 0L
-        }
-        if (p != null && shouldRunLiveLyricTicker(p.isPlaying, mode, isScreenInteractive)) {
-            val activeMediaId = p.currentMediaItem?.mediaId.orEmpty()
-            val bridgeSong = SystemLyricBridge.currentSongSnapshot
-            val lyricData = if (bridgeSong != null && (activeMediaId.isBlank() || bridgeSong.id == activeMediaId)) {
-                SystemLyricBridge.currentLyricSnapshot
-            } else {
-                com.concept.music.data.model.LyricData.Empty
-            }
-            val adjustedPos = resolveAdjustedLyricPositionMs(p.currentPosition, mode)
-            val boundaryDelayMs = CarAvrcpLyricFormatter.computeNextWakeupDelayMs(
-                lyricData = lyricData,
-                adjustedPositionMs = adjustedPos,
-                playbackSpeed = p.playbackParameters.speed
-            )
-            val delayMs = when {
-                retryThrottleDelayMs > 0L && boundaryDelayMs > 0L -> minOf(retryThrottleDelayMs, boundaryDelayMs)
-                retryThrottleDelayMs > 0L -> retryThrottleDelayMs
-                boundaryDelayMs > 0L -> boundaryDelayMs
-                else -> -1L
-            }
-            if (delayMs > 0L) {
-                h?.postDelayed(carAvrcpLyricRunnable, delayMs)
-            }
-        }
-    }
-
-    private fun stopCarAvrcpLyricTicker() {
-        mainHandler?.removeCallbacks(carAvrcpLyricRunnable)
-    }
-
-    private var screenStateReceiverRegistered = false
-    private var displayWakeListenerRegistered = false
-    private var lastDisplayWakeState: Int = android.view.Display.STATE_UNKNOWN
-    private var screenWakeLyricConfirmRunnable: Runnable? = null
-    private var lastNotificationStructuralSig: String? = null
+    internal var screenStateReceiverRegistered = false
+    internal var displayWakeListenerRegistered = false
+    internal var lastDisplayWakeState: Int = android.view.Display.STATE_UNKNOWN
+    internal var screenWakeLyricConfirmRunnable: Runnable? = null
+    internal var lastNotificationStructuralSig: String? = null
     @Volatile
-    private var forceNextNotificationUpdate: Boolean = false
+    internal var forceNextNotificationUpdate: Boolean = false
 
-    private fun handleScreenBecameInteractive() {
-        val wasInteractive = isScreenInteractive
-        isScreenInteractive = true
-        syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = true)
-        SystemLyricBridge.onScreenInteractiveStateChanged(true)
-        ServiceSleepTimerController.wakeUpForVisibleSync()
-        if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-            FocusPodManager.wakeUpForVisibleSync()
-        }
-        val playingNow = player?.isPlaying == true
-        if (playingNow && SystemLyricBridge.state.value.floatingCapsuleEnabled) {
-            startBackgroundDesktopLyricProgressTicker()
-        }
-        if (!wasInteractive) {
-            com.concept.music.widget.BreezeWidgetManager.onScreenInteractiveResumed(applicationContext)
-            refreshWidgetLyricTicker()
-        }
-        // 点亮锁屏瞬间仅在歌词内容实际变化时补推当前句（避免无条件 force=true 触发二次重绘与跑马灯复位）；
-        // 并在 350ms 后做轻量非强制校验，兜底锁屏媒体卡片晚于 Display.STATE_ON / ACTION_SCREEN_ON 挂载的场景。
-        refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
-        screenWakeLyricConfirmRunnable?.let { mainHandler?.removeCallbacks(it) }
-        if (playingNow) {
-            val confirmTask = Runnable {
-                screenWakeLyricConfirmRunnable = null
-                if (isScreenInteractive && player?.isPlaying == true) {
-                    refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = false)
-                }
-            }
-            screenWakeLyricConfirmRunnable = confirmTask
-            mainHandler?.postDelayed(confirmTask, 350L)
-        } else {
-            screenWakeLyricConfirmRunnable = null
-        }
-    }
-
-    private val displayWakeListener = object : android.hardware.display.DisplayManager.DisplayListener {
+    internal val displayWakeListener = object : android.hardware.display.DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {
@@ -2576,7 +1680,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private val screenStateReceiver = object : android.content.BroadcastReceiver() {
+    internal val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
@@ -2610,42 +1714,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun ensureScreenStateReceiverRegistered() {
-        if (screenStateReceiverRegistered) return
-        isScreenInteractive = runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            pm?.isInteractive ?: true
-        }.getOrDefault(true)
-        SystemLyricBridge.onScreenInteractiveStateChanged(isScreenInteractive)
-        runCatching {
-            val filter = android.content.IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_USER_PRESENT)
-            }
-            androidx.core.content.ContextCompat.registerReceiver(
-                this,
-                screenStateReceiver,
-                filter,
-                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-            screenStateReceiverRegistered = true
-            SystemLyricBridge.setExternalScreenMonitorActive(applicationContext, true)
-        }
-        if (!displayWakeListenerRegistered) {
-            runCatching {
-                val dm = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
-                if (dm != null) {
-                    lastDisplayWakeState = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.state
-                        ?: android.view.Display.STATE_UNKNOWN
-                    dm.registerDisplayListener(displayWakeListener, mainHandler)
-                    displayWakeListenerRegistered = true
-                }
-            }
-        }
-    }
-
-    private val bgLyricProgressRunnable = object : Runnable {
+    internal val bgLyricProgressRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
             // ViewModel 存活挂载时已由 progressJob（120ms 前台 / 200ms 后台）推送桌面歌词进度，避免双路叠加唤醒
@@ -2660,30 +1729,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun startBackgroundDesktopLyricProgressTicker() {
-        ensureScreenStateReceiverRegistered()
-        val h = mainHandler ?: return
-        h.removeCallbacks(bgLyricProgressRunnable)
-        if (PlaybackCoordinator.onTogglePlayDelegate != null) return
-        if (player?.isPlaying == true &&
-            SystemLyricBridge.state.value.floatingCapsuleEnabled &&
-            SystemLyricBridge.isScreenInteractive(applicationContext)
-        ) {
-            h.post(bgLyricProgressRunnable)
-        }
-    }
-
-    private fun stopBackgroundDesktopLyricProgressTicker() {
-        mainHandler?.removeCallbacks(bgLyricProgressRunnable)
-    }
-
     /**
      * 桌面小组件精准歌词换行低功耗调度器：
      * - 仅在播放中 + 亮屏 + 桌面存在开启歌词的小组件（4×4 / 4×2 / 4×1）时运行；
      * - 精确计算至下一句歌词 startTimeMs 的剩余毫秒数休眠唤醒（零轮询空转），
      *   配合 ViewFlipper + partiallyUpdateAppWidget 实现后台同样跟手丝滑的 4×4 歌词滚动。
      */
-    private val widgetLyricTickRunnable = object : Runnable {
+    internal val widgetLyricTickRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
             if (!p.isPlaying || !SystemLyricBridge.isScreenInteractive(applicationContext)) return
@@ -2715,46 +1767,12 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    internal fun refreshWidgetLyricTicker() {
-        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
-        ensureScreenStateReceiverRegistered()
-        val h = mainHandler ?: return
-        h.removeCallbacks(widgetLyricTickRunnable)
-        val p = player ?: return
-        if (!p.isPlaying || !SystemLyricBridge.isScreenInteractive(applicationContext)) return
-        if (!com.concept.music.widget.BreezeWidgetManager.hasActiveLyricWidget(applicationContext)) return
-        h.post(widgetLyricTickRunnable)
-    }
-
-    private fun stopWidgetLyricTicker() {
-        mainHandler?.removeCallbacks(widgetLyricTickRunnable)
-    }
-
-    private fun buildFallbackSongFromMediaItem(
-        item: androidx.media3.common.MediaItem?,
-        durationMs: Long
-    ): com.concept.music.data.model.Song? {
-        val id = item?.mediaId?.takeIf { it.isNotBlank() } ?: return null
-        val meta = item.mediaMetadata
-        val title = meta.title?.toString()?.trim().orEmpty()
-        val artist = meta.artist?.toString()?.trim().orEmpty()
-        if (title.isBlank() && artist.isBlank()) return null
-        return com.concept.music.data.model.Song(
-            id = id,
-            title = title,
-            artist = artist,
-            album = meta.albumTitle?.toString()?.trim().orEmpty(),
-            coverUrl = meta.artworkUri?.toString().orEmpty(),
-            durationMs = durationMs.coerceAtLeast(0L)
-        )
-    }
-
     /**
      * 低功耗本机听歌统计检查点定时器：
      * - 仅在真正播放出声时按需调度（达标前按剩余门槛精确唤醒 <= 10s，达标后每 30s 轻量回补时长）；
      * - 暂停/停止时彻底取消（零唤醒）；息屏播放期间持续运行，确保息屏与后台听歌零漏记。
      */
-    private val listenStatsTickRunnable = object : Runnable {
+    internal val listenStatsTickRunnable = object : Runnable {
         override fun run() {
             if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
             val p = player ?: return
@@ -2767,144 +1785,6 @@ class PlaybackService : MediaLibraryService() {
             if (nextDelayMs > 0L && p.isPlaying) {
                 mainHandler?.postDelayed(this, nextDelayMs)
             }
-        }
-    }
-
-    private fun scheduleListenStatsTick() {
-        if (com.concept.music.BuildConfig.IS_CAR_FLAVOR) return
-        val h = mainHandler ?: return
-        h.removeCallbacks(listenStatsTickRunnable)
-        val p = player ?: return
-        if (!p.isPlaying) return
-        val nextDelayMs = ListenStatsCoordinator.computeNextTickDelayMs()
-        if (nextDelayMs > 0L) {
-            h.postDelayed(listenStatsTickRunnable, nextDelayMs)
-        }
-    }
-
-    private fun stopListenStatsTick() {
-        mainHandler?.removeCallbacks(listenStatsTickRunnable)
-    }
-
-    @OptIn(UnstableApi::class)
-    internal fun refreshMediaSessionCustomLayoutInternal() {
-        val session = mediaSession ?: return
-        val lyricSt = SystemLyricBridge.state.value
-        val notifPerm = AppPermissionManager.isPermissionEnabled(AppPermissionType.NOTIFICATION_MEDIA)
-        val favSnap = PlaybackCoordinator.currentSongFavoriteSnapshot
-        val verifiedIds = session.connectedControllers
-            .asSequence()
-            .filter { isVerifiedSystemOrSelfController(it) }
-            .map { "${it.packageName}:${it.uid}:${it.controllerVersion}" }
-            .sorted()
-            .joinToString(",")
-        val isEn = com.concept.music.util.AppLanguageManager.isEnglishUiNow
-        val sig = "$favSnap|${lyricSt.floatingCapsuleEnabled}|${lyricSt.floatingCapsuleLocked}|$notifPerm|$isEn|$verifiedIds"
-        if (sig == lastAppliedCustomLayoutSig) {
-            return
-        }
-        lastAppliedCustomLayoutSig = sig
-        val buttons = buildNotificationCustomLayout(
-            isFavorite = favSnap,
-            lyricEnabled = lyricSt.floatingCapsuleEnabled,
-            lyricLocked = lyricSt.floatingCapsuleLocked
-        )
-        runCatching {
-            // Media3 setCustomLayout(buttons) 内部已向所有已连接控制器及 LegacyStub 广播，移除逐控制器重复下发避免双发 PlaybackStateCompat
-            session.setCustomLayout(buttons)
-            forceNextNotificationUpdate = true
-            onUpdateNotification(session, player?.isPlaying == true)
-        }
-    }
-
-    private fun buildFgsBootstrapNotification(): Notification {
-        ensureMediaNotificationChannel()
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        val locCtx = com.concept.music.util.AppLanguageManager.localizedContext(this)
-        return NotificationCompat.Builder(this, MEDIA_NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notif_breeze_small)
-            .setContentTitle(locCtx.getString(R.string.app_name))
-            .setContentText(locCtx.getString(R.string.media_notification_channel_name))
-            .setContentIntent(contentIntent)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
-    }
-
-    private fun promoteToForegroundForBootstrap(): Boolean {
-        ensureMediaNotificationChannel()
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
-        }
-        return try {
-            ServiceCompat.startForeground(
-                this,
-                MEDIA_NOTIFICATION_ID,
-                buildFgsBootstrapNotification(),
-                fgsType
-            )
-            isForegroundNotificationActive = true
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IllegalStateException) {
-            // 覆盖 Android 12+ ForegroundServiceStartNotAllowedException，避免 API 26~30 类加载校验异常
-            false
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun isPlayerActivelyPlayingOrBuffering(): Boolean {
-        val p = player ?: return false
-        return p.isPlaying ||
-            (p.playWhenReady && (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY))
-    }
-
-    private fun cancelFgsBootstrapTimeout() {
-        fgsBootstrapTimeoutRunnable?.let { mainHandler?.removeCallbacks(it) }
-        fgsBootstrapTimeoutRunnable = null
-    }
-
-    private fun stopBootstrapForegroundAndSelfIfIdle(startId: Int? = null) {
-        cancelFgsBootstrapTimeout()
-        if (isPlayerActivelyPlayingOrBuffering()) return
-        if (isForegroundNotificationActive) {
-            runCatching {
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            }
-            isForegroundNotificationActive = false
-        }
-        runCatching {
-            if (startId != null) stopSelf(startId) else stopSelf()
-        }
-    }
-
-    private fun scheduleFgsBootstrapTimeout(startId: Int) {
-        cancelFgsBootstrapTimeout()
-        if (isPlayerActivelyPlayingOrBuffering()) return
-        val watchdog = Runnable {
-            fgsBootstrapTimeoutRunnable = null
-            if (!isPlayerActivelyPlayingOrBuffering()) {
-                stopBootstrapForegroundAndSelfIfIdle(startId)
-            }
-        }
-        fgsBootstrapTimeoutRunnable = watchdog
-        val h = mainHandler
-        if (h != null) {
-            h.postDelayed(watchdog, FGS_BOOTSTRAP_IDLE_TIMEOUT_MS)
-        } else {
-            watchdog.run()
         }
     }
 
@@ -3078,7 +1958,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** 退出停服前暂停会话播放器并主动 stop() 促使 CacheDataSink 优雅提交已缓冲音频分片。 */
-    private fun pauseAllPlayersAndStopSelf() {
+    internal fun pauseAllPlayersAndStopSelf() {
         val p = player
         runCatching {
             mediaSession?.player?.playWhenReady = false
@@ -3185,108 +2065,3 @@ class PlaybackService : MediaLibraryService() {
     }
 }
 
-/**
- * 复用全局 Coil 内存/磁盘缓存、OkHttp 连接池与 `publicOnlyDns` 安全策略的 Media3 封面加载器：
- * 彻底消除默认 `DataSourceBitmapLoader` 每次切歌绕过缓存二次下载通知栏封面与独立线程开销。
- */
-@OptIn(UnstableApi::class)
-internal class CoilMediaBitmapLoader(
-    context: Context,
-    private val scope: CoroutineScope
-) : BitmapLoader {
-    private val appCtx = context.applicationContext ?: context
-
-    override fun supportsMimeType(mimeType: String): Boolean =
-        mimeType.startsWith("image/", ignoreCase = true)
-
-    override fun decodeBitmap(data: ByteArray): ListenableFuture<android.graphics.Bitmap> {
-        val future = SettableFuture.create<android.graphics.Bitmap>()
-        val job = scope.launch {
-            try {
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-                var sampleSize = 1
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-                while (maxDim > 0 && (maxDim / sampleSize) > 512) {
-                    sampleSize = sampleSize shl 1
-                }
-                val opts = android.graphics.BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize
-                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-                }
-                val bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
-                    ?: throw IllegalArgumentException("无法解码通知栏内嵌封面")
-                if (Build.VERSION.SDK_INT >= 34 && bmp.hasGainmap()) {
-                    runCatching { bmp.gainmap = null }
-                }
-                future.set(bmp)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                future.cancel(false)
-                throw ce
-            } catch (t: Throwable) {
-                future.setException(t)
-            }
-        }
-        future.addListener(
-            { if (future.isCancelled) job.cancel() },
-            MoreExecutors.directExecutor()
-        )
-        return future
-    }
-
-    override fun loadBitmap(uri: android.net.Uri): ListenableFuture<android.graphics.Bitmap> {
-        val future = SettableFuture.create<android.graphics.Bitmap>()
-        val job = scope.launch {
-            try {
-                val raw = uri.toString().trim()
-                val isHttp = raw.startsWith("http://", ignoreCase = true) ||
-                    raw.startsWith("https://", ignoreCase = true)
-                val normalizedUrl = if (isHttp) {
-                    com.concept.music.ui.components.normalizeKugouThumbUrl(raw, "400").ifBlank { raw }
-                } else {
-                    raw
-                }
-                val managedLocal = if (isHttp) {
-                    com.concept.music.data.repository.PlaylistCoverOverrideRepository
-                        .resolveVerifiedManagedCoverFile(appCtx, normalizedUrl)
-                } else null
-                val requestBuilder = ImageRequest.Builder(appCtx)
-                    .data(managedLocal ?: if (isHttp) normalizedUrl else uri)
-                    .size(384, 384)
-                    .precision(coil.size.Precision.INEXACT)
-                    .allowHardware(false)
-                    .crossfade(false)
-                if (isHttp && managedLocal == null) {
-                    requestBuilder.diskCacheKey(normalizedUrl)
-                }
-                val result = appCtx.imageLoader.execute(requestBuilder.build())
-                val drawable = (result as? SuccessResult)?.drawable
-                    ?: throw java.io.IOException("通知栏封面加载失败")
-                val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled }
-                    ?: run {
-                        val w = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(384) ?: 256
-                        val h = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(384) ?: 256
-                        val rendered = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                        val canvas = android.graphics.Canvas(rendered)
-                        drawable.setBounds(0, 0, w, h)
-                        drawable.draw(canvas)
-                        rendered
-                    }
-                if (Build.VERSION.SDK_INT >= 34 && bitmap.hasGainmap()) {
-                    runCatching { bitmap.gainmap = null }
-                }
-                future.set(bitmap)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                future.cancel(false)
-                throw ce
-            } catch (t: Throwable) {
-                future.setException(t)
-            }
-        }
-        future.addListener(
-            { if (future.isCancelled) job.cancel() },
-            MoreExecutors.directExecutor()
-        )
-        return future
-    }
-}

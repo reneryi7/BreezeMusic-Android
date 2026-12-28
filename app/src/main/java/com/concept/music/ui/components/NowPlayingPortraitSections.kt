@@ -945,7 +945,6 @@ private fun FullWidthLyricPreviewSection(
                                     mainLineHeightSp = mainLineHeightSp,
                                     isSuperLongLyric = isSuperLongLyric,
                                     wordTopYMap = wordTopYMap,
-                                    maxWordWidthPx = availWidthPx,
                                     onActiveWordIndexChanged = { idx ->
                                         if (activeWordIdxForScroll != idx) {
                                             activeWordIdxForScroll = idx
@@ -1280,7 +1279,6 @@ private fun IsolatedPreviewKaraokeFlowRow(
     mainLineHeightSp: androidx.compose.ui.unit.TextUnit,
     isSuperLongLyric: Boolean,
     wordTopYMap: MutableMap<Int, Float>,
-    maxWordWidthPx: Int = 0,
     onActiveWordIndexChanged: (Int) -> Unit
 ) {
     val dimColor = remember { Color.White.copy(alpha = 0.44f) }

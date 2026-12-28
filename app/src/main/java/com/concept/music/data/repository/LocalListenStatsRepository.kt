@@ -294,17 +294,8 @@ open class LocalListenStatsRepository(
         return if (t.length == 32) t.lowercase(Locale.ROOT) else null
     }
 
-    private fun normalizeSongKey(song: Song): String {
-        validHash32LowerOrNull(song.hash)?.let { return "h:$it" }
-        validHash32LowerOrNull(song.hashHiRes)?.let { return "h:$it" }
-        validHash32LowerOrNull(song.hashFlac)?.let { return "h:$it" }
-        validHash32LowerOrNull(song.hash320)?.let { return "h:$it" }
-        validHash32LowerOrNull(song.hash128)?.let { return "h:$it" }
-        if (song.albumAudioId > 0L) return "aa:${song.albumAudioId}"
-        if (song.audioId > 0L) return "a:${song.audioId}"
-        if (song.id.isNotBlank()) return "id:${song.id.trim().lowercase(Locale.ROOT)}"
-        return "ta:${song.title.trim().lowercase(Locale.ROOT)}|${song.artist.trim().lowercase(Locale.ROOT)}"
-    }
+    private fun normalizeSongKey(song: Song): String =
+        com.concept.music.data.recommendation.PersonalTasteProfileRepository.normalizeSongKey(song)
 
     @Synchronized
     private fun loadStore(userId: String?): LocalListenStatsStore {

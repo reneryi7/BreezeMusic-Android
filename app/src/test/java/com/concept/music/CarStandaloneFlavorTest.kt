@@ -238,7 +238,7 @@ class CarStandaloneFlavorTest {
                 root = root.parentFile ?: root
             }
         }
-        val gradle = java.io.File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
+        val gradle = java.io.File(root, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
         assertTrue(gradle.contains("""applicationId = "com.concept.music""""))
         assertTrue(gradle.contains("""applicationIdSuffix = ".tablet""""))
         assertTrue(gradle.contains("""applicationIdSuffix = ".car""""))
@@ -249,10 +249,10 @@ class CarStandaloneFlavorTest {
         }
         assertEquals(expectedAppId, BuildConfig.APPLICATION_ID)
 
-        val mainManifest = java.io.File(root, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
-        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readText(Charsets.UTF_8)
-        val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readText(Charsets.UTF_8)
-        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val mainManifest = java.io.File(root, "app/src/main/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
 
         // ACTION_SEND 分享链接解析与听歌识曲麦克风/桌面快捷方式仅归属 phone 与 tablet，避免车机包同机共存时污染系统面板与权限
         assertFalse("main 清单不应向 car 透传 ACTION_SEND", mainManifest.contains("android.intent.action.SEND"))

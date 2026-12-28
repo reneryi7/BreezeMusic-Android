@@ -1082,17 +1082,7 @@ object LocalMusicQueryEngine {
         )
     }
 
-    fun formatBytes(bytes: Long): String {
-        if (bytes <= 0L) return "0 MB"
-        val kb = 1024.0
-        val mb = kb * 1024.0
-        val gb = mb * 1024.0
-        return when {
-            bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
-            bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
-            else -> String.format(Locale.US, "%.0f KB", (bytes / kb).coerceAtLeast(1.0))
-        }
-    }
+    fun formatBytes(bytes: Long): String = CloudDiskQueryEngine.formatBytes(bytes)
 
     fun formatSampleRate(sampleRateHz: Int): String {
         if (sampleRateHz <= 0) return ""

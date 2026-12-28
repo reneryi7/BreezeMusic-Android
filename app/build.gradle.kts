@@ -237,6 +237,9 @@ android {
                 "/META-INF/com/android/build/gradle/app-metadata.properties",
                 "kotlin-tooling-metadata.json",
                 "kotlin/**/*.kotlin_metadata",
+                "**/*.kotlin_builtins",
+                "META-INF/CHANGES",
+                "META-INF/README.md",
                 "DebugProbesKt.bin",
                 "okhttp3/internal/publicsuffix/NOTICE"
             )
@@ -271,6 +274,19 @@ androidComponents {
         if (!isCarFlavor) {
             jniExcludes.add("lib/armeabi-v7a/**")
             jniExcludes.add("**/armeabi-v7a/*.so")
+        }
+    }
+}
+
+// 仅在 Release Kotlin 编译任务中省略参数/接收者/返回值非空断言与参数名字符串常量（保留 Debug 与 UnitTest 完整运行时断言）
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    if (name.contains("Release", ignoreCase = true) && !name.contains("Test", ignoreCase = true)) {
+        kotlinOptions {
+            freeCompilerArgs = freeCompilerArgs + listOf(
+                "-Xno-param-assertions",
+                "-Xno-call-assertions",
+                "-Xno-receiver-assertions"
+            )
         }
     }
 }

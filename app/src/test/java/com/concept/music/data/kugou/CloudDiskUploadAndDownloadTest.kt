@@ -1,5 +1,7 @@
 package com.concept.music.data.kugou
 
+
+import com.concept.music.readModuleSourceText
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.CloudDiskQueryEngine
 import com.concept.music.data.model.CloudDiskSortOption
@@ -674,9 +676,9 @@ class CloudDiskUploadAndDownloadTest {
         val screenFile = resolveMainSource("ui/library/CloudDiskScreen.kt")
         val dualCenterFile = resolveMainSource("ui/library/LocalAndCloudMusicScreen.kt")
 
-        val componentsSrc = componentsFile.readText()
-        val screenSrc = screenFile.readText()
-        val dualSrc = dualCenterFile.readText()
+        val componentsSrc = componentsFile.readModuleSourceText()
+        val screenSrc = screenFile.readModuleSourceText()
+        val dualSrc = dualCenterFile.readModuleSourceText()
 
         // 1. 歌曲列表项已全面重构为无框沉浸式 CloudSongRow，不再使用旧版套框 CloudSongRowCard / RoundedCornerShape(18.dp) 卡片
         assertTrue(componentsSrc.contains("internal fun CloudSongRow("))
@@ -702,12 +704,12 @@ class CloudDiskUploadAndDownloadTest {
         assertFalse(screenSrc.contains("播放全部 ("))
 
         // 5. 上传选择器独立全屏 Dialog 防遮挡 + 上传明细 4 首固定窗口滑动 + 封面 URL 校验回归契约
-        val uploadCompSrc = resolveMainSource("ui/library/CloudDiskUploadComponents.kt").readText()
+        val uploadCompSrc = resolveMainSource("ui/library/CloudDiskUploadComponents.kt").readModuleSourceText()
         assertTrue("本地曲库上传选择器应使用独立透明 Dialog 浮于 MiniPlayerBar 之上", uploadCompSrc.contains("Dialog(") && uploadCompSrc.contains("setDimAmount(0f)"))
         assertTrue("上传队列展开窗口应限定为 4 首高度并支持窗口内滑动", uploadCompSrc.contains("maxFourRowsViewportHeight = 252.dp") && uploadCompSrc.contains("if (tasks.size <= 4)"))
         assertFalse("上传队列不应再硬截断 take(6) 导致其余记录无法查看", uploadCompSrc.contains("tasks.take(6)"))
 
-        val cloudApiSrc = resolveMainSource("data/kugou/KugouCloudDiskApi.kt").readText()
+        val cloudApiSrc = resolveMainSource("data/kugou/KugouCloudDiskApi.kt").readModuleSourceText()
         assertTrue("云盘上传应持久化内嵌封面并校验合法封面 URL", cloudApiSrc.contains("object CloudUploadedCoverStore") && cloudApiSrc.contains("fun isValidCloudCoverUrl("))
         assertFalse("fillMissingCloudDiskCovers 不得再把 resolveSongAlbumMeta 的 albumId 当封面 URL", cloudApiSrc.contains("val (metaAlbum, metaCover) = suspendRunCatching"))
         assertTrue(isValidCloudCoverUrl("https://imge.kugou.com/stdmusic/150/abc.jpg"))

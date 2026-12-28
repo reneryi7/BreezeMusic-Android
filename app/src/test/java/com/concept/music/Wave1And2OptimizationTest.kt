@@ -200,7 +200,7 @@ class Wave1And2OptimizationTest {
         // 确保 /openapi/kmr/v2/rank/audio 不再错误传递 x-router: openapi.kugou.com
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").exists() }
-        val apiCode = File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").readText(Charsets.UTF_8)
+        val apiCode = File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").readModuleSourceText(Charsets.UTF_8)
         val rankAudioIdx = apiCode.indexOf("\"/openapi/kmr/v2/rank/audio\"")
         assertTrue(rankAudioIdx > 0)
         val rankAudioBlock = apiCode.substring(rankAudioIdx, (rankAudioIdx + 700).coerceAtMost(apiCode.length))
@@ -215,7 +215,7 @@ class Wave1And2OptimizationTest {
         assertTrue(com.concept.music.service.ExternalLyricEcosystemBridge.isNotificationLiveLyricEnabled)
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").exists() }
-        val sheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readText(Charsets.UTF_8)
+        val sheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(sheetSrc.contains("\"逐字流光\""))
         assertTrue(sheetSrc.contains("\"实时歌词\""))
         assertTrue(sheetSrc.contains("\"阶梯景深虚化\""))
@@ -223,12 +223,12 @@ class Wave1And2OptimizationTest {
         assertFalse("Flyme 状态栏歌词必须彻底删除", sheetSrc.contains("Flyme"))
         assertFalse("SuperLyric 推送必须彻底删除", sheetSrc.contains("SuperLyric"))
 
-        val bridgeSrc = File(root, "app/src/main/java/com/concept/music/service/ExternalLyricEcosystemBridge.kt").readText(Charsets.UTF_8)
+        val bridgeSrc = File(root, "app/src/main/java/com/concept/music/service/ExternalLyricEcosystemBridge.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse(bridgeSrc.contains("publishFlymeTickerLyric"))
         assertFalse(bridgeSrc.contains("publishSuperLyricTrack"))
         assertFalse(bridgeSrc.contains("isMeizuOrFlymeRom"))
 
-        val serviceSrc = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        val serviceSrc = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse(serviceSrc.contains("syncExternalLyricEcosystem"))
         assertFalse(serviceSrc.contains("clearFlymeTickerLyric"))
         assertFalse(serviceSrc.contains("clearSuperLyric"))
@@ -247,7 +247,7 @@ class Wave1And2OptimizationTest {
             "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt"
         )
         files.forEach { rel ->
-            val src = File(root, rel).readText(Charsets.UTF_8)
+            val src = File(root, rel).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$rel 必须使用局部 rememberConceptBackdropState()", src.contains("rememberConceptBackdropState()"))
             assertFalse("$rel 严禁引用全局 LocalConceptBackdropState 以防自递归", src.contains("LocalConceptBackdropState"))
         }
@@ -315,16 +315,16 @@ class Wave1And2OptimizationTest {
         assertFalse("ExtendedRankModels.kt 应已清理", File(root, "app/src/main/java/com/concept/music/data/model/ExtendedRankModels.kt").exists())
         assertFalse("MusicRepoExtendedRankApi.kt 应已清理", File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoExtendedRankApi.kt").exists())
 
-        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("发现页严禁残留榜单广场入口", homeSrc.contains("榜单广场") || homeSrc.contains("onOpenRankPlaza"))
         val fmIdx = homeSrc.indexOf("discover_fm_channels")
         val curationIdx = homeSrc.indexOf("discoverCurationSectionItems(")
         assertTrue("发现页应保留精选场景电台并在其下方挂载灵感歌单模块", fmIdx > 0 && curationIdx > fmIdx)
 
-        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("主导航图严禁残留 rank_plaza 路由与 RankPlazaScreen 引用", scaffoldSrc.contains("rank_plaza") || scaffoldSrc.contains("RankPlazaScreen"))
 
-        val rankDetailSrc = File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val rankDetailSrc = File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("巅峰榜单详情页严禁残留榜单广场入口", rankDetailSrc.contains("榜单广场") || rankDetailSrc.contains("onOpenRankPlaza"))
         assertTrue("巅峰榜单详情页顶栏应保留全部榜单入口", rankDetailSrc.contains("text = \"全部榜单\""))
     }
@@ -335,25 +335,25 @@ class Wave1And2OptimizationTest {
             .first { File(it, "app/src/main/java/com/concept/music/ui/components/RefinedFeatureIcons.kt").exists() }
 
         // 1. 心流舱图标统一接入 RefinedShortcutBadge(FOCUS_POD)，发现页「全部榜单」改为纯 UI 图标
-        val refinedIconsSrc = File(root, "app/src/main/java/com/concept/music/ui/components/RefinedFeatureIcons.kt").readText(Charsets.UTF_8)
+        val refinedIconsSrc = File(root, "app/src/main/java/com/concept/music/ui/components/RefinedFeatureIcons.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(refinedIconsSrc.contains("FOCUS_POD"))
         assertTrue(refinedIconsSrc.contains("fun BreezeAllChartsIcon("))
         assertTrue(refinedIconsSrc.contains("fun AllChartsEntryIconButton("))
 
-        val libSrc = File(root, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readText(Charsets.UTF_8)
+        val libSrc = File(root, "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("我的页心流舱应统一使用 RefinedShortcutBadge(FOCUS_POD)", libSrc.contains("LibraryShortcutGlyph.FOCUS_POD"))
         assertFalse("我的页心流舱不应再残留旧版单薄 SelfImprovement 图标", libSrc.contains("Icons.Rounded.SelfImprovement"))
 
-        val focusSheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FocusPodBottomSheet.kt").readText(Charsets.UTF_8)
+        val focusSheetSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FocusPodBottomSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("心流舱抽屉标题图标应统一使用 RefinedShortcutBadge(FOCUS_POD)", focusSheetSrc.contains("LibraryShortcutGlyph.FOCUS_POD"))
         assertFalse("心流舱抽屉不应再残留旧版单薄 SelfImprovement 图标", focusSheetSrc.contains("Icons.Rounded.SelfImprovement"))
 
-        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readText(Charsets.UTF_8)
+        val homeSrc = File(root, "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("发现页巅峰排行榜应使用纯 UI 图标按钮 AllChartsEntryIconButton", homeSrc.contains("AllChartsEntryIconButton("))
         assertFalse("发现页不应再以文字展示「全部榜单」", homeSrc.contains("text = \"全部榜单\""))
 
         // 2. 定位与返回顶部悬浮按钮统一升级为实时磨砂玻璃，各宿主页面均挂载局部 backdrop 严防自递归
-        val floatingBtnSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingScrollToTopButton.kt").readText(Charsets.UTF_8)
+        val floatingBtnSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingScrollToTopButton.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton 均应接入 colorOsFrostedGlass",
             floatingBtnSrc.split("colorOsFrostedGlass(").size >= 3
@@ -370,14 +370,14 @@ class Wave1And2OptimizationTest {
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt",
             "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt"
         ).forEach { rel ->
-            val src = File(root, rel).readText(Charsets.UTF_8)
+            val src = File(root, rel).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$rel 应挂载局部 rememberConceptBackdropState()", src.contains("rememberConceptBackdropState()"))
             assertTrue("$rel 应挂载 conceptBackdropSource(", src.contains("conceptBackdropSource("))
             assertFalse("$rel 严禁引用全局 LocalConceptBackdropState 以防自递归", src.contains("LocalConceptBackdropState"))
         }
 
         // 3. 灵感歌单独立页路由与按时段场景排序验证
-        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldSrc = File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(scaffoldSrc.contains("inspiration_playlists?tab={tab}&sceneId={sceneId}"))
         assertTrue(scaffoldSrc.contains("currentRoute.startsWith(\"inspiration_playlists\")"))
 
@@ -442,15 +442,15 @@ class Wave1And2OptimizationTest {
         // 确认持久化恢复使用 valueOf 支持 IMMERSIVE，且更多抽屉/设置页存在背景动效互斥隐藏逻辑
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").exists() }
-        val extSrc = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
+        val extSrc = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(extSrc.contains("CoverStyle.valueOf(raw)"))
-        val moreSrc = File(root, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
+        val moreSrc = File(root, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(moreSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
-        val settingsSrc = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        val settingsSrc = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(settingsSrc.contains("coverStyle != CoverStyle.IMMERSIVE"))
 
         // 确认沉浸渐变样式回归微风原创图标与动态取色体系、封面下移居中且彻底删除顶部双页指示点
-        val immSrc = File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        val immSrc = File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("顶栏不得再出现酷狗双页指示点", immSrc.contains("双页指示"))
         assertFalse("顶栏不得再使用原生 MoreVert 替代微风手绘三点", immSrc.contains("Icons.Rounded.MoreVert"))
         assertFalse("封面不得再贴顶 Alignment.TopCenter 渲染", immSrc.contains(".align(Alignment.TopCenter)"))
@@ -471,7 +471,7 @@ class Wave1And2OptimizationTest {
             .first { File(it, "app/src/main/java/com/concept/music/ui/theme/ColorOsFrostedGlass.kt").exists() }
 
         // 1. 磨砂玻璃：严禁 Rec.709 蓝色系数 0.7220 错写、严禁 AGSL 1.0 不存在的 cbrt()、必须含正确 0.0722 与 OKLab + 先模糊后提饱和
-        val glassSrc = File(root, "app/src/main/java/com/concept/music/ui/theme/ColorOsFrostedGlass.kt").readText(Charsets.UTF_8)
+        val glassSrc = File(root, "app/src/main/java/com/concept/music/ui/theme/ColorOsFrostedGlass.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("AGSL 严禁再出现 Rec.709 蓝色系数错写 0.7220", glassSrc.contains("0.7220"))
         assertFalse("AGSL 1.0 不支持内置 cbrt()，必须使用 pow(max(x, 0.0), 1/3)", glassSrc.contains("cbrt("))
         assertTrue("AGSL 必须使用精确 Rec.709 (0.2126, 0.7152, 0.0722)", glassSrc.contains("0.2126, 0.7152, 0.0722"))
@@ -482,7 +482,7 @@ class Wave1And2OptimizationTest {
         assertEquals(0f, LyricMotionEngine.cubicBezierSmoothScroll(0f), 1e-4f)
         assertEquals(1f, LyricMotionEngine.cubicBezierSmoothScroll(1f), 1e-4f)
         assertTrue(LyricMotionEngine.cubicBezierSmoothScroll(0.5f) > 0.80f)
-        val bridgeSrc = File(root, "app/src/main/java/com/concept/music/service/SystemLyricBridge.kt").readText(Charsets.UTF_8)
+        val bridgeSrc = File(root, "app/src/main/java/com/concept/music/service/SystemLyricBridge.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "applyOverlayLockFlags 必须保留 FLAG_HARDWARE_ACCELERATED 防止辉光 Pass 1 消失",
             bridgeSrc.substringAfter("private fun applyOverlayLockFlags()").contains("FLAG_HARDWARE_ACCELERATED")
@@ -491,7 +491,7 @@ class Wave1And2OptimizationTest {
         // 3. ColorOS / Media3 兼容心形语义图标 extras 与槽位预留常量锁定
         assertEquals(59517, com.concept.music.service.PlaybackService.MEDIA3_ICON_HEART_UNFILLED)
         assertEquals(1042557, com.concept.music.service.PlaybackService.MEDIA3_ICON_HEART_FILLED)
-        val psSrc = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        val psSrc = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(psSrc.contains("androidx.media3.session.EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT"))
         assertTrue(psSrc.contains("ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_PREVIOUS"))
         assertTrue(psSrc.contains("ALWAYS_RESERVE_SPACE_FOR.ACTION_SKIP_TO_NEXT"))
@@ -555,18 +555,18 @@ class Wave1And2OptimizationTest {
         // 4. 结构性源码回归守卫：全端共用 drawKaraokePhraseRun 且彻底禁止 Shader 与 ShadowLayer 共存于同一 Paint
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/ui/lyric/LyricMotionEngine.kt").exists() }
-        val engineSrc = File(root, "app/src/main/java/com/concept/music/ui/lyric/LyricMotionEngine.kt").readText(Charsets.UTF_8)
+        val engineSrc = File(root, "app/src/main/java/com/concept/music/ui/lyric/LyricMotionEngine.kt").readModuleSourceText(Charsets.UTF_8)
         val drawRunBlock = engineSrc.substringAfter("internal fun drawKaraokePhraseRun(").substringBefore("fun sampleSweepColorAtX(")
         assertTrue("drawKaraokePhraseRun 必须显式清空 textPaint 阴影层", drawRunBlock.contains("textPaint.clearShadowLayer()"))
         assertFalse("drawKaraokePhraseRun 严禁对携带 Shader 的 textPaint 调用 setShadowLayer", drawRunBlock.contains("textPaint.setShadowLayer("))
 
-        val nativeDesktopSrc = File(root, "app/src/main/java/com/concept/music/service/NativeDesktopLyricView.kt").readText(Charsets.UTF_8)
+        val nativeDesktopSrc = File(root, "app/src/main/java/com/concept/music/service/NativeDesktopLyricView.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NativeDesktopLyricView 必须复用 LyricMotionEngine.drawKaraokePhraseRun", nativeDesktopSrc.contains("LyricMotionEngine.drawKaraokePhraseRun("))
         val dotsBlock = nativeDesktopSrc.substringAfter("private fun drawInterludeBreathingDots(").substringBefore("private fun ellipsizeToWidth(")
         assertTrue("drawInterludeBreathingDots 必须对带 Shader 的 dotBodyPaint 清除 ShadowLayer", dotsBlock.contains("dotBodyPaint.clearShadowLayer()"))
         assertFalse("drawInterludeBreathingDots 严禁对 dotBodyPaint 设置 ShadowLayer", dotsBlock.contains("dotBodyPaint.setShadowLayer("))
 
-        val floatingSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingLyricOverlay.kt").readText(Charsets.UTF_8)
+        val floatingSrc = File(root, "app/src/main/java/com/concept/music/ui/components/FloatingLyricOverlay.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("FloatingLyricOverlay 必须复用 LyricMotionEngine.drawKaraokePhraseRun", floatingSrc.contains("LyricMotionEngine.drawKaraokePhraseRun("))
         assertFalse("FloatingLyricOverlay 严禁对 textPaint 设置 ShadowLayer", floatingSrc.contains("textPaint.setShadowLayer("))
     }
@@ -699,7 +699,7 @@ class Wave1And2OptimizationTest {
         // 9. 源码守卫：新增专区全览抽屉与细分分组抽屉，并消除抽屉 24.dp 硬件阴影
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { File(it, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").exists() }
-        val curationSrc = File(root, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").readText(Charsets.UTF_8)
+        val curationSrc = File(root, "app/src/main/java/com/concept/music/ui/home/DiscoverPlaylistCurationSection.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(curationSrc.contains("fun DiscoverSceneCategoryPickerSheet("))
         assertTrue(curationSrc.contains("fun DiscoverSceneSubTagPickerSheet("))
         assertTrue(curationSrc.contains("fun DiscoverCurationLoadMoreFooter("))

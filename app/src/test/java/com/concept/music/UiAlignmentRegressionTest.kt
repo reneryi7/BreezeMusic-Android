@@ -1905,7 +1905,7 @@ class UiAlignmentRegressionTest {
         assertTrue("二级独立页面应统一接入 ConceptSpatialPageFrame 纯净视差景深流", mainActivityCode.contains("ConceptSpatialPageFrame("))
         assertFalse("页面与主 Tab 转场不应再挂载 applyDirectionalMotionBlur 运动虚化", mainActivityCode.contains("applyDirectionalMotionBlur("))
 
-        val interactiveModifiersCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/ConceptInteractiveModifiers.kt").readText(Charsets.UTF_8)
+        val interactiveModifiersCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/ConceptInteractiveModifiers.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("分类标题下方内容切换应使用 categoryContentSpring", interactiveModifiersCode.contains("categoryContentSpring("))
         assertTrue("分类 L2 内容切换应采用轻柔相位包络微虚化 computeSoftCategoryBlurPx", interactiveModifiersCode.contains("computeSoftCategoryBlurPx("))
         assertFalse("不应再残留历史 28px 强模糊脉冲 switchBlurPulse", interactiveModifiersCode.contains("switchBlurPulse"))
@@ -1986,7 +1986,7 @@ class UiAlignmentRegressionTest {
         }
         val vmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("MusicPlayerViewModel 应支持 onAppForegroundChanged 前后台节流", vmCode.contains("fun onAppForegroundChanged("))
-        assertTrue("MusicPlayerViewModel 应支持 computeOptimalProgressPollIntervalMs", vmCode.contains("fun computeOptimalProgressPollIntervalMs("))
+        assertTrue("MusicPlayerViewModel 应支持 computeOptimalProgressPollIntervalMs", vmCode.contains("computeOptimalProgressPollIntervalMs("))
 
         val serviceCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaybackService 应监听 ACTION_SCREEN_OFF 在熄屏时停止后台歌词 Ticker", serviceCode.contains("ACTION_SCREEN_OFF"))
@@ -2476,7 +2476,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
-        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NavHost 应显式设置 contentAlignment = Alignment.TopStart 规避 2.7.7 默认 Center 扩散", scaffoldCode.contains("contentAlignment = Alignment.TopStart"))
         assertTrue("主页面切换应由 MainHomeTabsStage 承接并通过 SaveableStateHolder 保留滚动状态", scaffoldCode.contains("MainHomeTabsStage(") && scaffoldCode.contains("rememberSaveableStateHolder()"))
         assertTrue("主页面滑轨应显式传入 MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD 消除归一化弹簧末端跳变", scaffoldCode.contains("visibilityThreshold = MAIN_TAB_PROGRESS_VISIBILITY_THRESHOLD"))
@@ -2711,7 +2711,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse(
             "MainAppScaffold 严禁使用带 SubcomposeLayout 的 Scaffold 包裹 NavHost，否则 NavHost BackHandler 会晚于 MainGlobalOverlaysHost 注册",
             Regex("""(?<![A-Za-z0-9_])Scaffold\s*\(""").containsMatchIn(scaffoldCode)
@@ -2731,7 +2731,7 @@ class UiAlignmentRegressionTest {
             scaffoldCode.contains("safePopForEntry(backStackEntry.id)") && scaffoldCode.contains("handleSubPageBackForEntry(backStackEntry.id)")
         )
 
-        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readModuleSourceText(Charsets.UTF_8)
         val sameRouteBackIdx = overlaysCode.indexOf("shouldEnableSameRouteReopenBack(")
         val hoistedPlayerBackIdx = overlaysCode.indexOf("shouldEnableHoistedNowPlayingBack(")
         assertTrue(
@@ -2747,7 +2747,7 @@ class UiAlignmentRegressionTest {
             overlaysCode.contains("lastResourceCommentTarget")
         )
 
-        val nowPlayingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val nowPlayingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "NowPlayingSheet.consumeInnerBackState 应兜底覆盖更多设置/下载/歌词海报/音质/定时/倍速等页内弹窗",
             nowPlayingCode.contains("showMoreControlSheet -> { showMoreControlSheet = false; true }") &&
@@ -2768,7 +2768,7 @@ class UiAlignmentRegressionTest {
             "app/src/car/java/com/concept/music/ui/car/CarDrawerItemComponents.kt"
         )
         gatedFiles.forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue(
                 "$relPath 必须接入 LocalGlobalOverlayCoversNavContent 防止在全局浮层下方抢占返回事件",
                 code.contains("LocalGlobalOverlayCoversNavContent")
@@ -2849,7 +2849,7 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/components/CarModeOverlays.kt",
             "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
         ).forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertFalse("$relPath 不应再残留原生 ModalBottomSheet(", code.contains("ModalBottomSheet("))
             assertTrue(
                 "$relPath 应迁移至 ConceptAnimatedOverlaySheet / ConceptAdaptiveBottomSheetContainer",
@@ -2861,7 +2861,7 @@ class UiAlignmentRegressionTest {
         val anchoredPopupCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue("ConceptAnchoredPopup 应采用 ClipOp.Difference 镂空双层自绘软影", anchoredPopupCode.contains("ClipOp.Difference") && anchoredPopupCode.contains("conceptSoftPopupShadow("))
         assertTrue("ConceptAnchoredPopup 卡片应禁用硬件 shadowElevation 改由双层软影同步显现", anchoredPopupCode.contains("shadowElevation = 0.dp"))
         assertTrue("ConceptAnchoredPopup.kt 应提供 ConceptSoftFloatingVisibility 供底部悬浮条/回顶按钮复用", anchoredPopupCode.contains("fun ConceptSoftFloatingVisibility("))
@@ -2869,14 +2869,14 @@ class UiAlignmentRegressionTest {
         val floatingBtnCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/components/FloatingScrollToTopButton.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue("FloatingScrollToTopButton.kt 应提供统一 FloatingLocateCurrentSongButton 并居中对齐容器", floatingBtnCode.contains("fun FloatingLocateCurrentSongButton(") && floatingBtnCode.contains("contentAlignment = Alignment.Center"))
         listOf(
             "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt",
             "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt",
             "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
         ).forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$relPath 定位当前播放歌曲按钮应复用 FloatingLocateCurrentSongButton", code.contains("FloatingLocateCurrentSongButton("))
             assertFalse("$relPath 定位按钮不得再使用易在 API 30 产生八边形伪影的 .shadow(8.dp, CircleShape)", code.contains(".shadow(8.dp, CircleShape)"))
         }
@@ -2892,7 +2892,7 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt"
         )
         popupAdopters.forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$relPath 应接入统一 ConceptAnchoredPopup", code.contains("ConceptAnchoredPopup("))
             assertFalse("$relPath 不应再保留露角原生 DropdownMenu(", code.contains("DropdownMenu("))
         }
@@ -2904,14 +2904,14 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt",
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt"
         ).forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$relPath 的 L2 分类内容区必须挂载 clipToBounds() 严格隔离", code.contains(".clipToBounds()"))
             assertFalse("$relPath 不得使用 applyDirectionalMotionBlur", code.contains("applyDirectionalMotionBlur("))
         }
         val artistComponentsCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailComponents.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("ArtistDetailComponents 应清理旧死代码 tabAnimMod", artistComponentsCode.contains("tabAnimMod"))
 
         // 4. 锚点小弹窗灵动微弹弹簧 + 相位包络分类微虚化 + 新歌真惰性 + 电台零跳变折叠 + 底栏零震动契约验收
@@ -2942,13 +2942,13 @@ class UiAlignmentRegressionTest {
         val bottomNavCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/navigation/BottomNavBar.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("BottomNavBar 切换不应触发多余震动反馈", bottomNavCode.contains("performHapticFeedback"))
 
         val newSongCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/home/NewSongExpressScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue("NewSongExpressScreen 应使用真惰性 itemsIndexed 渲染新歌行", newSongCode.contains("itemsIndexed("))
         assertFalse("NewSongExpressScreen 不应把单日全部歌曲塞进单个非惰性 ns_group_songs_ item", newSongCode.contains("ns_group_songs_"))
         assertFalse("NewSongExpressScreen 不应使用突兀的 animateItemPlacement 硬弹动画", newSongCode.contains("animateItemPlacement("))
@@ -2964,7 +2964,7 @@ class UiAlignmentRegressionTest {
         val radioCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/home/RadioScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "RadioScreen 应保留满屏宽 L2 categoryL2SwipeHost 与单树平滑卷帘折叠容器 RadioSmoothCollapsibleContainer",
             radioCode.contains("categoryL2SwipeHost(") &&
@@ -3121,11 +3121,11 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else dir.parentFile
         }
-        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应统一使用 shouldKeepNowPlayingScreenOn 控制全播放页常亮", npCode.contains("shouldKeepNowPlayingScreenOn("))
-        val moreSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
+        val moreSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("PlayerMoreControlSheet 应移除重复的『播放页屏幕常亮』开关并统一归口至歌词设置", moreSheetCode.contains("播放页屏幕常亮"))
-        val lyricSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readText(Charsets.UTF_8)
+        val lyricSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricSettingsSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("LyricSettingsSheet 应保留统一的『播放页屏幕常亮』开关", lyricSheetCode.contains("播放页屏幕常亮"))
         assertFalse("LyricSettingsSheet 不应再残留旧名称『歌词屏幕常亮』", lyricSheetCode.contains("歌词屏幕常亮"))
     }
@@ -3171,11 +3171,11 @@ class UiAlignmentRegressionTest {
         }
 
         // 3. 顶层 3 秒自动淡出轻提示条迁移与队列抽屉透传 isPersonalFm/queueSourceKey
-        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("MainAppScaffold 不应再保留底部 dismissedPlayerError 错误提示条", scaffoldCode.contains("dismissedPlayerError"))
         assertTrue("MainAppScaffold 应将 syncOrAppendSourceQueue 与 personal_fm 源键接入各分页页", scaffoldCode.contains("syncOrAppendSourceQueue") && scaffoldCode.contains("queueSourceKey = \"personal_fm\""))
 
-        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "MainGlobalOverlaysHost 应承载顶层 3 秒淡出错误提示条并调用 clearError()",
             overlaysCode.contains("IsolatedPlayerErrorToastHost") &&
@@ -3191,13 +3191,13 @@ class UiAlignmentRegressionTest {
         )
 
         // 4. 无版权视觉弱化与「无版权」徽标校验
-        val songRowCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongItemRow.kt").readText(Charsets.UTF_8)
+        val songRowCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongItemRow.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("SongItemRow 应对 copyrightUnavailable 做视觉弱化并显示无版权徽标", songRowCode.contains("song.copyrightUnavailable") && songRowCode.contains("无版权"))
-        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readText(Charsets.UTF_8)
+        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlayQueueBottomSheet 应对 copyrightUnavailable 做视觉弱化并显示无版权徽标", queueSheetCode.contains("item.copyrightUnavailable") && queueSheetCode.contains("无版权"))
 
         // 5. 猜你喜欢三模式直选菜单与防纵裁校验
-        val fmCardCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readText(Charsets.UTF_8)
+        val fmCardCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("PersonalFmStageCard 不应再盲点循环切换模式", fmCardCode.contains("(fmSongPoolId + 1) % 3"))
         assertTrue("PersonalFmStageCard 右侧列不应写死 .height(82.dp) 造成纵裁", fmCardCode.contains(".heightIn(min = 82.dp)"))
 
@@ -3209,7 +3209,7 @@ class UiAlignmentRegressionTest {
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt",
             "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt"
         ).forEach { relPath ->
-            val code = java.io.File(projectRoot, relPath).readText(Charsets.UTF_8)
+            val code = java.io.File(projectRoot, relPath).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$relPath 应提供 onSongClickWithSource 与 onSyncActiveQueue 实时追加活跃队列", code.contains("onSongClickWithSource") && code.contains("onSyncActiveQueue"))
         }
     }
@@ -3224,7 +3224,7 @@ class UiAlignmentRegressionTest {
         val fmStageCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "PersonalFmStageCard 应定义内联三模式滑块 PersonalFmInlineModeSelector 与自动续播微开关 PersonalFmAutoAppendMiniToggle",
             fmStageCode.contains("internal fun PersonalFmInlineModeSelector(") &&
@@ -3248,7 +3248,7 @@ class UiAlignmentRegressionTest {
         val homeCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/home/HomeScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("HomeScreen 严禁使用 .border(", homeCode.contains(".border("))
         assertFalse("HomeScreen 严禁使用 BorderStroke", homeCode.contains("BorderStroke"))
         assertFalse("HomeScreen 严禁使用 FilterChip(", homeCode.contains("FilterChip("))
@@ -3302,7 +3302,7 @@ class UiAlignmentRegressionTest {
         val scaffoldCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "MainAppScaffold 应绑定 onPersonalFmTailExhaustedRefill 并传递 contextAnchorSong",
             scaffoldCode.contains("onPersonalFmTailExhaustedRefill") &&
@@ -3327,7 +3327,7 @@ class UiAlignmentRegressionTest {
         val settingsCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "SettingsScreen 应支持 initialCategory 直达与 returnDirectlyFromInitialCategory 直接返回",
             settingsCode.contains("initialCategory: SettingsCategory? = null") &&
@@ -3339,7 +3339,7 @@ class UiAlignmentRegressionTest {
         val recPrefCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "推荐偏好设置页应提供「猜你喜欢播完自动续播」开关",
             recPrefCode.contains("autoAppendEnabled: Boolean = true") &&
@@ -3357,12 +3357,12 @@ class UiAlignmentRegressionTest {
         }
 
         // 1. 歌词页精确点击跳转：ExoPlayer 使用 SeekParameters.EXACT + MP3 索引定位，ViewModel 监听 Seek 跳变并冻结外推防回弹
-        val playbackCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        val playbackCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaybackService 必须使用 SeekParameters.EXACT 消除 FLAC 10 秒关键帧跳转偏移", playbackCode.contains(".setSeekParameters(SeekParameters.EXACT)"))
         assertFalse("PlaybackService 不应再使用 SeekParameters.CLOSEST_SYNC 造成歌词点选偏移数秒", playbackCode.contains("SeekParameters.CLOSEST_SYNC"))
         assertTrue("PlaybackService 应启用 MP3 索引/CBR 精确定位标志", playbackCode.contains("FLAG_ENABLE_INDEX_SEEKING"))
 
-        val playerVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readText(Charsets.UTF_8)
+        val playerVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "MusicPlayerViewModel 应在 onPositionDiscontinuity 中即时同步 Seek 落点并在 pendingSeek 期间冻结进度外推",
             playerVmCode.contains("override fun onPositionDiscontinuity(") &&
@@ -3389,12 +3389,12 @@ class UiAlignmentRegressionTest {
                 mixSongId = 0L
             )
         )
-        val commentsApiCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepoCommentsApi.kt").readText(Charsets.UTF_8)
+        val commentsApiCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/MusicRepoCommentsApi.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("评论总数查询应对接 sum.comment.service.kugou.com 与 comments/getcommentsnum", commentsApiCode.contains("sum.comment.service.kugou.com") && commentsApiCode.contains("comments/getcommentsnum"))
         assertFalse("评论总数查询不应再请求失效路径 /mcomment/v1/cmt_count", commentsApiCode.contains("/mcomment/v1/cmt_count"))
 
         // 3. 播放队列顶部清理：删除「睡前渐缓 / 通勤渐燃 / 声学漫游」，优化为播放模式 + 副歌速刷 + 定位工具条
-        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readText(Charsets.UTF_8)
+        val queueSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayQueueBottomSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("PlayQueueBottomSheet 应移除『睡前渐缓』", queueSheetCode.contains("睡前渐缓"))
         assertFalse("PlayQueueBottomSheet 应移除『通勤渐燃』", queueSheetCode.contains("通勤渐燃"))
         assertFalse("PlayQueueBottomSheet 应移除『声学漫游』", queueSheetCode.contains("声学漫游"))
@@ -3411,7 +3411,7 @@ class UiAlignmentRegressionTest {
         cache.clearAll()
         assertTrue("clearAll 应清空关注歌手内存缓存", cache.getFollowedArtists("uid_1").isEmpty())
 
-        val libVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryViewModel.kt").readText(Charsets.UTF_8)
+        val libVmCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "LibraryViewModel 应在冷启动水合与主库加载中同步关注歌手并提供 followedArtistsLoading",
             libVmCode.contains("cache.getFollowedArtists(userId)") &&
@@ -3420,7 +3420,7 @@ class UiAlignmentRegressionTest {
         )
 
         // 5. 通知栏与锁屏/流体云优化：HeartRating 写入 MediaItem，Android 8~12 关闭刺眼自动着色，亮屏二次补推歌词
-        val forwardingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/CarLyricForwardingPlayer.kt").readText(Charsets.UTF_8)
+        val forwardingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/CarLyricForwardingPlayer.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "CarLyricForwardingPlayer 必须在 getCurrentMediaItem 与 onMediaItemTransition 透传 HeartRating 以便系统会话上报 RATING_HEART",
             forwardingCode.contains("override fun getCurrentMediaItem()") &&
@@ -3488,7 +3488,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse(
             "MainGlobalOverlaysHost 中 SongActionBottomSheet 严禁把 onDismissStart 置为空回调 {}",
             overlaysCode.contains("onDismissStart = {}")
@@ -3499,7 +3499,7 @@ class UiAlignmentRegressionTest {
                 overlaysCode.contains("zIndex = 10f")
         )
 
-        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "底栏与悬浮播放条应使用静态层级 zIndex(20f) / zIndex(21f) 位于更多抽屉(10f)之上、全屏播放页(40f)之下",
             scaffoldCode.contains(".zIndex(20f)") &&
@@ -3507,7 +3507,7 @@ class UiAlignmentRegressionTest {
                 overlaysCode.contains(".zIndex(40f)")
         )
 
-        val songActionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongActionBottomSheet.kt").readText(Charsets.UTF_8)
+        val songActionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongActionBottomSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "SongActionBottomSheet 应仅在连环跳转后续弹窗时抑制 onDismissStart，普通退出立即同步回调",
             songActionCode.contains("suppressDismissStartForChainedOverlay") &&
@@ -3610,7 +3610,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         val shareStart = npCode.indexOf("if (showShareSongSheet)")
         assertTrue("NowPlayingSheet 应包含 showShareSongSheet 分享弹窗宿主", shareStart > 0)
         val shareBlock = npCode.substring(shareStart, (shareStart + 700).coerceAtMost(npCode.length))
@@ -3711,7 +3711,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val posterCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricPosterDialog.kt").readText(Charsets.UTF_8)
+        val posterCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/LyricPosterDialog.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "LyricPosterDialog 必须暴露 onDismissStart 回调并透传给 ConceptAnimatedOverlaySheet",
             posterCode.contains("onDismissStart: () -> Unit = {}") &&
@@ -3722,7 +3722,7 @@ class UiAlignmentRegressionTest {
             posterCode.contains("Color(0xFF070A10)")
         )
 
-        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "NowPlayingSheet 必须通过 shouldInnerOverlaySuspendPlayerRender 计算 isInnerFullScreenOverlayOpen",
             npCode.contains("val isInnerFullScreenOverlayOpen = shouldInnerOverlaySuspendPlayerRender(")
@@ -3784,7 +3784,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         val qualityStart = npCode.indexOf("if (showQualityDialog)")
         assertTrue("NowPlayingSheet 应包含 showQualityDialog 音质弹窗宿主", qualityStart > 0)
         val qualityBlock = npCode.substring(qualityStart, (qualityStart + 520).coerceAtMost(npCode.length))
@@ -3944,7 +3944,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         listOf(
             "if (showDownloadDialog)" to true,
             "if (showSleepTimerDialog)" to false,
@@ -4028,7 +4028,7 @@ class UiAlignmentRegressionTest {
         val projectRoot = java.io.File(".").canonicalFile.let { dir ->
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
-        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "showBottomNavBar 必须使用 !isNowPlayingActive 而非裸 !showNowPlaying",
             scaffoldCode.contains("showFloatingMiniBar && !isSubDetail && !isNowPlayingActive && !showViperEffectOverlay")
@@ -4042,7 +4042,7 @@ class UiAlignmentRegressionTest {
             scaffoldCode.contains("if (showCommentsScreen && !hasCommentOverlayTarget)")
         )
 
-        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val overlaysCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "IsolatedNowPlayingHost 应缓存 lastActiveNowPlayingSong 防止清空队列退场闪灭",
             overlaysCode.contains("lastActiveNowPlayingSong")
@@ -4064,14 +4064,14 @@ class UiAlignmentRegressionTest {
         val moreSheetCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("PlayerMoreControlSheet 智能取色胶囊及全部子控件严禁使用 BorderStroke", moreSheetCode.contains("BorderStroke"))
         assertFalse("PlayerMoreControlSheet 不应保留 toggleBorderColor 描边状态", moreSheetCode.contains("toggleBorderColor"))
 
         val bottomNavCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/navigation/BottomNavBar.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("BottomNavBar 手机/平板底栏滑块严禁使用 pillBorderColor 描边线", bottomNavCode.contains("pillBorderColor"))
         assertFalse("BottomNavBar 不应引入未使用的 foundation.border", bottomNavCode.contains("androidx.compose.foundation.border"))
     }
@@ -4085,7 +4085,7 @@ class UiAlignmentRegressionTest {
         val nowPlayingCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "NowPlayingSheet 应通过 resolveNowPlayingBackgroundLyricDimState 解除横屏动态背景整屏压暗",
             nowPlayingCode.contains("resolveNowPlayingBackgroundLyricDimState(")
@@ -4093,7 +4093,7 @@ class UiAlignmentRegressionTest {
         val landscapeCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "LandscapePlayerPage 必须保持歌词模糊 lyricBlurEnabled 独立控制不受背景清晰度改动影响",
             landscapeCode.contains("lyricBlurEnabled")
@@ -4103,7 +4103,7 @@ class UiAlignmentRegressionTest {
         val resCommentsCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/comment/ResourceCommentsScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "ResourceCommentsScreen 应开启 enableLike = true 与 enableFloorDetail = true 并接入楼中楼拉取",
             resCommentsCode.contains("enableLike = true") &&
@@ -4132,7 +4132,7 @@ class UiAlignmentRegressionTest {
         val settingsCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "SettingsScreen USB 独占配置卡必须受 !BuildConfig.IS_CAR_FLAVOR 物理隔离门控",
             settingsCode.contains("!BuildConfig.IS_CAR_FLAVOR") &&
@@ -4148,7 +4148,7 @@ class UiAlignmentRegressionTest {
         val themeCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/theme/Theme.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         val topBarIdx = themeCode.indexOf("fun ConceptScrollAwareTopBarContainer(")
         assertTrue("Theme.kt 应包含 ConceptScrollAwareTopBarContainer 定义", topBarIdx > 0)
         val topBarBlock = themeCode.substring(topBarIdx, (topBarIdx + 1700).coerceAtMost(themeCode.length))
@@ -4166,7 +4166,7 @@ class UiAlignmentRegressionTest {
         val searchCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/search/SearchScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "SearchScreen 在展示搜索结果分类栏时应关闭搜索框独立分隔线，避免顶栏局部割裂",
             searchCode.contains("showScrolledDivider = !showSearchTabs")
@@ -4175,7 +4175,7 @@ class UiAlignmentRegressionTest {
         val libraryCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/library/LibraryScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse(
             "LibraryScreen 固定顶栏严禁继续使用纯色 topBarBaseColor 压暗覆盖舞台渐变",
             libraryCode.contains("topBarBaseColor")
@@ -4188,7 +4188,7 @@ class UiAlignmentRegressionTest {
         val playlistCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "PlaylistDetailScreen 仅在沉浸式单栏重叠顶栏开启 matchStageBackdrop",
             playlistCode.contains("matchStageBackdrop = useImmersiveSinglePane")
@@ -4197,7 +4197,7 @@ class UiAlignmentRegressionTest {
         val albumCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "AlbumDetailScreen 仅在单栏重叠顶栏开启 matchStageBackdrop",
             albumCode.contains("matchStageBackdrop = !adaptiveInfo.useTwoPaneDetailLayout")

@@ -1431,7 +1431,7 @@ class ExtendedFeaturesAndAuditRegressionTest {
         val storageCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsStorageAndPermissionsSection.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         val detailRowIdx = storageCode.indexOf("private fun CacheCategoryDetailRow(")
         assertTrue("应存在 CacheCategoryDetailRow", detailRowIdx > 0)
         val detailRowBody = storageCode.substring(detailRowIdx, (detailRowIdx + 2800).coerceAtMost(storageCode.length))
@@ -1454,14 +1454,14 @@ class ExtendedFeaturesAndAuditRegressionTest {
         val downloadCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsDownloadAndPermissions.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("下载页不应残留硬编码 .height(28.dp) 造成大字体纵裁", downloadCode.contains(".height(28.dp)"))
         assertTrue("下载页路径操作按钮应改为 heightIn(min = 32.dp) 防纵裁", downloadCode.contains(".heightIn(min = 32.dp)"))
 
         val recCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsRecommendationPreferenceScreen.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         val intensityIdx = recCode.indexOf("private fun PreferenceIntensityRow(")
         assertTrue("应存在 PreferenceIntensityRow", intensityIdx > 0)
         val intensityBody = recCode.substring(intensityIdx, recCode.length)
@@ -1470,10 +1470,11 @@ class ExtendedFeaturesAndAuditRegressionTest {
         assertTrue("推荐偏好页应改用「日常听歌习惯记录」大白话文案", recCode.contains("重置日常听歌习惯记录"))
 
         // 4. SettingsScreen 去重、三选一声音共存、归类修正与「播放页屏幕常亮」统一入口守卫
-        val settingsCode = java.io.File(
-            projectRoot,
-            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt"
-        ).readText(Charsets.UTF_8)
+        val settingsCode = listOf(
+            "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt",
+            "app/src/main/java/com/concept/music/ui/settings/sections/SettingsAppearanceAndQualitySection.kt",
+            "app/src/main/java/com/concept/music/ui/settings/sections/SettingsPlaybackControlSection.kt"
+        ).joinToString("\n") { java.io.File(projectRoot, it).readText(Charsets.UTF_8) }
         val btSectionMatches = Regex("BluetoothLyricCompensationSection\\(").findAll(settingsCode).count()
         assertEquals("设置页仅应在歌词显示设置保留唯一一份蓝牙耳机/音箱延迟校准，不得在播放控制重复渲染", 1, btSectionMatches)
         assertFalse("设置页不应再保留与三选一冲突的独立「允许与其他应用同时播放」开关调用", settingsCode.contains("setAllowPlayWithOtherApps("))
@@ -1509,7 +1510,7 @@ class ExtendedFeaturesAndAuditRegressionTest {
         val widgetCode = java.io.File(
             projectRoot,
             "app/src/main/java/com/concept/music/ui/settings/SettingsWidgetStudioSection.kt"
-        ).readText(Charsets.UTF_8)
+        ).readModuleSourceText(Charsets.UTF_8)
         assertFalse("小组件工坊不应再暴露 24-bin / WCAG 工程术语", widgetCode.contains("24-bin") || widgetCode.contains("WCAG"))
     }
 }

@@ -152,7 +152,7 @@ class ComprehensiveOptimizationRegressionTest {
             "app/src/main/java/com/concept/music/ui/library/ArtistDetailScreen.kt"
         )
         detailFiles.forEach { rel ->
-            val src = java.io.File(root, rel).readText(Charsets.UTF_8)
+            val src = java.io.File(root, rel).readModuleSourceText(Charsets.UTF_8)
             assertFalse("$rel 不应残留「插队」文案", src.contains("\"插队\""))
             assertFalse("$rel 不应残留 onPlayNextBatch/onQueueNextAll", src.contains("onPlayNextBatch") || src.contains("onQueueNextAll"))
             assertFalse("$rel 随机播放不得使用「随机」文字标签", src.contains("label = \"随机\""))
@@ -162,16 +162,16 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("ViewModel 不应残留 playNextBatch 批量插队接口", vmSrc.contains("playNextBatch"))
 
         // 2. 榜单页播放按钮置于右上（DetailCircularPlayButton），随机纯图标与往期榜单横向排放
-        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("榜单页应使用右上独立圆形播放按钮 DetailCircularPlayButton", rankSrc.contains("DetailCircularPlayButton("))
         assertTrue("榜单页应使用纯图标随机按钮 DetailShuffleIconButton", rankSrc.contains("DetailShuffleIconButton("))
 
         // 3. 歌单/专辑操作栏与材质契约：我喜欢/最近播放保留经典纯图标随机按钮；普通歌单采用沉浸顶封 + 方案 A 左中右三键；专辑采用唱片盒炫彩唱片 + 仅限标题区渐变 + 播放/评论双键，且多选悬浮条统一接入实时磨砂玻璃材质
-        val playlistHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readText(Charsets.UTF_8)
+        val playlistHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("我喜欢/最近播放经典歌单头应保留纯图标随机按钮 DetailShuffleIconButton", playlistHeroSrc.contains("DetailShuffleIconButton("))
         assertFalse("歌单页头部按钮不应再使用横向滚动 LazyRow 堆叠胶囊", playlistHeroSrc.contains("LazyRow("))
 
-        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("专辑页已按要求精简删除随机播放按钮", albumSrc.contains("DetailShuffleIconButton("))
         assertTrue(
             "专辑页多选悬浮条必须统一接入 colorOsFrostedGlass 与 conceptSoftPopupShadow",
@@ -182,7 +182,11 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("专辑页多选悬浮条不得使用不透明硬影 shadowElevation = 8.dp", albumSrc.contains("shadowElevation = 8.dp"))
 
         // 4. 音效中心回归原版调音台骨架并融合新增生态：精薄四维声学条 + 三栏弹性滑动胶囊 + 流派色块预设与社区/耳机卡，零 BorderStroke/ModalBottomSheet/DropdownMenu
-        val soundCenterSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt").readText(Charsets.UTF_8)
+        val soundCenterSrc = listOf(
+            "app/src/main/java/com/concept/music/ui/components/AudioEffectDialog.kt",
+            "app/src/main/java/com/concept/music/ui/components/audioeffect/SoundCenterLibraryTabs.kt",
+            "app/src/main/java/com/concept/music/ui/components/audioeffect/SoundCenterSharedCards.kt"
+        ).joinToString("\n") { java.io.File(root, it).readText(Charsets.UTF_8) }
         assertTrue(
             "音效中心应回归 SoundCenterConsoleTopBar、精薄四维声学条 CompactAcousticSummaryStrip、三栏滑动胶囊 viperTabSlidingPill 以及流派色块卡片",
             soundCenterSrc.contains("SoundCenterConsoleTopBar(") &&
@@ -211,11 +215,11 @@ class ComprehensiveOptimizationRegressionTest {
                 !soundCenterSrc.contains("conceptCategoryContentTransition(")
         )
 
-        val officialApiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/KugouOfficialEffectsApi.kt").readText(Charsets.UTF_8)
+        val officialApiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/KugouOfficialEffectsApi.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("官方耳机接口应支持拉取 classify=6 热门耳机榜单（含 AirPods 等主流型号）", officialApiSrc.contains("fun MusicApiRepository.fetchHotOfficialEarphoneEffects(") && officialApiSrc.contains("\"airpods\""))
 
         // 5. 每日推荐页：居中沉浸专辑舞台风 + 玻璃日期邮票 + 删除顶部无意义刷新按钮
-        val dailySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt").readText(Charsets.UTF_8)
+        val dailySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/DailyRecommendScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "每日推荐页应使用居中沉浸专辑舞台与玻璃日期邮票",
             dailySrc.contains("DailyCenteredAlbumStageArtwork(") && dailySrc.contains("DailyCoverGlassDateStamp(")
@@ -243,7 +247,7 @@ class ComprehensiveOptimizationRegressionTest {
             .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").exists() }
 
         // 2. 榜单详情页：已移除页内搜索，采用固定宽度向下延申的 ConceptAnchoredPopup 简介弹窗，并在切榜未命中缓存时清空旧榜单防串歌
-        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("榜单详情页应已移除页内搜索组件", rankSrc.contains("DetailExpandableInlineSearchBar") || rankSrc.contains("搜索榜单曲目"))
         assertFalse("榜单详情页不应再保留 searchExpanded 状态", rankSrc.contains("searchExpanded"))
         assertTrue(
@@ -256,11 +260,11 @@ class ComprehensiveOptimizationRegressionTest {
         )
 
         // 3. 发现页榜单接口：自动为所有缺失前 3 首预览的可播榜单并发轻量补齐，并在本地缓存水合时执行过滤清洗
-        val apiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").readText(Charsets.UTF_8)
+        val apiSrc = java.io.File(root, "app/src/main/java/com/concept/music/data/kugou/MusicRepoDiscoverAndRankApi.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("rankListImpl 应按 missingPreviewIds 为缺预览榜单补齐 1/2/3 首预览", apiSrc.contains("val missingPreviewIds"))
         assertFalse("rankListImpl 不应再硬编码仅补齐前 4 个榜 (idx < 4)", apiSrc.contains("idx < 4"))
 
-        val homeVmSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readText(Charsets.UTF_8)
+        val homeVmSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/viewmodel/HomeViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("HomeViewModel 本地缓存水合应同步过滤已下线/听书榜单", homeVmSrc.contains("isExcludedNonPlayableRank("))
     }
 
@@ -270,7 +274,7 @@ class ComprehensiveOptimizationRegressionTest {
             .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").exists() }
 
         // 1. 共用组件：动态滚动跑马灯标题、定宽简介弹窗、方案 A 按钮组与多色板取色，杜绝 fillMaxWidth().basicMarquee 反模式
-        val tokensSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").readText(Charsets.UTF_8)
+        val tokensSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(tokensSrc.contains("fun DetailScrollRevealedMarqueeTitle("))
         assertTrue(tokensSrc.contains("fun DetailIntroAnchoredPopup("))
         assertTrue(tokensSrc.contains("fun DetailCenterPlayOrbButton("))
@@ -280,13 +284,13 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("跑马灯标题不得叠加 fillMaxWidth().basicMarquee 冲突约束", Regex("""\.fillMaxWidth\(\)\s*\.basicMarquee""").containsMatchIn(tokensSrc))
 
         // 2. 普通歌单（不含我喜欢/最近播放）：沉浸顶封 + 左上角滚动跑马灯 + 定宽简介弹窗 + 方案 A 左中右按钮（无随机/无分享，分享保留于更多抽屉）
-        val plScreenSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readText(Charsets.UTF_8)
-        val plHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readText(Charsets.UTF_8)
+        val plScreenSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        val plHeroSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailHeaderAndHero.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaylistDetailScreen 应对普通歌单区分 isOrdinaryPlaylist 并接入 PlaylistImmersiveHeaderCard", plScreenSrc.contains("val isOrdinaryPlaylist = !isLikedPlaylist && !isHistory") && plScreenSrc.contains("PlaylistImmersiveHeaderCard("))
         assertTrue("PlaylistDetailScreen 顶栏应接入滚动渐显跑马灯标题 DetailScrollRevealedMarqueeTitle", plScreenSrc.contains("DetailScrollRevealedMarqueeTitle("))
         assertTrue("PlaylistImmersiveHeaderCard 应接入底部 DstIn 沉浸融色、定宽简介弹窗与方案 A 动作栏", plHeroSrc.contains("BlendMode.DstIn") && plHeroSrc.contains("DetailIntroAnchoredPopup(") && plHeroSrc.contains("fun PlaylistHeroActionDock("))
         assertTrue("自建歌单应以「编辑歌单」替代收藏位", plHeroSrc.contains("\"编辑歌单\""))
-        val immersiveSection = plHeroSrc.substring(plHeroSrc.indexOf("fun PlaylistHeroActionDock("), plHeroSrc.indexOf("private val SPECIAL_EDITORIAL_CORNER"))
+        val immersiveSection = plHeroSrc.substring(plHeroSrc.indexOf("fun PlaylistHeroActionDock("), plHeroSrc.indexOf("val SPECIAL_EDITORIAL_CORNER"))
         assertFalse("普通歌单沉浸头与新按钮栏不应包含随机播放或分享按钮", immersiveSection.contains("DetailShuffleIconButton") || immersiveSection.contains("Icons.Rounded.Share"))
         assertTrue("普通歌单三键应放大居中播放键(64dp)并收束左右胶囊(36dp)", immersiveSection.contains("size = 64.dp") && immersiveSection.contains("height = 36.dp"))
         assertFalse("歌单页头组件（含我喜欢/最近播放与普通歌单）均已移除头部分享按钮，分享统一由右上角更多触发", plHeroSrc.contains("Icons.Rounded.Share"))
@@ -325,11 +329,11 @@ class ComprehensiveOptimizationRegressionTest {
         assertTrue("PlaylistDetailScreen 应接入 PlaylistSpecialEditorialHeaderCard 并在左上角展示常驻主题标识", plScreenSrc.contains("PlaylistSpecialEditorialHeaderCard("))
 
         // 3. 专辑页：不做沉浸封面，绘制亚克力唱片盒 + 封面主色调炫彩唱片 + 仅限标题区渐变 + 滚动跑马灯 + 定宽简介弹窗 + 仅播放与评论双键
-        val jewelSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumJewelCaseArtwork.kt").readText(Charsets.UTF_8)
+        val jewelSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumJewelCaseArtwork.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("AlbumJewelCaseArtwork 应提供唱片盒+炫彩唱片组件与仅限标题区渐变", jewelSrc.contains("fun AlbumJewelCaseIridescentDisc(") && jewelSrc.contains("fun Modifier.albumHeaderOnlyGradientBackdrop(") && jewelSrc.contains("deriveIridescentDiscPalette("))
         assertFalse("唱片盒组件坚持无框设计，严禁使用 BorderStroke 或 .border(", jewelSrc.contains("BorderStroke") || jewelSrc.contains(".border("))
 
-        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        val albumSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("专辑页应接入唱片盒炫彩唱片与仅限标题区渐变", albumSrc.contains("AlbumJewelCaseIridescentDisc(") && albumSrc.contains("albumHeaderOnlyGradientBackdrop("))
         assertFalse("专辑页不应在整页舞台背景施加全局 detailAmbientHeaderWash", albumSrc.contains(".detailAmbientHeaderWash("))
         assertTrue("专辑页顶栏应接入动态滚动跑马灯标题与定宽简介弹窗", albumSrc.contains("DetailScrollRevealedMarqueeTitle(") && albumSrc.contains("DetailIntroAnchoredPopup("))
@@ -387,32 +391,32 @@ class ComprehensiveOptimizationRegressionTest {
         val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
             .first { java.io.File(it, "app/proguard-rules.pro").exists() }
 
-        val proguard = java.io.File(root, "app/proguard-rules.pro").readText(Charsets.UTF_8)
+        val proguard = java.io.File(root, "app/proguard-rules.pro").readModuleSourceText(Charsets.UTF_8)
         assertTrue(proguard.contains("OfficialSoundEffectItem"))
         assertTrue(proguard.contains("OfficialEffectSourceCategory"))
         assertTrue(proguard.contains("SoundEffectSourceType"))
         assertTrue(proguard.contains("SavedCustomSoundEffect"))
 
-        val cacheMgr = java.io.File(root, "app/src/main/java/com/concept/music/service/AudioCacheManager.kt").readText(Charsets.UTF_8)
+        val cacheMgr = java.io.File(root, "app/src/main/java/com/concept/music/service/AudioCacheManager.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("官方音效磁盘缓存目录应纳入统一管理", cacheMgr.contains("\"official_sound_effects\"") && cacheMgr.contains("OfficialEffectAssetStore.clearCache"))
 
-        val tuningSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/SoundEffectTuningScreen.kt").readText(Charsets.UTF_8)
+        val tuningSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/SoundEffectTuningScreen.kt").readModuleSourceText(Charsets.UTF_8)
         val collapsiblePart = tuningSrc.substring(tuningSrc.indexOf("fun SmoothCollapsibleSectionContainer("))
         val clipIdx = collapsiblePart.indexOf(".clipToBounds()")
         val layoutIdx = collapsiblePart.indexOf(".layout {")
         assertTrue("SmoothCollapsibleSectionContainer 必须先 .clipToBounds() 再 .layout", clipIdx in 0 until layoutIdx)
 
-        val plSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readText(Charsets.UTF_8)
-        val albSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readText(Charsets.UTF_8)
+        val plSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/PlaylistDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        val albSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/AlbumDetailScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaylistDetailScreen 多选磨砂坞应补齐 freezeBackdrop", plSrc.contains("freezeBackdrop = !isMultiSelectMode"))
         assertTrue("AlbumDetailScreen 多选磨砂坞应补齐 freezeBackdrop", albSrc.contains("freezeBackdrop = !isMultiSelectMode"))
 
-        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readText(Charsets.UTF_8)
+        val rankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/home/RankAndNewSongScreens.kt").readModuleSourceText(Charsets.UTF_8)
         val rankGridPart = rankSrc.substring(rankSrc.indexOf("fun RankGridPickerSheet("))
         assertTrue("RankGridPickerSheet 应使用 conceptSoftPopupShadow", rankGridPart.contains("conceptSoftPopupShadow("))
         assertFalse("RankGridPickerSheet 严禁使用 shadowElevation = 24.dp", rankGridPart.contains("shadowElevation = 24.dp"))
 
-        val popupSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt").readText(Charsets.UTF_8)
+        val popupSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("ConceptAnchoredPopup 应监听 LocalGlobalOverlayCoversNavContent 防穿透", popupSrc.contains("LocalGlobalOverlayCoversNavContent"))
     }
 
@@ -432,24 +436,24 @@ class ComprehensiveOptimizationRegressionTest {
         assertTrue(com.concept.music.ui.navigation.shouldShowFloatingMiniBarForRoute("discover"))
         assertTrue(com.concept.music.ui.navigation.shouldShowFloatingMiniBarForRoute("playlist_detail/123"))
 
-        val scaffoldSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readText(Charsets.UTF_8)
+        val scaffoldSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("严禁使用外层 if (showFloatingMiniBar) 硬卸载 AnimatedVisibility 破坏进出动画", scaffoldSrc.contains("if (showFloatingMiniBar) {"))
         assertTrue("showFloatingMiniBar 必须并入 isMiniBarVisibleOnScreen 由 AnimatedVisibility 统一过渡", scaffoldSrc.contains("val isMiniBarVisibleOnScreen = showFloatingMiniBar &&"))
 
         // 2. 全项目展开/收起平滑度统一：ConceptSmoothCollapsible + ConceptSmoothHeightSwap，杜绝 spacedBy 末帧跳变与双 AnimatedVisibility 打架
-        val motionSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt").readText(Charsets.UTF_8)
+        val motionSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(motionSrc.contains("fun ConceptSmoothCollapsible(") && motionSrc.contains("fun ConceptSmoothHeightSwap("))
         val smoothSection = motionSrc.substring(motionSrc.indexOf("fun ConceptSmoothCollapsible("))
         assertTrue("ConceptSmoothCollapsible 必须先 .clipToBounds() 再 .layout", smoothSection.indexOf(".clipToBounds()") in 0 until smoothSection.indexOf(".layout {"))
 
-        val detailTokensSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").readText(Charsets.UTF_8)
+        val detailTokensSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/DetailPageVisualTokens.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("DetailExpandableInlineSearchBar 应使用 ConceptSmoothCollapsible 并在收起时释放焦点", detailTokensSrc.contains("ConceptSmoothCollapsible(") && detailTokensSrc.contains("focusManager.clearFocus"))
 
-        val moreSheetSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readText(Charsets.UTF_8)
+        val moreSheetSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlayerMoreControlSheet 沉浸渐变 <-> 背景动效应使用 ConceptSmoothHeightSwap 单容器平滑形变", moreSheetSrc.contains("ConceptSmoothHeightSwap("))
         assertFalse("PlayerMoreControlSheet 不应保留两块打架的 expandVertically/shrinkVertically", moreSheetSrc.contains("shrinkVertically"))
 
-        val settingsSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText(Charsets.UTF_8)
+        val settingsSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("SettingsScreen 沉浸渐变 <-> 背景动效应使用 ConceptSmoothHeightSwap", settingsSrc.contains("ConceptSmoothHeightSwap("))
         assertTrue("SettingsScreen 折叠块应使用 ConceptSmoothCollapsible", settingsSrc.contains("ConceptSmoothCollapsible("))
         assertFalse("SettingsScreen 不应保留抖动的 shrinkVertically", settingsSrc.contains("shrinkVertically"))
@@ -469,15 +473,15 @@ class ComprehensiveOptimizationRegressionTest {
             "app/src/main/java/com/concept/music/ui/settings/SettingsChangelogAndAbout.kt",
             "app/src/car/java/com/concept/music/ui/car/CarMinimalSettingsAndQrLogin.kt"
         ).forEach { rel ->
-            val src = java.io.File(root, rel).readText(Charsets.UTF_8)
+            val src = java.io.File(root, rel).readModuleSourceText(Charsets.UTF_8)
             assertTrue("$rel 应接入 ConceptSmoothCollapsible", src.contains("ConceptSmoothCollapsible("))
             assertFalse("$rel 不应再保留 shrinkVertically", src.contains("shrinkVertically("))
         }
 
         // 3. 听歌排行：默认「近一周」+ 原生 HorizontalPager 1:1 实时跟手滑动 + 每页独立周期快照
         assertEquals(com.concept.music.ui.library.ListenRankScope.WEEK, com.concept.music.ui.library.DEFAULT_LISTEN_RANK_SCOPE)
-        val listenRankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/ListenRankScreen.kt").readText(Charsets.UTF_8)
-        val listenRankCompSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/ListenRankComponents.kt").readText(Charsets.UTF_8)
+        val listenRankSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/ListenRankScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        val listenRankCompSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/library/ListenRankComponents.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("ListenRankScreen 应使用 rememberPagerState 且默认定位 DEFAULT_LISTEN_RANK_SCOPE", listenRankSrc.contains("rememberPagerState(") && listenRankSrc.contains("DEFAULT_LISTEN_RANK_SCOPE.ordinal"))
         assertTrue("ListenRankScreen 应向 ConceptSlidingCategoryTabs 传递 pagerProgressProvider", listenRankSrc.contains("pagerProgressProvider = pagerProgressProvider"))
         assertTrue("ListenRankComponents 应采用 HorizontalPager 与分周期快照 snapshotForScope", listenRankCompSrc.contains("HorizontalPager(") && listenRankCompSrc.contains("snapshotForScope(activeScope)"))
@@ -519,10 +523,10 @@ class ComprehensiveOptimizationRegressionTest {
         )
         assertTrue("暖浅底沉浸主强调色应保持暖红橙色相（红通道显著高于蓝通道，不受冷蓝污染）", warmLightInk.bottomAccentPrimary.red > warmLightInk.bottomAccentPrimary.blue + 0.15f)
 
-        val immStageSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        val immStageSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("ImmersiveFadeCoverStage 不应残留硬编码冷蓝 #0B1522 / #0E1B2B", immStageSrc.contains("0xFF0B1522") || immStageSrc.contains("0xFF0E1B2B"))
 
-        val npSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("RedesignedTopHeaderBar 应接入动态封面主/辅色", npSrc.contains("val readableTopAccent = remember(accentPrimary)"))
         assertTrue(
             "CarModeQuickControlSheet 应由 NowPlayingSheet 透传动态封面取色",
@@ -582,11 +586,11 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse(vinylLandBg.useImmersiveHost)
         assertEquals(com.concept.music.ui.viewmodel.PlayerBackgroundStyle.STARLIGHT_NEBULA, vinylLandBg.ambientStyle)
 
-        val landscapeSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt").readText(Charsets.UTF_8)
+        val landscapeSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/LandscapePlayerPage.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("横屏右上角沉浸模式下应允许独立切换背景并显示沉浸微澜胶囊", landscapeSrc.contains("沉浸微澜") && landscapeSrc.contains("onSelectLandscapeImmersiveBackgroundStyle"))
         assertFalse("横屏右上角背景按钮不应再在沉浸模式下隐藏", landscapeSrc.contains("if (coverStyle != CoverStyle.IMMERSIVE)"))
 
-        val npSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readText(Charsets.UTF_8)
+        val npSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("NowPlayingSheet 应基于横竖屏独立封面样式决定黑胶旋转 isActiveStageVinyl", npSrc.contains("val isActiveStageVinyl = if (effectiveLandscape)"))
         assertTrue("NowPlayingSheet 应通过 resolveNowPlayingActiveBackground 解析当前背景宿主", npSrc.contains("resolveNowPlayingActiveBackground("))
 
@@ -606,12 +610,12 @@ class ComprehensiveOptimizationRegressionTest {
         assertTrue("纯白歌词在深绒中段底色上应具备高对比度", androidx.compose.ui.graphics.Color.White.wcagContrastRatio(velvet.midVelvet) >= 10.0f)
         assertTrue("纯白歌词在浅色封面深绒底部上同样应具备高对比度", androidx.compose.ui.graphics.Color.White.wcagContrastRatio(velvet.bottomVelvet) >= 10.0f)
 
-        val immStageSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        val immStageSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("沉浸歌词页应具备镜像高斯模糊封面微雾与抗色带丝绒微粒", immStageSrc.contains("TileMode.MIRROR") && immStageSrc.contains("ImmersiveVelvetGrainCache"))
         assertTrue("沉浸歌词页柔雾云雾动画应严格门控暂停/封面页 0 FPS", immStageSrc.contains("val shouldAnimateMistClouds = !showFullBleedArtwork"))
 
         // 3. 三款动态背景升级（流体极光丝绸折光+轻呼吸 / 律动光晕光学日冕+带尾波纹 / 暗夜星尘银河AGSL+四芒星芒+高频微闪）
-        val bgEngineSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readText(Charsets.UTF_8)
+        val bgEngineSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("流体极光 AGSL 应含丝绸折光褶皱 silkRidge、轻音乐呼吸 uAudio 与 IGN 抗色带", bgEngineSrc.contains("silkRidge") && bgEngineSrc.contains("uniform float2 uAudio;") && bgEngineSrc.contains("ignDither"))
         assertTrue("律动光晕应升级 SCREEN 光学日冕提纯与带内侧拖尾光带的节拍波纹", bgEngineSrc.contains("enableScreenBlend(shaderPool.rhythmGlowStrokePaint") && bgEngineSrc.contains("tailLagPx"))
         assertTrue("暗夜星尘应含银河丝缕星云 AGSL 与预烘焙四芒星芒精灵", bgEngineSrc.contains("class StarlightNebulaAgslRendererApi33") && bgEngineSrc.contains("bakeFourPointStarSprites"))
@@ -668,7 +672,7 @@ class ComprehensiveOptimizationRegressionTest {
             .first { java.io.File(it, "app/src/main/java/com/concept/music/ui/navigation/MainAppScaffold.kt").exists() }
 
         // 1. 沉浸柔雾微澜：零每帧 Brush 分配复用池 + 1/4 降采样镜像模糊 + derivedStateOf 零重组挂载 + 30/24 FPS 稳态节流
-        val immSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readText(Charsets.UTF_8)
+        val immSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/ImmersiveFadeCoverStage.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("沉浸柔雾微澜应使用原生 Shader 复用池 ImmersiveMistVeilDrawPool 实现 Draw-Phase 零分配", immSrc.contains("class ImmersiveMistVeilDrawPool"))
         assertTrue("沉浸背景挂载门控应走 derivedStateOf 消除过渡期 ~50 次重组", immSrc.contains("derivedStateOf { !showFullBleedArtwork || veilProgressState.value > 0.004f }"))
         assertTrue("沉浸全屏封面应在切入歌词/横屏淡出后按需卸载并释放 Offscreen FBO", immSrc.contains("derivedStateOf { showFullBleedArtwork || artworkAlphaState.value > 0.004f }"))
@@ -676,11 +680,11 @@ class ComprehensiveOptimizationRegressionTest {
         assertTrue("沉浸超缓云雾漂移应限帧 30/24 FPS 降低 75% 背景 GPU 过绘", immSrc.contains("explicitMaxFps = if (isPowerSaveMode) 24 else 30"))
 
         // 2. 预热缓存键与沉浸柔雾解码尺寸 100% 对齐，杜绝 400x400 冗余解码
-        val overlaySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readText(Charsets.UTF_8)
+        val overlaySrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("沉浸模式封面预热应写入匹配的 _mist_s 内存缓存键", overlaySrc.contains("\${thumb400}_mist_s\$mistDecodeSize"))
 
         // 3. 动态背景 AGSL 数学化简（去 pow / 去 length 后平方）+ 后台异步精灵烘焙 + Offload 无微顿遥测分层
-        val bgSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readText(Charsets.UTF_8)
+        val bgSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/NowPlayingAmbientBackgroundEngine.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("流体极光 AGSL 应使用代数连乘替代 pow(x, 4.0) 消除超越函数与 0 底数风险", bgSrc.contains("ridgeB2 * ridgeB2") && !bgSrc.contains("pow(max(0.0, 1.0 - abs(foldB))"))
         assertTrue("暗夜星尘 AGSL 应直接计算平方距离 dot(dv0, dv0) 省去 3 次每像素 sqrt", bgSrc.contains("dot(dv0, dv0) / (r0 * r0)"))
         assertTrue("律动光晕与暗夜星尘切歌精灵烘焙应异步下沉 Dispatchers.Default 避免阻塞 120Hz 主线程", bgSrc.contains("ensureRhythmDualSlotPaletteAsync(") && bgSrc.contains("ensureStarlightDualSlotPaletteAsync("))

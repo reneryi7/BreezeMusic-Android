@@ -1055,7 +1055,7 @@ class StabilityPhase1CriticalGuardsTest {
                 writer.write("""{"version":1,"status":"intact"}""")
             }
             assertTrue(target.exists())
-            assertEquals("""{"version":1,"status":"intact"}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"version":1,"status":"intact"}""", target.readModuleSourceText(Charsets.UTF_8))
 
             // 2. 写回调写出半截 JSON 后抛出 RuntimeException：原文件必须完好无损且临时文件已清理
             try {
@@ -1068,7 +1068,7 @@ class StabilityPhase1CriticalGuardsTest {
             } catch (e: IllegalStateException) {
                 assertEquals("simulated write failure", e.message)
             }
-            assertEquals("""{"version":1,"status":"intact"}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"version":1,"status":"intact"}""", target.readModuleSourceText(Charsets.UTF_8))
 
             // 3. 写回调抛出 IOException：原文件同样完好无损
             try {
@@ -1080,13 +1080,13 @@ class StabilityPhase1CriticalGuardsTest {
             } catch (e: IOException) {
                 assertEquals("simulated disk full", e.message)
             }
-            assertEquals("""{"version":1,"status":"intact"}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"version":1,"status":"intact"}""", target.readModuleSourceText(Charsets.UTF_8))
 
             // 4. 后续正常覆盖写入成功且无残留临时文件
             AtomicFilePersistence.writeJsonAtomically(target) { writer ->
                 writer.write("""{"version":3,"status":"updated"}""")
             }
-            assertEquals("""{"version":3,"status":"updated"}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"version":3,"status":"updated"}""", target.readModuleSourceText(Charsets.UTF_8))
             val leftovers = target.parentFile?.listFiles()?.filter { it.name != target.name }.orEmpty()
             assertTrue("原子落盘后不应残留临时/替换文件: $leftovers", leftovers.isEmpty())
         } finally {
@@ -1114,7 +1114,7 @@ class StabilityPhase1CriticalGuardsTest {
                 f.isFile && f.name.startsWith("${target.name}.corrupt.") && f.name.endsWith(".bak")
             }.orEmpty()
             assertEquals("连续 5 次备份后应仅保留最新 3 份 .corrupt.*.bak", 3, retained.size)
-            val retainedContents = retained.map { it.readText(Charsets.UTF_8) }.toSet()
+            val retainedContents = retained.map { it.readModuleSourceText(Charsets.UTF_8) }.toSet()
             assertEquals(
                 setOf("corrupt_payload_3", "corrupt_payload_4", "corrupt_payload_5"),
                 retainedContents

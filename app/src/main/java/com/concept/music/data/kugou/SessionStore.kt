@@ -299,15 +299,8 @@ class EncryptedSessionStore(context: Context) : SessionStore {
         }
     }
 
-    private fun sleepBackoffQuietly(delayMs: Long): Boolean {
-        return try {
-            Thread.sleep(delayMs)
-            true
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
-    }
+    private fun sleepBackoffQuietly(delayMs: Long): Boolean =
+        com.concept.music.util.IpcAndWindowSecurityGuards.sleepBackoffQuietly(delayMs)
 
     @Synchronized
     private fun getLegacySecretKeyV1(): SecretKey? {

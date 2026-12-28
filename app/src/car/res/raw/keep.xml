@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:discard="@drawable/preview_widget_2x2,@drawable/preview_widget_4x1,@drawable/preview_widget_4x4,@layout/widget_preview_2x2,@layout/widget_preview_4x1,@layout/widget_preview_4x4,@xml/breeze_widget_compact_info,@xml/breeze_widget_square_info,@xml/breeze_widget_stage_info" />

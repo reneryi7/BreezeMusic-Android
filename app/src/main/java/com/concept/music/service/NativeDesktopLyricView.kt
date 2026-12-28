@@ -39,27 +39,27 @@ import kotlin.math.sin
  */
 internal class NativeDesktopLyricView(
     context: Context,
-    private val onVerticalDragDelta: (dy: Float, isFinished: Boolean) -> Unit,
-    private val onRequestWindowLayoutUpdate: () -> Unit
+    internal val onVerticalDragDelta: (dy: Float, isFinished: Boolean) -> Unit,
+    internal val onRequestWindowLayoutUpdate: () -> Unit
 ) : View(context) {
-    private val d = resources.displayMetrics.density
-    private val sp = resources.displayMetrics.scaledDensity
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    internal val d = resources.displayMetrics.density
+    internal val sp = resources.displayMetrics.scaledDensity
+    internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private var showHud = false
-    private var showSettingsPanel = false
+    internal var showHud = false
+    internal var showSettingsPanel = false
 
     // 平滑动画进度 (0f..1f)
-    private var hudRevealProgress = 0f
-    private var settingsExpandProgress = 0f
+    internal var hudRevealProgress = 0f
+    internal var settingsExpandProgress = 0f
 
-    private val frameTickRunnable = Runnable {
+    internal val frameTickRunnable = Runnable {
         if (isAttachedToWindow) {
             invalidate()
         }
     }
 
-    private val hudAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+    internal val hudAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 220L
         interpolator = DecelerateInterpolator()
         addUpdateListener { anim ->
@@ -69,7 +69,7 @@ internal class NativeDesktopLyricView(
         }
     }
 
-    private val settingsAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+    internal val settingsAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 260L
         interpolator = DecelerateInterpolator()
         addUpdateListener { anim ->
@@ -81,106 +81,106 @@ internal class NativeDesktopLyricView(
         }
     }
 
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var lastRawY = 0f
-    private var isDragging = false
-    private var isDraggingFontSlider = false
+    internal var downRawX = 0f
+    internal var downRawY = 0f
+    internal var lastRawY = 0f
+    internal var isDragging = false
+    internal var isDraggingFontSlider = false
 
-    private val glassBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glassAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val glassBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val glassAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * d
     }
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 0.7f * d
     }
-    private val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+    internal val mainTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
         isFakeBoldText = true
     }
-    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         pathEffect = CornerPathEffect(2.6f * d)
     }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xE6FFFFFF.toInt()
         textSize = 12f * sp
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val swatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val swatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
     // 预缓存毛玻璃 HUD 与逐字流光 LinearGradient + Matrix，消除 60fps 悬浮窗渲染每帧对象分配
-    private var cachedGlassW = -1f
-    private var cachedGlassBottom = -1f
-    private var cachedGlassBaseAlphaTop = -1
-    private var cachedGlassBaseShader: LinearGradient? = null
+    internal var cachedGlassW = -1f
+    internal var cachedGlassBottom = -1f
+    internal var cachedGlassBaseAlphaTop = -1
+    internal var cachedGlassBaseShader: LinearGradient? = null
 
-    private var cachedAccentLeft = -1f
-    private var cachedAccentRight = -1f
-    private var cachedAccentGlowAlpha = -1
-    private var cachedAccentStartColor = 0
-    private var cachedAccentEndColor = 0
-    private var cachedGlassAccentShader: LinearGradient? = null
+    internal var cachedAccentLeft = -1f
+    internal var cachedAccentRight = -1f
+    internal var cachedAccentGlowAlpha = -1
+    internal var cachedAccentStartColor = 0
+    internal var cachedAccentEndColor = 0
+    internal var cachedGlassAccentShader: LinearGradient? = null
 
-    private var cachedRimBottom = -1f
-    private var cachedRimAlphaWhite = -1
-    private var cachedRimStartColor = 0
-    private var cachedGlassRimShader: LinearGradient? = null
+    internal var cachedRimBottom = -1f
+    internal var cachedRimAlphaWhite = -1
+    internal var cachedRimStartColor = 0
+    internal var cachedGlassRimShader: LinearGradient? = null
 
-    private val karaokeGradientPool = com.concept.music.ui.lyric.KaraokeGradientPool()
-    private val desktopGlowTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+    internal val karaokeGradientPool = com.concept.music.ui.lyric.KaraokeGradientPool()
+    internal val desktopGlowTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
         isFakeBoldText = true
         textAlign = Paint.Align.LEFT
     }
 
     // 播放页同款 420ms 句间平滑过渡、420ms 主题切色插值、指数时间追赶与 4.65 rad/s 间奏呼吸态
-    private var lastSongIdForMotion: String? = null
-    private var smoothedLivePosMs: Long = -1L
-    private var lastDrawNanos: Long = 0L
+    internal var lastSongIdForMotion: String? = null
+    internal var smoothedLivePosMs: Long = -1L
+    internal var lastDrawNanos: Long = 0L
 
-    private var activeTransitionKey: String = ""
-    private var activeTransitionLineIdx: Int = -1
-    private var activeTransitionPlan: DesktopLyricLayoutPlan? = null
-    private var prevTransitionPlan: DesktopLyricLayoutPlan? = null
-    private var prevTransitionLineIdx: Int = -1
-    private var lineTransitionStartMs: Long = 0L
-    private var lineTransitionIsPromote: Boolean = false
-    private var lineTransitionDirection: Int = 1 // +1 向上滑入（顺序下行），-1 向下滑入（回拖）
+    internal var activeTransitionKey: String = ""
+    internal var activeTransitionLineIdx: Int = -1
+    internal var activeTransitionPlan: DesktopLyricLayoutPlan? = null
+    internal var prevTransitionPlan: DesktopLyricLayoutPlan? = null
+    internal var prevTransitionLineIdx: Int = -1
+    internal var lineTransitionStartMs: Long = 0L
+    internal var lineTransitionIsPromote: Boolean = false
+    internal var lineTransitionDirection: Int = 1 // +1 向上滑入（顺序下行），-1 向下滑入（回拖）
 
-    private var colorAnimInitialized: Boolean = false
-    private var colorAnimFromStart: Int = 0
-    private var colorAnimFromEnd: Int = 0
-    private var colorAnimTargetStart: Int = 0
-    private var colorAnimTargetEnd: Int = 0
-    private var colorAnimStartMs: Long = 0L
+    internal var colorAnimInitialized: Boolean = false
+    internal var colorAnimFromStart: Int = 0
+    internal var colorAnimFromEnd: Int = 0
+    internal var colorAnimTargetStart: Int = 0
+    internal var colorAnimTargetEnd: Int = 0
+    internal var colorAnimStartMs: Long = 0L
 
-    private var interludeBreathPhaseRad: Double = 0.0
-    private var interludeBreathAmp: Float = 0f
-    private var cachedDotPrimary: Int = 0
-    private var cachedDotSecondary: Int = 0
-    private var cachedDotInactive: Int = 0
-    private var cachedDotBodies: Array<LinearGradient>? = null
-    private var cachedDotHalos: Array<RadialGradient>? = null
-    private val dotBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dotShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dotShaderMatrix = Matrix()
+    internal var interludeBreathPhaseRad: Double = 0.0
+    internal var interludeBreathAmp: Float = 0f
+    internal var cachedDotPrimary: Int = 0
+    internal var cachedDotSecondary: Int = 0
+    internal var cachedDotInactive: Int = 0
+    internal var cachedDotBodies: Array<LinearGradient>? = null
+    internal var cachedDotHalos: Array<RadialGradient>? = null
+    internal val dotBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val dotShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    internal val dotShaderMatrix = Matrix()
 
-    private var cachedReducedMotionCheckMs: Long = 0L
-    private var cachedReducedMotion: Boolean = false
+    internal var cachedReducedMotionCheckMs: Long = 0L
+    internal var cachedReducedMotion: Boolean = false
 
-    private fun isReducedMotionEnabled(nowMs: Long): Boolean {
+    internal fun isReducedMotionEnabled(nowMs: Long): Boolean {
         if (nowMs - cachedReducedMotionCheckMs > 1_500L) {
             cachedReducedMotionCheckMs = nowMs
             cachedReducedMotion = runCatching {
@@ -191,20 +191,20 @@ internal class NativeDesktopLyricView(
     }
 
     // 预缓存 6 颗色球 LinearGradient，消除展开设置面板时每帧新建 6 个 Shader 对象
-    private var cachedSwatchStartLeft = -1f
-    private var cachedSwatchStep = -1f
-    private var cachedSwatchRowCy = -1f
-    private var cachedSwatchAlphaInt = -1
-    private var cachedSwatchCoverHex = 0L
-    private var cachedSwatchShaders: Array<LinearGradient?>? = null
+    internal var cachedSwatchStartLeft = -1f
+    internal var cachedSwatchStep = -1f
+    internal var cachedSwatchRowCy = -1f
+    internal var cachedSwatchAlphaInt = -1
+    internal var cachedSwatchCoverHex = 0L
+    internal var cachedSwatchShaders: Array<LinearGradient?>? = null
 
-    private fun scaleArgbAlpha(color: Int, factor: Float): Int {
+    internal fun scaleArgbAlpha(color: Int, factor: Float): Int {
         val baseA = (color ushr 24) and 0xFF
         val outA = (baseA * factor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
         return (outA shl 24) or (color and 0x00FFFFFF)
     }
 
-    private fun ensureInterludeDotShaders(primary: Int, secondary: Int, inactive: Int) {
+    internal fun ensureInterludeDotShaders(primary: Int, secondary: Int, inactive: Int) {
         if (cachedDotBodies != null &&
             cachedDotPrimary == primary &&
             cachedDotSecondary == secondary &&
@@ -238,36 +238,36 @@ internal class NativeDesktopLyricView(
         }
     }
 
-    private val glassRect = RectF()
-    private val tempRect = RectF()
-    private val tempPath = Path()
-    private class HitRegionSlot(
+    internal val glassRect = RectF()
+    internal val tempRect = RectF()
+    internal val tempPath = Path()
+    internal class HitRegionSlot(
         val rect: RectF = RectF(),
         var action: Int = HIT_NONE,
         var colorScheme: DesktopLyricColorScheme? = null
     )
 
     companion object {
-        private const val HIT_NONE = 0
-        private const val HIT_LOCK = 1
-        private const val HIT_PLAY_MODE = 2
-        private const val HIT_PREV = 3
-        private const val HIT_PLAY_PAUSE = 4
-        private const val HIT_NEXT = 5
-        private const val HIT_SETTINGS = 6
-        private const val HIT_CLOSE = 7
-        private const val HIT_COLOR_SCHEME = 8
-        private const val HIT_FONT_MINUS = 9
-        private const val HIT_FONT_PLUS = 10
+        internal const val HIT_NONE = 0
+        internal const val HIT_LOCK = 1
+        internal const val HIT_PLAY_MODE = 2
+        internal const val HIT_PREV = 3
+        internal const val HIT_PLAY_PAUSE = 4
+        internal const val HIT_NEXT = 5
+        internal const val HIT_SETTINGS = 6
+        internal const val HIT_CLOSE = 7
+        internal const val HIT_COLOR_SCHEME = 8
+        internal const val HIT_FONT_MINUS = 9
+        internal const val HIT_FONT_PLUS = 10
     }
 
-    private val hitRegionPool = Array(18) { HitRegionSlot() }
-    private var hitRegionCount = 0
-    private var fontSliderTrackRect = RectF()
-    private var cachedFontSizeLabelInt: Int = -1
-    private var cachedFontSizeLabelText: String = ""
+    internal val hitRegionPool = Array(18) { HitRegionSlot() }
+    internal var hitRegionCount = 0
+    internal var fontSliderTrackRect = RectF()
+    internal var cachedFontSizeLabelInt: Int = -1
+    internal var cachedFontSizeLabelText: String = ""
 
-    private fun recordHitRegion(
+    internal fun recordHitRegion(
         left: Float,
         top: Float,
         right: Float,
@@ -282,7 +282,7 @@ internal class NativeDesktopLyricView(
         slot.colorScheme = colorScheme
     }
 
-    private fun dispatchHitAction(slot: HitRegionSlot) {
+    internal fun dispatchHitAction(slot: HitRegionSlot) {
         when (slot.action) {
             HIT_LOCK -> {
                 setSettingsPanelVisible(false)
@@ -364,17 +364,17 @@ internal class NativeDesktopLyricView(
     }
 
     // 固定几何尺寸参数：顶部控制栏预留高度恒定不变，确保点击唤醒控件时歌词绝不下移
-    private val topHudHeightPx: Float
+    internal val topHudHeightPx: Float
         get() = 46f * d
 
-    private val settingsPanelFullHeightPx: Float
+    internal val settingsPanelFullHeightPx: Float
         get() = 86f * d
 
-    private fun singleRowSlotHeightPx(fontSizeSp: Float): Float {
+    internal fun singleRowSlotHeightPx(fontSizeSp: Float): Float {
         return (fontSizeSp * sp * 1.44f).coerceAtLeast(24f * d)
     }
 
-    private fun fixedThreeLineZoneHeightPx(fontSizeSp: Float): Float {
+    internal fun fixedThreeLineZoneHeightPx(fontSizeSp: Float): Float {
         return singleRowSlotHeightPx(fontSizeSp) * 3f + 8f * d
     }
 
@@ -383,7 +383,7 @@ internal class NativeDesktopLyricView(
         setHudVisible(false)
     }
 
-    private fun setHudVisible(visible: Boolean) {
+    internal fun setHudVisible(visible: Boolean) {
         if (showHud == visible) return
         showHud = visible
         if (!visible && showSettingsPanel) {
@@ -394,7 +394,7 @@ internal class NativeDesktopLyricView(
         hudAnimator.start()
     }
 
-    private fun setSettingsPanelVisible(visible: Boolean) {
+    internal fun setSettingsPanelVisible(visible: Boolean) {
         if (showSettingsPanel == visible) return
         showSettingsPanel = visible
         settingsAnimator.cancel()
@@ -402,8 +402,8 @@ internal class NativeDesktopLyricView(
         settingsAnimator.start()
     }
 
-    private var lastLayoutFontSize = -1f
-    private var lastLayoutLocked: Boolean? = null
+    internal var lastLayoutFontSize = -1f
+    internal var lastLayoutLocked: Boolean? = null
 
     fun onPlaybackUpdated() {
         if (!isAttachedToWindow) return
@@ -972,15 +972,15 @@ internal class NativeDesktopLyricView(
         }
     }
 
-    private var cachedPlanCurrentLine: LyricLine? = null
-    private var cachedPlanNextLine: LyricLine? = null
-    private var cachedPlanFallbackTitle: String = ""
-    private var cachedPlanShowTranslation: Boolean = true
-    private var cachedPlanMaxUnits: Float = -1f
-    private var cachedPlanSlotH: Float = -1f
-    private var cachedLayoutPlan: DesktopLyricLayoutPlan? = null
+    internal var cachedPlanCurrentLine: LyricLine? = null
+    internal var cachedPlanNextLine: LyricLine? = null
+    internal var cachedPlanFallbackTitle: String = ""
+    internal var cachedPlanShowTranslation: Boolean = true
+    internal var cachedPlanMaxUnits: Float = -1f
+    internal var cachedPlanSlotH: Float = -1f
+    internal var cachedLayoutPlan: DesktopLyricLayoutPlan? = null
 
-    private fun obtainCachedLayoutPlan(
+    internal fun obtainCachedLayoutPlan(
         currentLine: LyricLine?,
         nextLine: LyricLine?,
         fallbackTitle: String,
@@ -1020,7 +1020,7 @@ internal class NativeDesktopLyricView(
     /**
      * 绘制与独立歌词页 100% 统一的 KRC 逐字流光 + 量化辉光 + 弹性波浪上抬行（行级独立缓存，零每帧重建与零离屏 FBO）
      */
-    private fun drawUnifiedAnimatedLyricRow(
+    internal fun drawUnifiedAnimatedLyricRow(
         canvas: Canvas,
         row: DesktopLyricRenderRow,
         posMs: Long,
@@ -1281,7 +1281,7 @@ internal class NativeDesktopLyricView(
      * - 共享 `evaluateInterludeDotState()` C1 连续模型 + 外推双色 `LinearGradient` + `RadialGradient` 柔光晕；
      * - 4.65 rad/s 无界连续呼吸波 + 垂直轻盈悬浮位移 + 暂停指数阻尼。
      */
-    private fun drawInterludeBreathingDots(
+    internal fun drawInterludeBreathingDots(
         canvas: Canvas,
         centerX: Float,
         centerY: Float,
@@ -1355,419 +1355,6 @@ internal class NativeDesktopLyricView(
             canvas.drawCircle(cx, cy, r, dotBodyPaint)
         }
         dotShadowPaint.clearShadowLayer()
-    }
-
-    private fun ellipsizeToWidth(text: String, paint: Paint, maxWidth: Float): String {
-        if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
-        val ellipsisW = paint.measureText("…")
-        val targetW = (maxWidth - ellipsisW).coerceAtLeast(1f)
-        var fitChars = paint.breakText(text, true, targetW, null).coerceAtLeast(1)
-        if (fitChars < text.length && Character.isHighSurrogate(text[fitChars - 1])) {
-            fitChars = (fitChars - 1).coerceAtLeast(0)
-        }
-        return if (fitChars >= text.length) text else text.substring(0, fitChars) + "…"
-    }
-
-    /**
-     * 顶部 7 键无边框、圆润饱满矢量控制栏：
-     * 从左到右依次为：
-     * - 左上角：锁定 (Lock)、播放顺序 (PlayMode)
-     * - 正中央：上一首 (Prev)、暂停/播放 (Play/Pause)、下一首 (Next)
-     * - 右上角：设置 (Settings)、关闭 (X)
-     */
-    private fun drawTopPlumpControlBar(
-        canvas: Canvas,
-        leftBound: Float,
-        rightBound: Float,
-        topY: Float,
-        barHeight: Float,
-        alpha: Float,
-        accentColor: Int
-    ) {
-        val cy = topY + barHeight / 2f
-        val centerX = (leftBound + rightBound) / 2f
-        val whiteColor = ((alpha * 242).roundToInt().coerceIn(0, 255) shl 24) or 0xFFFFFF
-        val activeColor = ((alpha * 255).roundToInt().coerceIn(0, 255) shl 24) or (accentColor and 0x00FFFFFF)
-        val goldColor = ((alpha * 255).roundToInt().coerceIn(0, 255) shl 24) or 0xFFD166
-
-        val lockCx = leftBound + 26f * d
-        val modeCx = leftBound + 62f * d
-        val prevCx = centerX - 44f * d
-        val playCx = centerX
-        val nextCx = centerX + 44f * d
-        val settingsCx = rightBound - 62f * d
-        val closeCx = rightBound - 26f * d
-        val hitR = 18f * d
-
-        // 1. 锁定按钮（左上角第 1 个：圆润饱满挂锁，无边框）
-        drawPlumpLockIcon(canvas, lockCx, cy, 18f * d, goldColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(lockCx - hitR, cy - hitR, lockCx + hitR, cy + hitR, HIT_LOCK)
-        }
-
-        // 2. 播放顺序按钮（左上角第 2 个：列表循环 / 单曲循环 / 随机播放，圆润双弧箭头，无边框）
-        val modeColor = if (SystemLyricBridge.playModeSnapshot == PlayMode.REPEAT_ALL) whiteColor else activeColor
-        drawPlumpPlayModeIcon(canvas, modeCx, cy, 19f * d, SystemLyricBridge.playModeSnapshot, modeColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(modeCx - hitR, cy - hitR, modeCx + hitR, cy + hitR, HIT_PLAY_MODE)
-        }
-
-        // 3. 上一首（居中左：圆润大圆角三角 + 圆角竖柱，无边框）
-        drawPlumpSkipIcon(canvas, prevCx, cy, 19f * d, isNext = false, color = whiteColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(prevCx - hitR, cy - hitR, prevCx + hitR, cy + hitR, HIT_PREV)
-        }
-
-        // 4. 暂停/播放（正中：饱满圆润大号播放三角 / 双圆角胶囊暂停柱，无边框）
-        drawPlumpPlayPauseIcon(
-            canvas = canvas,
-            cx = playCx,
-            cy = cy,
-            sizePx = 23f * d,
-            isPlaying = SystemLyricBridge.isPlayingSnapshot,
-            color = activeColor
-        )
-        if (alpha > 0.5f) {
-            recordHitRegion(playCx - hitR * 1.15f, cy - hitR, playCx + hitR * 1.15f, cy + hitR, HIT_PLAY_PAUSE)
-        }
-
-        // 5. 下一首（居中右：圆润大圆角三角 + 圆角竖柱，无边框）
-        drawPlumpSkipIcon(canvas, nextCx, cy, 19f * d, isNext = true, color = whiteColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(nextCx - hitR, cy - hitR, nextCx + hitR, cy + hitR, HIT_NEXT)
-        }
-
-        // 6. 设置（右上角左：圆润饱满双轨圆头滑块图标，展开设置时高亮主题色，无边框）
-        val settingsColor = if (showSettingsPanel) activeColor else whiteColor
-        drawPlumpSettingsIcon(canvas, settingsCx, cy, 19f * d, settingsColor, activeColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(settingsCx - hitR, cy - hitR, settingsCx + hitR, cy + hitR, HIT_SETTINGS)
-        }
-
-        // 7. 关闭 X（右上角右：圆润饱满粗圆头交叉图标，无边框）
-        drawPlumpCloseIcon(canvas, closeCx, cy, 16f * d, whiteColor)
-        if (alpha > 0.5f) {
-            recordHitRegion(closeCx - hitR, cy - hitR, closeCx + hitR, cy + hitR, HIT_CLOSE)
-        }
-    }
-
-    private fun drawPlumpLockIcon(canvas: Canvas, cx: Float, cy: Float, size: Float, color: Int) {
-        val bw = size * 0.66f
-        val bh = size * 0.50f
-        iconFillPaint.color = color
-        tempRect.set(cx - bw / 2f, cy - size * 0.04f, cx + bw / 2f, cy - size * 0.04f + bh)
-        canvas.drawRoundRect(tempRect, 3.2f * d, 3.2f * d, iconFillPaint)
-
-        iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 2.2f * d
-        val shackleW = size * 0.42f
-        tempRect.set(cx - shackleW / 2f, cy - size * 0.44f, cx + shackleW / 2f, cy + size * 0.06f)
-        canvas.drawArc(tempRect, 180f, 180f, false, iconStrokePaint)
-    }
-
-    private fun drawPlumpPlayModeIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        size: Float,
-        mode: PlayMode,
-        color: Int
-    ) {
-        iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 2.2f * d
-        val r = size * 0.38f
-        when (mode) {
-            PlayMode.REPEAT_ALL, PlayMode.REPEAT_ONE -> {
-                tempRect.set(cx - r, cy - r, cx + r, cy + r)
-                canvas.drawArc(tempRect, -155f, 130f, false, iconStrokePaint)
-                canvas.drawArc(tempRect, 25f, 130f, false, iconStrokePaint)
-
-                val tipTopX = cx + r * 0.78f
-                val tipTopY = cy - r * 0.52f
-                canvas.drawLine(tipTopX, tipTopY, tipTopX - 3.6f * d, tipTopY - 0.8f * d, iconStrokePaint)
-                canvas.drawLine(tipTopX, tipTopY, tipTopX - 0.8f * d, tipTopY + 3.6f * d, iconStrokePaint)
-
-                val tipBotX = cx - r * 0.78f
-                val tipBotY = cy + r * 0.52f
-                canvas.drawLine(tipBotX, tipBotY, tipBotX + 3.6f * d, tipBotY + 0.8f * d, iconStrokePaint)
-                canvas.drawLine(tipBotX, tipBotY, tipBotX + 0.8f * d, tipBotY - 3.6f * d, iconStrokePaint)
-
-                if (mode == PlayMode.REPEAT_ONE) {
-                    canvas.drawLine(cx, cy - r * 0.42f, cx, cy + r * 0.42f, iconStrokePaint)
-                }
-            }
-            PlayMode.SHUFFLE -> {
-                val leftX = cx - r
-                val rightX = cx + r
-                val topY = cy - r * 0.55f
-                val botY = cy + r * 0.55f
-                tempPath.reset()
-                tempPath.moveTo(leftX, topY)
-                tempPath.cubicTo(cx - r * 0.1f, topY, cx + r * 0.1f, botY, rightX, botY)
-                canvas.drawPath(tempPath, iconStrokePaint)
-
-                tempPath.reset()
-                tempPath.moveTo(leftX, botY)
-                tempPath.cubicTo(cx - r * 0.1f, botY, cx + r * 0.1f, topY, rightX, topY)
-                canvas.drawPath(tempPath, iconStrokePaint)
-
-                canvas.drawLine(rightX, topY, rightX - 3.2f * d, topY - 2.6f * d, iconStrokePaint)
-                canvas.drawLine(rightX, topY, rightX - 3.2f * d, topY + 2.6f * d, iconStrokePaint)
-                canvas.drawLine(rightX, botY, rightX - 3.2f * d, botY - 2.6f * d, iconStrokePaint)
-                canvas.drawLine(rightX, botY, rightX - 3.2f * d, botY + 2.6f * d, iconStrokePaint)
-            }
-        }
-    }
-
-    private fun drawPlumpSkipIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        size: Float,
-        isNext: Boolean,
-        color: Int
-    ) {
-        iconFillPaint.color = color
-        val barW = size * 0.16f
-        val barH = size * 0.66f
-        val triH = size * 0.68f
-        val triW = size * 0.54f
-
-        if (isNext) {
-            tempPath.reset()
-            tempPath.moveTo(cx - size * 0.34f, cy - triH / 2f)
-            tempPath.lineTo(cx - size * 0.34f + triW, cy)
-            tempPath.lineTo(cx - size * 0.34f, cy + triH / 2f)
-            tempPath.close()
-            canvas.drawPath(tempPath, iconFillPaint)
-
-            tempRect.set(cx + size * 0.22f, cy - barH / 2f, cx + size * 0.22f + barW, cy + barH / 2f)
-            canvas.drawRoundRect(tempRect, barW / 2f, barW / 2f, iconFillPaint)
-        } else {
-            tempPath.reset()
-            tempPath.moveTo(cx + size * 0.34f, cy - triH / 2f)
-            tempPath.lineTo(cx + size * 0.34f - triW, cy)
-            tempPath.lineTo(cx + size * 0.34f, cy + triH / 2f)
-            tempPath.close()
-            canvas.drawPath(tempPath, iconFillPaint)
-
-            tempRect.set(cx - size * 0.22f - barW, cy - barH / 2f, cx - size * 0.22f, cy + barH / 2f)
-            canvas.drawRoundRect(tempRect, barW / 2f, barW / 2f, iconFillPaint)
-        }
-    }
-
-    private fun drawPlumpPlayPauseIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        sizePx: Float,
-        isPlaying: Boolean,
-        color: Int
-    ) {
-        iconFillPaint.color = color
-        if (isPlaying) {
-            val barW = sizePx * 0.24f
-            val barH = sizePx * 0.72f
-            val gap = sizePx * 0.18f
-            tempRect.set(cx - gap / 2f - barW, cy - barH / 2f, cx - gap / 2f, cy + barH / 2f)
-            canvas.drawRoundRect(tempRect, barW / 2f, barW / 2f, iconFillPaint)
-            tempRect.set(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f)
-            canvas.drawRoundRect(tempRect, barW / 2f, barW / 2f, iconFillPaint)
-        } else {
-            val triW = sizePx * 0.68f
-            val triH = sizePx * 0.76f
-            val left = cx - triW * 0.42f
-            tempPath.reset()
-            tempPath.moveTo(left, cy - triH / 2f)
-            tempPath.lineTo(left + triW, cy)
-            tempPath.lineTo(left, cy + triH / 2f)
-            tempPath.close()
-            canvas.drawPath(tempPath, iconFillPaint)
-        }
-    }
-
-    private fun drawPlumpSettingsIcon(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        size: Float,
-        color: Int,
-        knobAccentColor: Int
-    ) {
-        iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 2.2f * d
-        val halfW = size * 0.40f
-        val topY = cy - size * 0.20f
-        val botY = cy + size * 0.20f
-        canvas.drawLine(cx - halfW, topY, cx + halfW, topY, iconStrokePaint)
-        canvas.drawLine(cx - halfW, botY, cx + halfW, botY, iconStrokePaint)
-
-        swatchPaint.color = knobAccentColor
-        canvas.drawCircle(cx + halfW * 0.35f, topY, 3.1f * d, swatchPaint)
-        swatchPaint.color = color
-        canvas.drawCircle(cx - halfW * 0.35f, botY, 3.1f * d, swatchPaint)
-    }
-
-    private fun drawPlumpCloseIcon(canvas: Canvas, cx: Float, cy: Float, size: Float, color: Int) {
-        iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 2.3f * d
-        val r = size * 0.34f
-        canvas.drawLine(cx - r, cy - r, cx + r, cy + r, iconStrokePaint)
-        canvas.drawLine(cx + r, cy - r, cx - r, cy + r, iconStrokePaint)
-    }
-
-    /**
-     * 底部平滑展开设置面板（仅保留「歌词颜色」与「歌词字号」两个设置项）
-     */
-    private fun drawExpandableSettingsPanel(
-        canvas: Canvas,
-        leftBound: Float,
-        rightBound: Float,
-        topY: Float,
-        alpha: Float,
-        accentColor: Int,
-        state: SystemLyricState
-    ) {
-        val alphaInt = (alpha * 255).roundToInt().coerceIn(0, 255)
-        dividerPaint.color = ((alpha * 32).roundToInt() shl 24) or 0xFFFFFF
-        canvas.drawLine(leftBound + 18f * d, topY, rightBound - 18f * d, topY, dividerPaint)
-
-        val padX = leftBound + 18f * d
-        val contentRight = rightBound - 18f * d
-        labelPaint.color = ((alpha * 215).roundToInt() shl 24) or 0xFFFFFF
-        labelPaint.textSize = 11.5f * sp
-
-        // 第一行：歌词颜色（圆润饱满色球）
-        val row1Cy = topY + 23f * d
-        canvas.drawText("颜色", padX, row1Cy + 4f * d, labelPaint)
-
-        val schemes = DesktopLyricColorScheme.entries
-        val swatchStartLeft = padX + 42f * d
-        val swatchAvailableW = (contentRight - swatchStartLeft).coerceAtLeast(140f * d)
-        val swatchStep = swatchAvailableW / schemes.size.toFloat()
-        val swatchR = 9.5f * d
-        var dynamicHexSig = 17L
-        for (item in schemes) {
-            dynamicHexSig = dynamicHexSig * 31L + state.swatchStartHex(item)
-            dynamicHexSig = dynamicHexSig * 31L + state.swatchEndHex(item)
-        }
-        val shaders = if (cachedSwatchShaders != null &&
-            cachedSwatchShaders!!.size == schemes.size &&
-            abs(cachedSwatchStartLeft - swatchStartLeft) < 0.5f &&
-            abs(cachedSwatchStep - swatchStep) < 0.5f &&
-            abs(cachedSwatchRowCy - row1Cy) < 0.5f &&
-            cachedSwatchAlphaInt == alphaInt &&
-            cachedSwatchCoverHex == dynamicHexSig
-        ) {
-            cachedSwatchShaders!!
-        } else {
-            Array<LinearGradient?>(schemes.size) { idx ->
-                val item = schemes[idx]
-                val scx = swatchStartLeft + swatchStep * (idx + 0.5f)
-                val cStart = (alphaInt shl 24) or (state.swatchStartHex(item).toInt() and 0x00FFFFFF)
-                val cEnd = (alphaInt shl 24) or (state.swatchEndHex(item).toInt() and 0x00FFFFFF)
-                LinearGradient(
-                    scx - swatchR, row1Cy - swatchR, scx + swatchR, row1Cy + swatchR,
-                    cStart, cEnd, Shader.TileMode.CLAMP
-                )
-            }.also {
-                cachedSwatchStartLeft = swatchStartLeft
-                cachedSwatchStep = swatchStep
-                cachedSwatchRowCy = row1Cy
-                cachedSwatchAlphaInt = alphaInt
-                cachedSwatchCoverHex = dynamicHexSig
-                cachedSwatchShaders = it
-            }
-        }
-
-        schemes.forEachIndexed { idx, item ->
-            val scx = swatchStartLeft + swatchStep * (idx + 0.5f)
-            val selected = state.desktopColorScheme == item
-
-            if (selected) {
-                iconStrokePaint.color = ((alpha * 235).roundToInt() shl 24) or 0xFFFFFF
-                iconStrokePaint.strokeWidth = 1.8f * d
-                canvas.drawCircle(scx, row1Cy, swatchR + 3.2f * d, iconStrokePaint)
-            }
-
-            swatchPaint.shader = shaders[idx]
-            canvas.drawCircle(scx, row1Cy, swatchR, swatchPaint)
-            swatchPaint.shader = null
-
-            if (selected) {
-                swatchPaint.color = (alphaInt shl 24) or 0xFFFFFF
-                canvas.drawCircle(scx, row1Cy, 3.0f * d, swatchPaint)
-            }
-
-            if (alpha > 0.5f) {
-                recordHitRegion(
-                    scx - 16f * d, row1Cy - 15f * d, scx + 16f * d, row1Cy + 15f * d,
-                    HIT_COLOR_SCHEME, item
-                )
-            }
-        }
-
-        // 第二行：歌词字号（圆润无框 A- / 平滑进度条 / 字号读数 / A+）
-        val row2Cy = topY + 62f * d
-        canvas.drawText("字号", padX, row2Cy + 4f * d, labelPaint)
-
-        val minusCx = padX + 54f * d
-        val plusCx = contentRight - 14f * d
-        val sizeInt = state.desktopFontSize.roundToInt()
-        if (sizeInt != cachedFontSizeLabelInt) {
-            cachedFontSizeLabelInt = sizeInt
-            cachedFontSizeLabelText = "${sizeInt}sp"
-        }
-        val sizeValueText = cachedFontSizeLabelText
-        labelPaint.color = (alphaInt shl 24) or (accentColor and 0x00FFFFFF)
-        val valTextW = labelPaint.measureText(sizeValueText)
-        val valTextX = plusCx - 24f * d - valTextW
-
-        labelPaint.color = ((alpha * 240).roundToInt() shl 24) or 0xFFFFFF
-        labelPaint.textSize = 13f * sp
-        canvas.drawText("A-", minusCx - 8f * d, row2Cy + 4.5f * d, labelPaint)
-        canvas.drawText("A+", plusCx - 8f * d, row2Cy + 4.5f * d, labelPaint)
-
-        labelPaint.color = (alphaInt shl 24) or (accentColor and 0x00FFFFFF)
-        labelPaint.textSize = 11.5f * sp
-        canvas.drawText(sizeValueText, valTextX, row2Cy + 4f * d, labelPaint)
-
-        val trackLeft = minusCx + 16f * d
-        val trackRight = (valTextX - 12f * d).coerceAtLeast(trackLeft + 48f * d)
-        val trackH = 5f * d
-        fontSliderTrackRect.set(trackLeft, row2Cy - 14f * d, trackRight, row2Cy + 14f * d)
-
-        // 轨道底色
-        swatchPaint.color = ((alpha * 54).roundToInt() shl 24) or 0xFFFFFF
-        tempRect.set(trackLeft, row2Cy - trackH / 2f, trackRight, row2Cy + trackH / 2f)
-        canvas.drawRoundRect(tempRect, trackH / 2f, trackH / 2f, swatchPaint)
-
-        // 激活进度与圆润滑块
-        val frac = ((state.desktopFontSize - 15f) / (26f - 15f)).coerceIn(0f, 1f)
-        val activeRight = trackLeft + (trackRight - trackLeft) * frac
-        swatchPaint.color = (alphaInt shl 24) or (accentColor and 0x00FFFFFF)
-        tempRect.set(trackLeft, row2Cy - trackH / 2f, activeRight, row2Cy + trackH / 2f)
-        canvas.drawRoundRect(tempRect, trackH / 2f, trackH / 2f, swatchPaint)
-
-        swatchPaint.color = (alphaInt shl 24) or 0xFFFFFF
-        canvas.drawCircle(activeRight, row2Cy, 6.5f * d, swatchPaint)
-        swatchPaint.color = (alphaInt shl 24) or (accentColor and 0x00FFFFFF)
-        canvas.drawCircle(activeRight, row2Cy, 3.5f * d, swatchPaint)
-
-        if (alpha > 0.5f) {
-            recordHitRegion(minusCx - 18f * d, row2Cy - 16f * d, minusCx + 14f * d, row2Cy + 16f * d, HIT_FONT_MINUS)
-            recordHitRegion(plusCx - 14f * d, row2Cy - 16f * d, plusCx + 18f * d, row2Cy + 16f * d, HIT_FONT_PLUS)
-        }
-    }
-
-    private fun updateFontSizeFromTouchX(touchX: Float) {
-        if (fontSliderTrackRect.isEmpty) return
-        val w = (fontSliderTrackRect.width()).coerceAtLeast(1f)
-        val frac = ((touchX - fontSliderTrackRect.left) / w).coerceIn(0f, 1f)
-        val rawSize = 15f + frac * (26f - 15f)
-        val stepped = (rawSize * 2f).roundToInt() / 2f
-        if (abs(stepped - SystemLyricBridge.state.value.desktopFontSize) < 0.05f) return
-        SystemLyricBridge.setDesktopFontSize(stepped)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

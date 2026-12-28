@@ -89,7 +89,7 @@ suspend fun MusicApiRepository.deleteComment(
     resp.success || (resp.body.entrySet().isEmpty() && resp.httpCode in 200..299)
 }
 
-private fun isResourceLevel1PreviewCandidate(rootCmt: SongComment, reply: SongComment): Boolean {
+internal fun isResourceLevel1PreviewCandidate(rootCmt: SongComment, reply: SongComment): Boolean {
     if (reply.replyChainHops.isNotEmpty()) return false
     val targetId = reply.replyTargetCommentId?.trim().orEmpty()
     if (targetId.isNotBlank() && targetId != "0" && targetId != rootCmt.id) return false

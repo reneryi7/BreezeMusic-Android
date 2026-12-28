@@ -43,8 +43,8 @@ import kotlin.random.Random
  */
 class PersonalRecommendationEngine {
 
-    private val batchCursor = AtomicInteger(0)
-    private val reasonBySongKey = BoundedLruCache<String, String>(320)
+    internal val batchCursor = AtomicInteger(0)
+    internal val reasonBySongKey = BoundedLruCache<String, String>(320)
 
     fun reasonForSong(song: Song): String =
         reasonBySongKey[PersonalTasteProfileRepository.normalizeSongKey(song)].orEmpty()
@@ -63,7 +63,7 @@ class PersonalRecommendationEngine {
     }
 
     // 酷狗官方实测 everyday_style_recommend 字母前缀 tag_info ID（platform=lite 实测校验）
-    private val discoveryStyleTagGroups = listOf(
+    internal val discoveryStyleTagGroups = listOf(
         "S11", // 摇滚
         "S6",  // 爵士
         "S5",  // 民谣
@@ -127,10 +127,10 @@ class PersonalRecommendationEngine {
     )
 
     companion object {
-        private const val CONSENSUS_WEIGHT_STEP = 0.18
-        private const val CONSENSUS_MAX_EXTRA_HITS = 3
-        private const val EXPLICIT_STYLE_PRIMARY_BOOST = 0.55
-        private const val EXPLICIT_STYLE_EXTRA_BOOST = 0.12
+        internal const val CONSENSUS_WEIGHT_STEP = 0.18
+        internal const val CONSENSUS_MAX_EXTRA_HITS = 3
+        internal const val EXPLICIT_STYLE_PRIMARY_BOOST = 0.55
+        internal const val EXPLICIT_STYLE_EXTRA_BOOST = 0.12
         const val DISCOVERY_BOOSTED_QUOTA_RATIO = 0.50
         const val BALANCED_BOOSTED_QUOTA_RATIO = 0.30
         const val FAMILIAR_BOOSTED_QUOTA_RATIO = 0.20
@@ -141,7 +141,7 @@ class PersonalRecommendationEngine {
         const val DISCOVERY_UNFAMILIAR_LANG_QUOTA_RATIO = 0.35
         const val DISCOVERY_UNFAMILIAR_STYLE_FLOOR_RATIO = 0.20
 
-        private val EVERYDAY_TAG_TO_STYLE_ID: Map<String, String> = mapOf(
+        internal val EVERYDAY_TAG_TO_STYLE_ID: Map<String, String> = mapOf(
             "S11" to StylePrefTag.ROCK.id,
             "S6" to StylePrefTag.JAZZ.id,
             "S5" to StylePrefTag.FOLK.id,
@@ -155,464 +155,71 @@ class PersonalRecommendationEngine {
             "S9" to StylePrefTag.DJ.id
         )
 
-        /**
-         * 计算尝鲜模式应主动探索的「不常听人声语种」（排除屏蔽、降权与已显式加大的语种），
-         * 按历史亲和度由低到高并结合 [batchIdx] 轮转，避免每次刷新困在单一舒适区语种。
-         */
         internal fun resolveDiscoveryExploreLanguageCodes(
-            preference: StructuredListeningPreference,
-            snapshot: TasteScoringSnapshot,
-            batchIdx: Int,
-            maxCount: Int = 2,
-            excludeCodes: Set<String> = emptySet()
-        ): List<String> {
-            if (maxCount <= 0) return emptyList()
-            val eligible = SongLangTag.languageTags
-                .asSequence()
-                .filter { it != SongLangTag.INSTRUMENTAL }
-                .filter { preference.weightFor(it) >= PreferenceIntensity.DEFAULT.weight }
-                .map { it.code }
-                .filterNot { it in excludeCodes }
-                .toList()
-            if (eligible.isEmpty()) return emptyList()
-
-            val safeBatch = batchIdx.coerceAtLeast(0)
-            if (snapshot.languageAffinity.isEmpty()) {
-                val rotated = (0 until eligible.size).map { i -> eligible[(safeBatch + i) % eligible.size] }
-                return rotated.take(maxCount)
-            }
-
-            val maxAff = snapshot.languageAffinity.values.maxOrNull() ?: 0.0
-            val threshold = maxOf(0.35, maxAff * 0.45)
-            val lowAff = eligible.filter { (snapshot.languageAffinity[it] ?: 0.0) < threshold }
-            val pool = when {
-                lowAff.isNotEmpty() -> lowAff
-                eligible.size > 1 -> {
-                    val dominant = eligible.maxByOrNull { snapshot.languageAffinity[it] ?: 0.0 }
-                    eligible.filterNot { it == dominant }
-                }
-                else -> eligible
-            }
-            if (pool.size <= maxCount) {
-                return pool.sortedBy { snapshot.languageAffinity[it] ?: 0.0 }
-            }
-            // 先按亲和度分桶排序，再按 batchIdx 轮转，保证多个低亲和语种（如英/粤/日/韩）轮流登场
-            val ordered = pool.sortedWith(
-                compareBy<String> { ((snapshot.languageAffinity[it] ?: 0.0) * 10.0).toInt() }
-                    .thenBy { eligible.indexOf(it) }
-            )
-            val offset = safeBatch % ordered.size
-            return (0 until maxCount).map { i -> ordered[(offset + i) % ordered.size] }
-        }
+    preference: StructuredListeningPreference,
+    snapshot: TasteScoringSnapshot,
+    batchIdx: Int,
+    maxCount: Int = 2,
+    excludeCodes: Set<String> = emptySet()
+): List<String> =
+            resolveDiscoveryExploreLanguageCodesHelper(preference, snapshot, batchIdx, maxCount, excludeCodes)
 
         internal fun collectUnfamiliarLanguageSet(
-            preference: StructuredListeningPreference,
-            snapshot: TasteScoringSnapshot
-        ): Set<String> {
-            val eligible = SongLangTag.languageTags
-                .asSequence()
-                .filter { it != SongLangTag.INSTRUMENTAL }
-                .filter { preference.weightFor(it) == PreferenceIntensity.DEFAULT.weight }
-                .map { it.code }
-                .toList()
-            if (eligible.isEmpty()) return emptySet()
-            if (snapshot.languageAffinity.isEmpty()) return eligible.toHashSet()
-            val maxAff = snapshot.languageAffinity.values.maxOrNull() ?: 0.0
-            if (maxAff <= 0.05) return eligible.toHashSet()
-            val threshold = maxOf(0.35, maxAff * 0.45)
-            val lowAff = eligible.filter { (snapshot.languageAffinity[it] ?: 0.0) < threshold }
-            return if (lowAff.isNotEmpty()) {
-                lowAff.toHashSet()
-            } else if (eligible.size > 1) {
-                val dominant = eligible.maxByOrNull { snapshot.languageAffinity[it] ?: 0.0 }
-                eligible.filterNot { it == dominant }.toHashSet()
-            } else {
-                emptySet()
-            }
-        }
+    preference: StructuredListeningPreference,
+    snapshot: TasteScoringSnapshot
+): Set<String> =
+            collectUnfamiliarLanguageSetHelper(preference, snapshot)
 
-        private val PRECISION_SOURCES: Set<CandidateSource> = EnumSet.of(
-            CandidateSource.AI_CF_SEED,
-            CandidateSource.PERSONAL_FM,
-            CandidateSource.YOUTH_PERSONAL,
-            CandidateSource.ARTIST_DEEP_CUT,
-            CandidateSource.RELATED_SEED_DIFFUSION
-        )
+        internal fun sampleGamma(shape: Double, random: Random): Double =
+            sampleGammaHelper(shape, random)
 
-        /**
-         * 纯 Kotlin 标准正态采样（Box-Muller 变换，支持注入确定性 Random）。
-         */
-        private fun sampleStandardNormal(random: Random): Double {
-            val u1 = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
-            val u2 = random.nextDouble()
-            return sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
-        }
+        internal fun sampleBeta(alpha: Double, beta: Double, random: Random = Random.Default): Double =
+            sampleBetaHelper(alpha, beta, random)
 
-        /**
-         * Marsaglia-Tsang (2000) 精确 Gamma(shape, 1) 采样器（shape < 1 自动升阶变换）。
-         */
-        internal fun sampleGamma(shape: Double, random: Random): Double {
-            val k = shape.coerceAtLeast(1e-3)
-            if (k < 1.0) {
-                val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
-                return sampleGamma(k + 1.0, random) * u.pow(1.0 / k)
-            }
-            val d = k - 1.0 / 3.0
-            val c = 1.0 / sqrt(9.0 * d)
-            for (attempt in 0 until 64) {
-                var x: Double
-                var v: Double
-                do {
-                    x = sampleStandardNormal(random)
-                    v = 1.0 + c * x
-                } while (v <= 0.0)
-                v = v * v * v
-                val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
-                val x2 = x * x
-                if (u < 1.0 - 0.0331 * x2 * x2) return d * v
-                if (ln(u) < 0.5 * x2 + d * (1.0 - v + ln(v))) return d * v
-            }
-            return k
-        }
-
-        /**
-         * 折扣汤普森采样（DS-TS）Beta(alpha, beta) 后验抽样，返回 `(0, 1)` 区间内的探索期望值。
-         */
-        internal fun sampleBeta(alpha: Double, beta: Double, random: Random = Random.Default): Double {
-            val safeA = alpha.takeIf { it.isFinite() && it > 0.0 } ?: PersonalTasteProfileRepository.BANDIT_PRIOR_ALPHA
-            val safeB = beta.takeIf { it.isFinite() && it > 0.0 } ?: PersonalTasteProfileRepository.BANDIT_PRIOR_BETA
-            val x = sampleGamma(safeA, random)
-            val y = sampleGamma(safeB, random)
-            val sum = x + y
-            if (!sum.isFinite() || sum <= 0.0) return (safeA / (safeA + safeB)).coerceIn(0.01, 0.99)
-            return (x / sum).coerceIn(0.001, 0.999)
-        }
-
-        /**
-         * 为多个「加大」语种分配动态保底席位：
-         * 融合用户权重强度、逆历史亲和度（防止高亲和国语挤压低亲和日/韩语）以及 Beta 汤普森采样探索增益。
-         */
         internal fun allocateBoostedLanguageQuotas(
-            boostedLangCodes: List<String>,
-            availableByLang: Map<String, Int>,
-            totalQuota: Int,
-            mode: RecommendationMode,
-            preference: StructuredListeningPreference,
-            snapshot: TasteScoringSnapshot,
-            sampledLangBandit: Map<String, Double> = emptyMap()
-        ): Map<String, Int> {
-            if (totalQuota <= 0 || boostedLangCodes.isEmpty()) return emptyMap()
-            val active = boostedLangCodes.filter { (availableByLang[it] ?: 0) > 0 }
-            if (active.isEmpty()) return emptyMap()
-
-            val weights = LinkedHashMap<String, Double>(active.size)
-            for (code in active) {
-                val baseBoost = ((preference.weightForCode(code) - 50.0) / 50.0).coerceIn(0.2, 1.0)
-                val histAff = (snapshot.languageAffinity[code] ?: 0.0).coerceIn(0.0, 1.0)
-                val rarityFactor = when (mode) {
-                    RecommendationMode.DISCOVERY -> 1.70 - 1.15 * histAff
-                    RecommendationMode.BALANCED -> 1.38 - 0.72 * histAff
-                    RecommendationMode.FAMILIAR -> 1.12 - 0.30 * histAff
-                }
-                val banditDraw = (sampledLangBandit[code] ?: 0.5).coerceIn(0.05, 0.95)
-                val banditFactor = 0.78 + 0.44 * banditDraw
-                weights[code] = (baseBoost * rarityFactor * banditFactor).coerceAtLeast(0.05)
-            }
-
-            val totalAvailable = active.sumOf { availableByLang[it] ?: 0 }
-            val effectiveTotal = totalQuota.coerceAtMost(totalAvailable)
-            if (effectiveTotal <= 0) return emptyMap()
-
-            val quotas = LinkedHashMap<String, Int>(active.size)
-            val sortedByWeight = active.sortedByDescending { weights[it] ?: 0.0 }
-            var remaining = effectiveTotal
-
-            // 先保障每个有候选的加大语种至少拿到 1 个探索席位（优先低历史亲和高权重语种）
-            for (code in sortedByWeight) {
-                if (remaining <= 0) break
-                quotas[code] = 1
-                remaining--
-            }
-
-            // 剩余席位按权重最大余数法分配，并受各自可用候选数约束
-            if (remaining > 0) {
-                val weightSum = active.sumOf { weights[it] ?: 0.0 }.takeIf { it > 0.0 } ?: 1.0
-                val remainders = ArrayList<Pair<String, Double>>(active.size)
-                var distributed = 0
-                for (code in active) {
-                    val cap = availableByLang[code] ?: 0
-                    val cur = quotas[code] ?: 0
-                    val headroom = (cap - cur).coerceAtLeast(0)
-                    val exact = remaining * ((weights[code] ?: 0.0) / weightSum)
-                    val add = exact.toInt().coerceAtMost(headroom)
-                    quotas[code] = cur + add
-                    distributed += add
-                    remainders.add(code to (exact - add))
-                }
-                var leftover = (remaining - distributed).coerceAtLeast(0)
-                if (leftover > 0) {
-                    val orderedRem = remainders.sortedWith(
-                        compareByDescending<Pair<String, Double>> { it.second }
-                            .thenByDescending { weights[it.first] ?: 0.0 }
-                    )
-                    var progressed = true
-                    while (leftover > 0 && progressed) {
-                        progressed = false
-                        for ((code, _) in orderedRem) {
-                            if (leftover <= 0) break
-                            val cap = availableByLang[code] ?: 0
-                            val cur = quotas[code] ?: 0
-                            if (cur < cap) {
-                                quotas[code] = cur + 1
-                                leftover--
-                                progressed = true
-                            }
-                        }
-                    }
-                }
-            }
-            return quotas.filterValues { it > 0 }
-        }
+    boostedLangCodes: List<String>,
+    availableByLang: Map<String, Int>,
+    totalQuota: Int,
+    mode: RecommendationMode,
+    preference: StructuredListeningPreference,
+    snapshot: TasteScoringSnapshot,
+    sampledLangBandit: Map<String, Double> = emptyMap()
+): Map<String, Int> =
+            allocateBoostedLanguageQuotasHelper(boostedLangCodes, availableByLang, totalQuota, mode, preference, snapshot, sampledLangBandit)
 
         internal fun buildReasonLabel(
-            mode: RecommendationMode,
-            meta: SongTagMeta,
-            source: CandidateSource,
-            isFamiliarRediscovery: Boolean,
-            isReducedLanguageProbe: Boolean,
-            isBoostedLanguage: Boolean,
-            isHabitualArtist: Boolean,
-            matchedExplicitStyleIds: Set<String>,
-            langAff: Double,
-            banditBonus: Double,
-            channelHitCount: Int
-        ): String {
-            val langLabel = SongLangTag.fromCode(meta.languageCode)?.label.orEmpty()
-            val primaryStyleLabel = matchedExplicitStyleIds.firstOrNull()?.let { StylePrefTag.fromId(it)?.label }.orEmpty()
-            return when {
-                isFamiliarRediscovery -> if (isBoostedLanguage && langLabel.isNotBlank()) "${langLabel} · 回味" else "久违回味"
-                isReducedLanguageProbe -> if (langLabel.isNotBlank()) "${langLabel}破圈" else "跨界尝鲜"
-                isBoostedLanguage && langLabel.isNotBlank() -> when {
-                    primaryStyleLabel.isNotBlank() -> "$langLabel · $primaryStyleLabel"
-                    source == CandidateSource.RELATED_SEED_DIFFUSION -> "$langLabel · 相似旋律"
-                    mode == RecommendationMode.DISCOVERY -> "${langLabel}探索"
-                    else -> "${langLabel}偏好"
-                }
-                primaryStyleLabel.isNotBlank() -> "偏好 $primaryStyleLabel"
-                source == CandidateSource.RELATED_SEED_DIFFUSION || source == CandidateSource.AI_CF_SEED -> "相似旋律"
-                source == CandidateSource.ARTIST_DEEP_CUT -> "歌手遗珠"
-                banditBonus >= 0.06 -> if (langLabel.isNotBlank()) "${langLabel}升温" else "探索升温"
-                channelHitCount >= 3 -> "多路精选"
-                isHabitualArtist -> "常听偏爱"
-                mode == RecommendationMode.DISCOVERY -> {
-                    if (langLabel.isNotBlank() && langAff < 0.25) "${langLabel}新发现" else "跨流派惊喜"
-                }
-                langLabel.isNotBlank() -> "${langLabel}推荐"
-                else -> ""
-            }
-        }
+    mode: RecommendationMode,
+    meta: SongTagMeta,
+    source: CandidateSource,
+    isFamiliarRediscovery: Boolean,
+    isReducedLanguageProbe: Boolean,
+    isBoostedLanguage: Boolean,
+    isHabitualArtist: Boolean,
+    matchedExplicitStyleIds: Set<String>,
+    langAff: Double,
+    banditBonus: Double,
+    channelHitCount: Int
+): String =
+            buildReasonLabelHelper(mode, meta, source, isFamiliarRediscovery, isReducedLanguageProbe, isBoostedLanguage, isHabitualArtist, matchedExplicitStyleIds, langAff, banditBonus, channelHitCount)
 
-        private val ASCII_VERSION_DASH_KEYWORDS = arrayOf(
-            "live", "remix", "remaster", "remastered", "version", "ver",
-            "edit", "acoustic", "instrumental", "karaoke", "dj", "cover",
-            "ost", "radio", "demo", "unplugged", "mono", "stereo", "mix"
-        )
+        internal fun isShortSnippetTrack(song: Song): Boolean =
+            isShortSnippetTrackHelper(song)
 
-        private val CJK_VERSION_DASH_KEYWORDS = arrayOf(
-            "伴奏", "现场", "重制", "精选", "纯音乐", "翻唱", "合唱",
-            "原声", "主题曲", "插曲", "片尾曲", "片头曲", "版"
-        )
-        private val SHORT_SNIPPET_TITLE_REGEX = Regex(
-            "(?:\\d{1,2}\\s*秒[^()（）\\[\\]【】]{0,6}片段|片段版|高潮片段|试听片段|铃声版)",
-            RegexOption.IGNORE_CASE
-        )
-
-        internal fun isShortSnippetTrack(song: Song): Boolean {
-            if (song.durationMs in 1L..44_999L) return true
-            val title = song.title
-            // 快路径：SHORT_SNIPPET_TITLE_REGEX 全部分支均包含「片段」或「铃声」，跳过 99.9% 无关曲目的正则开销
-            if (!title.contains("片段") && !title.contains("铃声")) return false
-            return SHORT_SNIPPET_TITLE_REGEX.containsMatchIn(title)
-        }
-
-        /**
-         * 通道内局部相对排名归一化：避免后合并通道受前序通道总长度压制。
-         */
         internal fun computeSourceRankRatio(localIdx: Int, channelSize: Int): Double =
-            (1.0 - (localIdx.toDouble() / (channelSize.coerceAtLeast(1) * 1.4))).coerceIn(0.30, 1.0)
+            computeSourceRankRatioHelper(localIdx, channelSize)
 
-        /**
-         * 判定候选曲目是否明显无版权或不可播（本地音频不受在线 hash 约束）。
-         */
-        internal fun isUnplayableCandidate(song: Song): Boolean {
-            if (song.copyrightUnavailable) return true
-            if (song.isLocalSong) return false
-            val hasAnyHash = song.hash.isNotBlank() ||
-                song.hash128.isNotBlank() ||
-                song.mp3Hash128.isNotBlank() ||
-                song.hash320.isNotBlank() ||
-                song.hashFlac.isNotBlank() ||
-                song.hashHiRes.isNotBlank()
-            return !hasAnyHash && song.playUrl.isBlank()
-        }
+        internal fun isUnplayableCandidate(song: Song): Boolean =
+            isUnplayableCandidateHelper(song)
 
-        private fun isAsciiWordChar(c: Char): Boolean =
-            c in 'a'..'z' || c in '0'..'9' || c == '_'
+        internal fun normalizeTrackTitleForDedupe(rawTitle: String): String =
+            normalizeTrackTitleForDedupeHelper(rawTitle)
 
-        private fun containsAsciiWordLower(s: String, wordLower: String): Boolean {
-            val wLen = wordLower.length
-            val sLen = s.length
-            if (sLen < wLen) return false
-            var idx = s.indexOf(wordLower)
-            while (idx >= 0) {
-                val leftOk = idx == 0 || !isAsciiWordChar(s[idx - 1])
-                val rightOk = idx + wLen == sLen || !isAsciiWordChar(s[idx + wLen])
-                if (leftOk && rightOk) return true
-                idx = s.indexOf(wordLower, idx + 1)
-            }
-            return false
-        }
+        internal fun normalizeTrackDedupeKey(song: Song, artistsLower: List<String>? = null): String =
+            normalizeTrackDedupeKeyHelper(song, artistsLower)
 
-        private fun looksLikeVersionSuffix(suffixLower: String): Boolean {
-            for (kw in CJK_VERSION_DASH_KEYWORDS) {
-                if (suffixLower.contains(kw)) return true
-            }
-            for (kw in ASCII_VERSION_DASH_KEYWORDS) {
-                if (containsAsciiWordLower(suffixLower, kw)) return true
-            }
-            return false
-        }
+        internal fun trackVariantBucket(song: Song): Int =
+            trackVariantBucketHelper(song)
 
-        private fun stripBracketSegmentsAndCollapse(input: String, dropBrackets: Boolean): String {
-            val len = input.length
-            val sb = StringBuilder(len)
-            var i = 0
-            var prevSpace = true
-            while (i < len) {
-                val c = input[i]
-                if (dropBrackets && (c == '(' || c == '（' || c == '[' || c == '【')) {
-                    var closeIdx = -1
-                    var depth = 1
-                    var j = i + 1
-                    while (j < len) {
-                        val cj = input[j]
-                        if (cj == '(' || cj == '（' || cj == '[' || cj == '【') {
-                            depth++
-                        } else if (cj == ')' || cj == '）' || cj == ']' || cj == '】') {
-                            depth--
-                            if (depth == 0) {
-                                closeIdx = j
-                                break
-                            }
-                        }
-                        j++
-                    }
-                    if (closeIdx >= 0) {
-                        i = closeIdx + 1
-                        continue
-                    }
-                }
-                if (c == '《' || c == '》') {
-                    i++
-                    continue
-                }
-                if (c <= ' ' || c == '\u3000') {
-                    if (!prevSpace) {
-                        sb.append(' ')
-                        prevSpace = true
-                    }
-                } else {
-                    val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else c.lowercaseChar()
-                    sb.append(lower)
-                    prevSpace = false
-                }
-                i++
-            }
-            if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
-                sb.setLength(sb.length - 1)
-            }
-            return sb.toString()
-        }
-
-        private fun trimVersionDashSuffix(normalizedLower: String): String {
-            val sepIdx = maxOf(normalizedLower.lastIndexOf(" - "), normalizedLower.lastIndexOf(" — "))
-            if (sepIdx <= 0) return normalizedLower
-            val suffix = normalizedLower.substring(sepIdx + 3).trim()
-            if (suffix.isEmpty()) return normalizedLower
-            if (looksLikeVersionSuffix(suffix)) {
-                val head = normalizedLower.substring(0, sepIdx).trim()
-                if (head.isNotEmpty()) return head
-            }
-            return normalizedLower
-        }
-
-        /**
-         * 规范化曲目标题用于同曲异版去重（剥除括号版本注记与尾部版本修饰，保留核心歌名与数字编号）。
-         */
-        internal fun normalizeTrackTitleForDedupe(rawTitle: String): String {
-            val len = rawTitle.length
-            if (len == 0) return ""
-            var simple = true
-            if (rawTitle[0] <= ' ' || rawTitle[len - 1] <= ' ') {
-                simple = false
-            } else {
-                var prevSpace = false
-                for (i in 0 until len) {
-                    val c = rawTitle[i]
-                    if (c == '(' || c == '（' || c == '[' || c == '【' || c == '《' || c == '》' ||
-                        c == '-' || c == '—' || c == '.' || c in 'A'..'Z' ||
-                        c == '\t' || c == '\n' || c == '\r' || c == '\u3000'
-                    ) {
-                        simple = false
-                        break
-                    }
-                    if (c == ' ') {
-                        if (prevSpace) {
-                            simple = false
-                            break
-                        }
-                        prevSpace = true
-                    } else {
-                        prevSpace = false
-                    }
-                }
-            }
-            if (simple) return rawTitle
-
-            val baseInput = if (rawTitle.indexOf('.') >= 0) stripKnownAudioFileExtension(rawTitle) else rawTitle
-            val stripped = stripBracketSegmentsAndCollapse(baseInput, dropBrackets = true)
-            val candidate = if (stripped.isNotEmpty()) {
-                stripped
-            } else {
-                stripBracketSegmentsAndCollapse(baseInput, dropBrackets = false)
-            }
-            return trimVersionDashSuffix(candidate)
-        }
-
-        /**
-         * 规范化「标题 + 主歌手」去重键（对齐 SongIdentityIndex / isSameMusicTrack 思路，准确拦截精选集/多哈希重复收录版）。
-         */
-        internal fun normalizeTrackDedupeKey(song: Song, artistsLower: List<String>? = null): String {
-            val normTitle = normalizeTrackTitleForDedupe(song.title)
-            if (normTitle.isEmpty()) return ""
-            val resolvedArtists = artistsLower ?: PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist)
-            val primaryArtist = resolvedArtists.firstOrNull().orEmpty()
-            if (primaryArtist.isEmpty()) return ""
-            return "$normTitle\u0000$primaryArtist"
-        }
-
-        private fun trackVariantBucket(song: Song): Int {
-            var mask = 0
-            if (isLiveVersionSong(song)) mask = mask or 1
-            if (isCoverOrRemixSong(song)) mask = mask or 2
-            if (isAccompanimentSong(song)) mask = mask or 4
-            return mask
-        }
-
-        /**
-         * enrich 后二次安全过滤：严格剔除硬屏蔽与无版权/不可播条目，支持从安全备选补位；
-         * 过滤后为空时严格返回空列表，绝不对已拉黑、明确屏蔽（weight == 0）或无版权不可播曲目兜底放行。
-         */
         internal fun filterSafePlayableSongs(
             enriched: List<Song>,
             backupEnriched: List<Song> = emptyList(),
@@ -620,210 +227,12 @@ class PersonalRecommendationEngine {
             isHardBlockedFn: (Song) -> Boolean = { false },
             hardExcludeSongKeys: Set<String> = emptySet(),
             hardExcludeTrackKeys: Set<String> = emptySet()
-        ): List<Song> {
-            if (enriched.isEmpty() && backupEnriched.isEmpty()) return emptyList()
-            val cap = targetSize.coerceAtLeast(1)
-            val result = ArrayList<Song>(minOf(cap, enriched.size + backupEnriched.size))
-            val seenSongKeys = HashSet<String>(cap * 2)
-            val seenTrackKeys = HashSet<String>(cap * 2)
-
-            fun tryAdd(song: Song) {
-                if (result.size >= cap) return
-                if (isUnplayableCandidate(song) || isHardBlockedFn(song)) return
-                val sk = PersonalTasteProfileRepository.normalizeSongKey(song)
-                if (sk in seenSongKeys || sk in hardExcludeSongKeys) return
-                val tk = normalizeTrackDedupeKey(song)
-                if (tk.isNotEmpty() && (tk in seenTrackKeys || tk in hardExcludeTrackKeys)) return
-                if (result.any { isSameMusicTrack(it, song) }) return
-                seenSongKeys.add(sk)
-                if (tk.isNotEmpty()) seenTrackKeys.add(tk)
-                result.add(song)
-            }
-
-            for (song in enriched) {
-                tryAdd(song)
-            }
-            if (result.size < cap && backupEnriched.isNotEmpty()) {
-                for (song in backupEnriched) {
-                    if (result.size >= cap) break
-                    tryAdd(song)
-                }
-            }
-            return result
-        }
+        ): List<Song> = filterSafePlayableSongsHelper(
+            enriched, backupEnriched, targetSize, isHardBlockedFn, hardExcludeSongKeys, hardExcludeTrackKeys
+        )
     }
 
-    private class RecallCandidateAggregator(expectedSize: Int = 128) {
-        private class Entry(
-            var song: Song,
-            var source: CandidateSource,
-            var sourceRankRatio: Double,
-            var hitChannelMask: Long,
-            var songKey: String,
-            val trackDedupeKey: String,
-            var artistsLower: List<String>,
-            var channelLanguageHint: String = "",
-            var channelStyleHint: String = ""
-        ) {
-            val effectivePrior: Double
-                get() = source.priorWeight * sourceRankRatio
-        }
-
-        private val cap = expectedSize.coerceAtLeast(16)
-        private val entries = ArrayList<Entry>(cap)
-        private val bySongKey = HashMap<String, Entry>(cap * 2)
-        private val byVariantTrackKey = HashMap<String, Entry>(cap * 2)
-
-        fun addChannel(
-            songs: List<Song>,
-            source: CandidateSource,
-            channelIndex: Int,
-            channelLanguageHint: String = "",
-            channelStyleHint: String = ""
-        ) {
-            if (songs.isEmpty()) return
-            val channelBit = 1L shl (channelIndex and 63)
-            val channelSize = songs.size
-            for (localIdx in 0 until channelSize) {
-                val song = songs[localIdx]
-                if (song.title.isBlank() || song.title == "未知歌曲") continue
-                val rankRatio = computeSourceRankRatio(localIdx, channelSize)
-                addOne(song, source, rankRatio, channelBit, channelLanguageHint, channelStyleHint)
-            }
-        }
-
-        fun addOne(
-            song: Song,
-            source: CandidateSource,
-            sourceRankRatio: Double,
-            channelBit: Long,
-            channelLanguageHint: String = "",
-            channelStyleHint: String = ""
-        ) {
-            val sk = PersonalTasteProfileRepository.normalizeSongKey(song)
-            val artistsLower = PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist)
-            val tk = normalizeTrackDedupeKey(song, artistsLower)
-            val variantTk = if (tk.isNotEmpty()) "$tk#${trackVariantBucket(song)}" else ""
-            val prev = bySongKey[sk] ?: if (variantTk.isNotEmpty()) byVariantTrackKey[variantTk] else null
-            if (prev == null) {
-                val entry = Entry(
-                    song = song,
-                    source = source,
-                    sourceRankRatio = sourceRankRatio,
-                    hitChannelMask = channelBit,
-                    songKey = sk,
-                    trackDedupeKey = tk,
-                    artistsLower = artistsLower,
-                    channelLanguageHint = channelLanguageHint,
-                    channelStyleHint = channelStyleHint
-                )
-                entries.add(entry)
-                bySongKey[sk] = entry
-                if (variantTk.isNotEmpty()) byVariantTrackKey[variantTk] = entry
-            } else {
-                mergeIntoExisting(
-                    prev = prev,
-                    candidate = song,
-                    candidateSongKey = sk,
-                    candidateSource = source,
-                    candidateRankRatio = sourceRankRatio,
-                    candidateArtistsLower = artistsLower,
-                    channelBit = channelBit,
-                    channelLanguageHint = channelLanguageHint,
-                    channelStyleHint = channelStyleHint
-                )
-                bySongKey[sk] = prev
-                if (variantTk.isNotEmpty()) byVariantTrackKey[variantTk] = prev
-            }
-        }
-
-        private fun mergeIntoExisting(
-            prev: Entry,
-            candidate: Song,
-            candidateSongKey: String,
-            candidateSource: CandidateSource,
-            candidateRankRatio: Double,
-            candidateArtistsLower: List<String>,
-            channelBit: Long,
-            channelLanguageHint: String,
-            channelStyleHint: String
-        ) {
-            prev.hitChannelMask = prev.hitChannelMask or channelBit
-            if (prev.channelLanguageHint.isEmpty() && channelLanguageHint.isNotEmpty()) {
-                prev.channelLanguageHint = channelLanguageHint
-            }
-            if (prev.channelStyleHint.isEmpty() && channelStyleHint.isNotEmpty()) {
-                prev.channelStyleHint = channelStyleHint
-            }
-            val prevPlayable = !isUnplayableCandidate(prev.song)
-            val candPlayable = !isUnplayableCandidate(candidate)
-            if (!prevPlayable && candPlayable) {
-                prev.song = candidate
-                prev.songKey = candidateSongKey
-                prev.artistsLower = candidateArtistsLower
-                if (prev.source != CandidateSource.FAMILIAR_REDISCOVERY) {
-                    prev.source = candidateSource
-                    prev.sourceRankRatio = candidateRankRatio
-                } else {
-                    prev.sourceRankRatio = maxOf(prev.sourceRankRatio, candidateRankRatio)
-                }
-                return
-            }
-            if (prevPlayable && !candPlayable) {
-                if (candidateSource == CandidateSource.FAMILIAR_REDISCOVERY) {
-                    prev.source = CandidateSource.FAMILIAR_REDISCOVERY
-                    prev.sourceRankRatio = maxOf(prev.sourceRankRatio, candidateRankRatio)
-                }
-                return
-            }
-            if (candidateSource == CandidateSource.FAMILIAR_REDISCOVERY &&
-                prev.source != CandidateSource.FAMILIAR_REDISCOVERY
-            ) {
-                prev.song = candidate
-                prev.songKey = candidateSongKey
-                prev.artistsLower = candidateArtistsLower
-                prev.source = candidateSource
-                prev.sourceRankRatio = candidateRankRatio
-                return
-            }
-            if (prev.source == CandidateSource.FAMILIAR_REDISCOVERY &&
-                candidateSource != CandidateSource.FAMILIAR_REDISCOVERY
-            ) {
-                return
-            }
-            val candEffectivePrior = candidateSource.priorWeight * candidateRankRatio
-            if (candEffectivePrior > prev.effectivePrior) {
-                prev.song = candidate
-                prev.songKey = candidateSongKey
-                prev.artistsLower = candidateArtistsLower
-                prev.source = candidateSource
-                prev.sourceRankRatio = candidateRankRatio
-            }
-        }
-
-        fun build(): List<RecallCandidate> {
-            val out = ArrayList<RecallCandidate>(entries.size)
-            for (i in 0 until entries.size) {
-                val e = entries[i]
-                out.add(
-                    RecallCandidate(
-                        song = e.song,
-                        source = e.source,
-                        sourceRankRatio = e.sourceRankRatio,
-                        channelHitCount = java.lang.Long.bitCount(e.hitChannelMask).coerceAtLeast(1),
-                        trackDedupeKey = e.trackDedupeKey,
-                        artistsLower = e.artistsLower,
-                        channelLanguageHint = e.channelLanguageHint,
-                        channelStyleHint = e.channelStyleHint,
-                        songKey = e.songKey
-                    )
-                )
-            }
-            return out
-        }
-    }
-
-    private fun propagateEnrichedReasons(before: List<Song>, after: List<Song>) {
+    internal fun propagateEnrichedReasons(before: List<Song>, after: List<Song>) {
         if (before.isEmpty() || after.isEmpty()) return
         val byId = HashMap<String, String>(before.size * 2)
         val byAudioId = HashMap<Long, String>(before.size * 2)
@@ -878,7 +287,7 @@ class PersonalRecommendationEngine {
         return rotatedSeeds.firstOrNull()
     }
 
-    private data class TargetedChannelOutput(
+    internal data class TargetedChannelOutput(
         val langCode: String,
         val styleHint: String,
         val songs: List<Song>
@@ -889,7 +298,7 @@ class PersonalRecommendationEngine {
      * 轮换池涵盖：官方精选语种电台 (`fmSongs`)、官方风格日推 (`everyday_style_recommend` 字母 ID)、
      * 官方类目精选歌单 (`top_playlist withsong=1` 零二次请求)、官方语种榜单 (`rankSongs`)。
      */
-    private suspend fun recallTargetedLanguageBatch(
+    internal suspend fun recallTargetedLanguageBatch(
         langCode: String,
         mode: RecommendationMode,
         batchIdx: Int,
@@ -2015,826 +1424,30 @@ class PersonalRecommendationEngine {
         return merged.take(size)
     }
 
-    private fun assembleByModeQuotas(
-        pool: List<ScoredCandidate>,
-        mode: RecommendationMode,
-        targetSize: Int,
-        preference: StructuredListeningPreference,
-        snapshot: TasteScoringSnapshot,
-        sampledLangBandit: Map<String, Double>,
-        random: Random
-    ): List<ScoredCandidate> {
-        if (pool.isEmpty()) return emptyList()
-
-        // 单遍降序排序后再单遍分桶（含「加大语种」专属分桶）
-        val sortedPool = pool.sortedByDescending { it.score }
-        val boostedLangCodes = preference.boostedLanguageCodes()
-        val hasBoostedLangs = boostedLangCodes.isNotEmpty()
-        val familiarBucket = ArrayList<ScoredCandidate>()
-        val familiarBoostedBucket = ArrayList<ScoredCandidate>()
-        val precisionBucket = ArrayList<ScoredCandidate>(sortedPool.size)
-        val freshBucket = ArrayList<ScoredCandidate>(sortedPool.size)
-        val discoveryStrictFreshBucket = ArrayList<ScoredCandidate>(sortedPool.size)
-        val probeBucket = ArrayList<ScoredCandidate>()
-        val boostedFreshByLang = if (hasBoostedLangs) HashMap<String, ArrayList<ScoredCandidate>>(boostedLangCodes.size * 2) else null
-        val boostedStrictByLang = if (hasBoostedLangs) HashMap<String, ArrayList<ScoredCandidate>>(boostedLangCodes.size * 2) else null
-        val boostedPrecisionByLang = if (hasBoostedLangs) HashMap<String, ArrayList<ScoredCandidate>>(boostedLangCodes.size * 2) else null
-
-        for (i in 0 until sortedPool.size) {
-            val c = sortedPool[i]
-            if (c.isReducedLanguageProbe) {
-                if (!c.isCollected && !c.isFamiliarRediscovery && !c.isHabitualArtist) {
-                    probeBucket.add(c)
-                }
-            } else if (c.isCollected || c.isFamiliarRediscovery) {
-                // 所有已收藏歌曲（含云端通道返回的红心曲目）统一归入 familiarBucket 受严格占比上限管控，绝不漏入未收藏桶
-                familiarBucket.add(c)
-                if (c.isBoostedLanguage) familiarBoostedBucket.add(c)
-            } else {
-                freshBucket.add(c)
-                if (c.isBoostedLanguage && boostedFreshByLang != null) {
-                    boostedFreshByLang.getOrPut(c.meta.languageCode) { ArrayList() }.add(c)
-                }
-                if (!c.isHabitualArtist) {
-                    discoveryStrictFreshBucket.add(c)
-                    if (c.isBoostedLanguage && boostedStrictByLang != null) {
-                        boostedStrictByLang.getOrPut(c.meta.languageCode) { ArrayList() }.add(c)
-                    }
-                }
-                if (c.source in PRECISION_SOURCES || c.isHabitualArtist) {
-                    precisionBucket.add(c)
-                    if (c.isBoostedLanguage && boostedPrecisionByLang != null) {
-                        boostedPrecisionByLang.getOrPut(c.meta.languageCode) { ArrayList() }.add(c)
-                    }
-                }
-            }
-        }
-
-        val chosenKeys = HashSet<String>(targetSize * 2)
-        val chosenTrackKeys = HashSet<String>(targetSize * 2)
-        val artistCount = HashMap<String, Int>(targetSize * 2)
-        val maxPerArtist = if (mode == RecommendationMode.DISCOVERY) 1 else 2
-
-        fun canTakeArtist(cand: ScoredCandidate, relaxArtistCap: Boolean): Boolean {
-            val artists = cand.artistsLower
-            if (artists.isEmpty()) return true
-            val limit = if (relaxArtistCap) maxPerArtist + 1 else maxPerArtist
-            for (i in 0 until artists.size) {
-                if ((artistCount[artists[i]] ?: 0) >= limit) return false
-            }
-            return true
-        }
-
-        fun markTaken(cand: ScoredCandidate) {
-            chosenKeys.add(cand.songKey)
-            if (cand.trackDedupeKey.isNotEmpty()) {
-                chosenTrackKeys.add(cand.trackDedupeKey)
-            }
-            val artists = cand.artistsLower
-            for (i in 0 until artists.size) {
-                val a = artists[i]
-                artistCount[a] = (artistCount[a] ?: 0) + 1
-            }
-        }
-
-        fun pickFrom(
-            candidates: List<ScoredCandidate>,
-            quota: Int,
-            relaxArtistCap: Boolean = false
-        ): List<ScoredCandidate> {
-            if (quota <= 0 || candidates.isEmpty()) return emptyList()
-            val picked = ArrayList<ScoredCandidate>(quota)
-            for (i in 0 until candidates.size) {
-                if (picked.size >= quota) break
-                val c = candidates[i]
-                if (c.songKey in chosenKeys) continue
-                if (c.trackDedupeKey.isNotEmpty() && c.trackDedupeKey in chosenTrackKeys) continue
-                if (!canTakeArtist(c, relaxArtistCap)) continue
-                markTaken(c)
-                picked.add(c)
-            }
-            return picked
-        }
-
-        fun pickBoostedAcrossLanguages(
-            primaryByLang: Map<String, List<ScoredCandidate>>?,
-            fallbackByLang: Map<String, List<ScoredCandidate>>?,
-            totalBoostedQuota: Int,
-            alreadyPickedByLang: Map<String, Int> = emptyMap()
-        ): List<ScoredCandidate> {
-            if (!hasBoostedLangs || totalBoostedQuota <= 0 || (primaryByLang == null && fallbackByLang == null)) {
-                return emptyList()
-            }
-            val available = HashMap<String, Int>(boostedLangCodes.size * 2)
-            for (code in boostedLangCodes) {
-                val pSize = primaryByLang?.get(code)?.size ?: 0
-                val fSize = fallbackByLang?.get(code)?.size ?: 0
-                val totalAvail = maxOf(pSize, fSize)
-                val already = alreadyPickedByLang[code] ?: 0
-                available[code] = (totalAvail - already).coerceAtLeast(0)
-            }
-            val quotas = allocateBoostedLanguageQuotas(
-                boostedLangCodes = boostedLangCodes,
-                availableByLang = available,
-                totalQuota = totalBoostedQuota,
-                mode = mode,
-                preference = preference,
-                snapshot = snapshot,
-                sampledLangBandit = sampledLangBandit
-            )
-            if (quotas.isEmpty()) return emptyList()
-            val collected = ArrayList<ScoredCandidate>(totalBoostedQuota)
-            var shortfall = 0
-            for ((code, q) in quotas) {
-                val primaryPicked = pickFrom(primaryByLang?.get(code).orEmpty(), q, relaxArtistCap = false)
-                collected.addAll(primaryPicked)
-                var rem = q - primaryPicked.size
-                if (rem > 0 && fallbackByLang != null) {
-                    val secondaryPicked = pickFrom(fallbackByLang[code].orEmpty(), rem, relaxArtistCap = false)
-                    collected.addAll(secondaryPicked)
-                    rem -= secondaryPicked.size
-                }
-                if (rem > 0) shortfall += rem
-            }
-            // 若某个加大语种因单批歌手去重未能吃满配额，将缺口优先调剂给其他仍有余量的加大语种
-            if (shortfall > 0) {
-                for (code in quotas.keys) {
-                    if (shortfall <= 0) break
-                    val extra = pickFrom(primaryByLang?.get(code).orEmpty(), shortfall, relaxArtistCap = false)
-                    collected.addAll(extra)
-                    shortfall -= extra.size
-                    if (shortfall > 0 && fallbackByLang != null) {
-                        val extra2 = pickFrom(fallbackByLang[code].orEmpty(), shortfall, relaxArtistCap = false)
-                        collected.addAll(extra2)
-                        shortfall -= extra2.size
-                    }
-                }
-            }
-            return collected
-        }
-
-        return when (mode) {
-            RecommendationMode.FAMILIAR -> {
-                // 熟悉模式：已收藏歌曲占比收敛至 ≤20%（20 首中最多 4 首），至少 80% 推送贴近口味的未收藏歌曲
-                val qFam = (targetSize * FAMILIAR_COLLECTED_QUOTA_RATIO).roundToInt()
-                    .coerceIn(if (targetSize >= 5) 1 else 0, maxOf(1, (targetSize * FAMILIAR_COLLECTED_QUOTA_RATIO).roundToInt()))
-                val qExp = (targetSize * 0.10).roundToInt().coerceIn(0, 2)
-                val qBoostTarget = if (hasBoostedLangs) {
-                    (targetSize * FAMILIAR_BOOSTED_QUOTA_RATIO).roundToInt().coerceIn(0, targetSize)
-                } else 0
-
-                val famBoosted = if (qBoostTarget > 0) pickFrom(familiarBoostedBucket, minOf(qFam, qBoostTarget)) else emptyList()
-                val famRegular = pickFrom(familiarBucket, (qFam - famBoosted.size).coerceAtLeast(0))
-                val famList = famBoosted + famRegular
-
-                val alreadyBoostedByLang = HashMap<String, Int>()
-                famBoosted.forEach { c ->
-                    val lc = c.meta.languageCode
-                    alreadyBoostedByLang[lc] = (alreadyBoostedByLang[lc] ?: 0) + 1
-                }
-                val remBoostQuota = (qBoostTarget - famBoosted.size).coerceAtLeast(0)
-                    .coerceAtMost((targetSize - famList.size).coerceAtLeast(0))
-                val boostedExtra = pickBoostedAcrossLanguages(
-                    primaryByLang = boostedPrecisionByLang,
-                    fallbackByLang = boostedFreshByLang,
-                    totalBoostedQuota = remBoostQuota,
-                    alreadyPickedByLang = alreadyBoostedByLang
-                )
-
-                val remForPrecAndExp = (targetSize - famList.size - boostedExtra.size).coerceAtLeast(0)
-                val effExp = qExp.coerceAtMost(remForPrecAndExp)
-                val effPrec = (remForPrecAndExp - effExp).coerceAtLeast(0)
-                val precList = boostedExtra + pickFrom(precisionBucket, effPrec)
-                val expList = pickFrom(discoveryStrictFreshBucket.ifEmpty { freshBucket }, effExp)
-
-                val combined = interleaveWithSpacing(
-                    primary = precList,
-                    secondary = famList,
-                    tertiary = expList,
-                    minArtistGap = 3,
-                    mode = mode
-                ).toMutableList()
-
-                // 补位严格优先未收藏曲目，不轻易突破已收藏占比上限
-                if (combined.size < targetSize) {
-                    val fillUncollected = pickFrom(precisionBucket + freshBucket, targetSize - combined.size, relaxArtistCap = true)
-                    combined.addAll(fillUncollected)
-                }
-                if (combined.size < targetSize) {
-                    val fillFamiliar = pickFrom(familiarBucket, targetSize - combined.size, relaxArtistCap = true)
-                    combined.addAll(fillFamiliar)
-                }
-                combined.take(targetSize)
-            }
-
-            RecommendationMode.BALANCED -> {
-                // 平衡模式：已收藏歌曲占比收敛至 ≤10%（20 首中最多 2 首），至少 90% 推送未收藏歌曲
-                val qFam = (targetSize * BALANCED_COLLECTED_QUOTA_RATIO).roundToInt().coerceIn(0, 2)
-                val qExp = (targetSize * 0.25).roundToInt().coerceIn(1, 5)
-                val qBoostTarget = if (hasBoostedLangs) {
-                    (targetSize * BALANCED_BOOSTED_QUOTA_RATIO).roundToInt().coerceIn(0, targetSize)
-                } else 0
-
-                val famBoosted = if (qBoostTarget > 0) pickFrom(familiarBoostedBucket, minOf(qFam, qBoostTarget)) else emptyList()
-                val famRegular = pickFrom(familiarBucket, (qFam - famBoosted.size).coerceAtLeast(0))
-                val famList = famBoosted + famRegular
-
-                val alreadyBoostedByLang = HashMap<String, Int>()
-                famBoosted.forEach { c ->
-                    val lc = c.meta.languageCode
-                    alreadyBoostedByLang[lc] = (alreadyBoostedByLang[lc] ?: 0) + 1
-                }
-                val remBoostQuota = (qBoostTarget - famBoosted.size).coerceAtLeast(0)
-                    .coerceAtMost((targetSize - famList.size).coerceAtLeast(0))
-                val boostedExtra = pickBoostedAcrossLanguages(
-                    primaryByLang = boostedFreshByLang,
-                    fallbackByLang = null,
-                    totalBoostedQuota = remBoostQuota,
-                    alreadyPickedByLang = alreadyBoostedByLang
-                )
-
-                val remSlots = (targetSize - famList.size - boostedExtra.size).coerceAtLeast(0)
-                val effExp = qExp.coerceAtMost(remSlots)
-                val effPrec = (remSlots - effExp).coerceAtLeast(0)
-                val precList = pickFrom(precisionBucket, effPrec) + boostedExtra
-                val expList = pickFrom(discoveryStrictFreshBucket.ifEmpty { freshBucket }, effExp)
-
-                val combined = interleaveWithSpacing(
-                    primary = precList,
-                    secondary = famList,
-                    tertiary = expList,
-                    minArtistGap = 4,
-                    mode = mode
-                ).toMutableList()
-
-                // 补位严格优先未收藏曲目，不让收藏歌曲挤占新歌空间
-                if (combined.size < targetSize) {
-                    val fillUncollected = pickFrom(freshBucket, targetSize - combined.size, relaxArtistCap = true)
-                    combined.addAll(fillUncollected)
-                }
-                if (combined.size < targetSize) {
-                    val fillFamiliar = pickFrom(familiarBucket, targetSize - combined.size, relaxArtistCap = true)
-                    combined.addAll(fillFamiliar)
-                }
-                combined.take(targetSize)
-            }
-
-            RecommendationMode.DISCOVERY -> {
-                // 尝鲜模式：0% 已收藏 & 避开常听歌手；
-                // - 有显式「加大」语种时：加大语种总保底 50%，其余席位兼顾不常听语种与不常听曲风；
-                // - 无显式「加大」语种时：约 35% 均衡分配给不常听人声语种 + 约 20% 覆盖多种不常听曲风，带来真正的新鲜感；
-                // - 降权语种受控破圈探针最多 1~2 首（随连续拒绝 0.45^streak 收敛且每 7 天自然回暖）。
-                val maxProbeSlots = if (targetSize >= 4) ceil(targetSize * 0.10).toInt().coerceIn(0, 2) else 0
-                val eligibleProbes = probeBucket.filter { cand ->
-                    val streak = snapshot.probeRejectStreaks[cand.meta.languageCode] ?: 0
-                    if (streak >= 3) {
-                        false
-                    } else {
-                        val mult = PersonalTasteProfileRepository.computeProbeMultiplier(streak)
-                        random.nextDouble() <= mult
-                    }
-                }
-                val probeList = pickFrom(eligibleProbes, maxProbeSlots)
-                val nonProbeBudget = (targetSize - probeList.size).coerceAtLeast(1)
-
-                val boostedTarget = if (hasBoostedLangs) {
-                    (targetSize * DISCOVERY_BOOSTED_QUOTA_RATIO).roundToInt().coerceIn(1, nonProbeBudget)
-                } else 0
-                val boostedPicked = pickBoostedAcrossLanguages(
-                    primaryByLang = boostedStrictByLang,
-                    fallbackByLang = boostedFreshByLang,
-                    totalBoostedQuota = boostedTarget
-                )
-
-                val otherFreshQuota = (nonProbeBudget - boostedPicked.size).coerceAtLeast(0)
-                val otherFresh = if (hasBoostedLangs && otherFreshQuota > 0) {
-                    val defaultVocalLangCount = SongLangTag.languageTags.count {
-                        it != SongLangTag.INSTRUMENTAL && preference.weightFor(it) == PreferenceIntensity.DEFAULT.weight
-                    }
-                    val targetDefaultFloor = when {
-                        defaultVocalLangCount == 0 -> minOf(2, otherFreshQuota)
-                        defaultVocalLangCount == 1 -> (targetSize * 0.20).roundToInt().coerceAtMost(otherFreshQuota)
-                        else -> (targetSize * 0.30).roundToInt().coerceAtMost(otherFreshQuota)
-                    }
-                    val nonBoostedVocal = discoveryStrictFreshBucket.filter {
-                        !it.isBoostedLanguage && it.meta.languageCode != SongLangTag.INSTRUMENTAL.code
-                    }
-                    val nonBoostedInst = discoveryStrictFreshBucket.filter {
-                        !it.isBoostedLanguage && it.meta.languageCode == SongLangTag.INSTRUMENTAL.code
-                    }
-                    // 在非加大默认语种席位中优先穿插不常听语种与不常听曲风
-                    val prioritizedNonBoostedVocal = nonBoostedVocal.sortedWith(
-                        compareByDescending<ScoredCandidate> { it.isUnfamiliarLanguage }
-                            .thenByDescending { it.isUnfamiliarStyle }
-                            .thenByDescending { it.score }
-                    )
-                    val vocalDefaultPicked = pickFrom(prioritizedNonBoostedVocal, targetDefaultFloor)
-                    val instCap = minOf(2, (targetDefaultFloor - vocalDefaultPicked.size).coerceAtLeast(0))
-                    val instDefaultPicked = pickFrom(nonBoostedInst, instCap)
-                    val defaultPicked = vocalDefaultPicked + instDefaultPicked
-                    val openPicked = pickFrom(discoveryStrictFreshBucket, (otherFreshQuota - defaultPicked.size).coerceAtLeast(0))
-                    defaultPicked + openPicked
-                } else if (otherFreshQuota > 0) {
-                    val selectedExplore = ArrayList<ScoredCandidate>(otherFreshQuota)
-                    // 1) 均衡抽取不常听人声语种（按可用语种轮转，避免单一语种垄断）
-                    val unfamiliarByLang = LinkedHashMap<String, ArrayList<ScoredCandidate>>()
-                    for (c in discoveryStrictFreshBucket) {
-                        if (c.isUnfamiliarLanguage && c.meta.languageCode.isNotEmpty()) {
-                            unfamiliarByLang.getOrPut(c.meta.languageCode) { ArrayList() }.add(c)
-                        }
-                    }
-                    if (unfamiliarByLang.isNotEmpty() && snapshot.languageAffinity.isNotEmpty()) {
-                        val langQuota = (otherFreshQuota * DISCOVERY_UNFAMILIAR_LANG_QUOTA_RATIO)
-                            .roundToInt()
-                            .coerceIn(1, otherFreshQuota)
-                        val langOrder = unfamiliarByLang.keys.sortedBy { snapshot.languageAffinity[it] ?: 0.0 }
-                        var roundProgressed = true
-                        while (selectedExplore.size < langQuota && roundProgressed) {
-                            roundProgressed = false
-                            for (lc in langOrder) {
-                                if (selectedExplore.size >= langQuota) break
-                                val one = pickFrom(unfamiliarByLang[lc].orEmpty(), 1)
-                                if (one.isNotEmpty()) {
-                                    selectedExplore.addAll(one)
-                                    roundProgressed = true
-                                }
-                            }
-                        }
-                    }
-                    // 2) 轮转抽取不同「不常听曲风」曲目，拓宽流派跨度
-                    val styleRemBudget = (otherFreshQuota - selectedExplore.size).coerceAtLeast(0)
-                    if (styleRemBudget > 0) {
-                        val styleQuota = (otherFreshQuota * DISCOVERY_UNFAMILIAR_STYLE_FLOOR_RATIO)
-                            .roundToInt()
-                            .coerceAtMost(styleRemBudget)
-                        val unfamiliarByStyle = LinkedHashMap<String, ArrayList<ScoredCandidate>>()
-                        for (c in discoveryStrictFreshBucket) {
-                            if (c.isUnfamiliarStyle && c.meta.languageCode != SongLangTag.INSTRUMENTAL.code) {
-                                val primarySid = c.meta.styleIds.minByOrNull { snapshot.styleAffinity[it] ?: 0.0 } ?: continue
-                                unfamiliarByStyle.getOrPut(primarySid) { ArrayList() }.add(c)
-                            }
-                        }
-                        if (unfamiliarByStyle.isNotEmpty() && styleQuota > 0) {
-                            val styleOrder = unfamiliarByStyle.keys.sortedBy { snapshot.styleAffinity[it] ?: 0.0 }
-                            var styleAdded = 0
-                            var progressed = true
-                            while (styleAdded < styleQuota && progressed) {
-                                progressed = false
-                                for (sid in styleOrder) {
-                                    if (styleAdded >= styleQuota) break
-                                    val one = pickFrom(unfamiliarByStyle[sid].orEmpty(), 1)
-                                    if (one.isNotEmpty()) {
-                                        selectedExplore.addAll(one)
-                                        styleAdded += one.size
-                                        progressed = true
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // 3) 补足剩余尝鲜席位（限制纯音乐 ≤ 2 首，避免挤压人声新歌）
-                    val vocalRest = (otherFreshQuota - selectedExplore.size).coerceAtLeast(0)
-                    if (vocalRest > 0) {
-                        val vocalPool = discoveryStrictFreshBucket.filter { it.meta.languageCode != SongLangTag.INSTRUMENTAL.code }
-                        selectedExplore.addAll(pickFrom(vocalPool, vocalRest))
-                    }
-                    val tailRest = (otherFreshQuota - selectedExplore.size).coerceAtLeast(0)
-                    if (tailRest > 0) {
-                        val alreadyInst = selectedExplore.count { it.meta.languageCode == SongLangTag.INSTRUMENTAL.code }
-                        val instCap = (2 - alreadyInst).coerceAtLeast(0).coerceAtMost(tailRest)
-                        if (instCap > 0) {
-                            val instPool = discoveryStrictFreshBucket.filter { it.meta.languageCode == SongLangTag.INSTRUMENTAL.code }
-                            selectedExplore.addAll(pickFrom(instPool, instCap))
-                        }
-                    }
-                    selectedExplore
-                } else {
-                    emptyList()
-                }
-
-                val ordered = ArrayList<ScoredCandidate>(boostedPicked.size + otherFresh.size + probeList.size)
-                ordered.addAll(boostedPicked)
-                ordered.addAll(otherFresh)
-                ordered.sortByDescending { it.score }
-                // 把受控降权探针自然穿插到中后段（不突兀置于首曲）
-                probeList.forEachIndexed { idx, probe ->
-                    val insertPos = ((ordered.size / (probeList.size + 1)) * (idx + 1) + 2)
-                        .coerceIn(0, ordered.size)
-                    ordered.add(insertPos, probe)
-                }
-
-                val diversified = enforceMmrDiversitySpacing(ordered, minGap = 5, mode = mode).toMutableList()
-                if (diversified.size < targetSize) {
-                    val fill = pickFrom(discoveryStrictFreshBucket, targetSize - diversified.size, relaxArtistCap = false)
-                    diversified.addAll(fill)
-                }
-                if (diversified.size < targetSize) {
-                    val fallbackNonFam = pickFrom(freshBucket, targetSize - diversified.size, relaxArtistCap = true)
-                    diversified.addAll(fallbackNonFam)
-                }
-                diversified.take(targetSize)
-            }
-        }
-    }
-
-    private fun interleaveWithSpacing(
-        primary: List<ScoredCandidate>,
-        secondary: List<ScoredCandidate>,
-        tertiary: List<ScoredCandidate>,
-        minArtistGap: Int,
-        mode: RecommendationMode
-    ): List<ScoredCandidate> {
-        val mixed = ArrayList<ScoredCandidate>(primary.size + secondary.size + tertiary.size)
-        val pQueue = ArrayDeque(primary)
-        val sQueue = ArrayDeque(secondary)
-        val tQueue = ArrayDeque(tertiary)
-        var step = 0
-        while (pQueue.isNotEmpty() || sQueue.isNotEmpty() || tQueue.isNotEmpty()) {
-            when (step % 4) {
-                0, 2 -> {
-                    pQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: sQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: tQueue.removeFirstOrNull()?.let(mixed::add)
-                }
-                1 -> {
-                    sQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: pQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: tQueue.removeFirstOrNull()?.let(mixed::add)
-                }
-                else -> {
-                    tQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: pQueue.removeFirstOrNull()?.let(mixed::add)
-                        ?: sQueue.removeFirstOrNull()?.let(mixed::add)
-                }
-            }
-            step++
-        }
-        return enforceMmrDiversitySpacing(mixed, minGap = minArtistGap, mode = mode)
-    }
-
-    /**
-     * 四维 MMR（最大边际相关性）多样性交错重排（向后兼容旧签名）：
-     * 联合约束 **歌手间隔、封面/专辑、语种连播长度、曲风 Jaccard 距离与召回来源**，
-     * 避免同语种/同流派/同来源连续扎堆，同时保持高分好歌靠前呈现。
-     */
     internal fun enforceDiversitySpacing(
         candidates: List<ScoredCandidate>,
         minGap: Int
-    ): List<Song> {
-        val ordered = enforceMmrDiversitySpacing(candidates, minGap = minGap, mode = RecommendationMode.DISCOVERY)
-        return ArrayList<Song>(ordered.size).apply {
-            for (i in 0 until ordered.size) add(ordered[i].song)
-        }
-    }
+    ): List<Song> = enforceDiversitySpacingImpl(candidates, minGap)
 
     internal fun enforceMmrDiversitySpacing(
         candidates: List<ScoredCandidate>,
         minGap: Int,
         mode: RecommendationMode = RecommendationMode.BALANCED
-    ): List<ScoredCandidate> {
-        if (candidates.size <= 2) return candidates
-        val remaining = ArrayList<ScoredCandidate>(candidates)
-        val result = ArrayList<ScoredCandidate>(candidates.size)
-        val recentArtistCounts = HashMap<String, Int>(minGap.coerceAtLeast(1) * 3)
-
-        var minScore = Double.POSITIVE_INFINITY
-        var maxScore = Double.NEGATIVE_INFINITY
-        for (i in 0 until remaining.size) {
-            val s = remaining[i].score
-            if (s < minScore) minScore = s
-            if (s > maxScore) maxScore = s
-        }
-        val scoreSpan = (maxScore - minScore).takeIf { it > 1e-6 } ?: 1.0
-        val lambda = when (mode) {
-            RecommendationMode.DISCOVERY -> 0.58
-            RecommendationMode.BALANCED -> 0.68
-            RecommendationMode.FAMILIAR -> 0.74
-        }
-
-        fun hasArtistConflict(cand: ScoredCandidate): Boolean {
-            val artists = cand.artistsLower
-            for (i in 0 until artists.size) {
-                if ((recentArtistCounts[artists[i]] ?: 0) > 0) return true
-            }
-            return false
-        }
-
-        fun styleJaccard(a: Set<String>, b: Set<String>): Double {
-            if (a.isEmpty() || b.isEmpty()) return 0.0
-            val small = if (a.size <= b.size) a else b
-            val large = if (a.size <= b.size) b else a
-            var inter = 0
-            for (sid in small) {
-                if (sid in large) inter++
-            }
-            if (inter == 0) return 0.0
-            val union = a.size + b.size - inter
-            return if (union > 0) inter.toDouble() / union.toDouble() else 0.0
-        }
-
-        var currentLangStreak = 0
-        var currentLangCode = ""
-
-        while (remaining.isNotEmpty()) {
-            val chosenIdx = if (result.isEmpty()) {
-                // 首曲选择最高分且非降权探针的曲目，兼顾首印象品质
-                var bestIdx = 0
-                var bestScore = Double.NEGATIVE_INFINITY
-                var foundNonProbe = false
-                for (i in 0 until remaining.size) {
-                    val c = remaining[i]
-                    val nonProbe = !c.isReducedLanguageProbe
-                    if (nonProbe && !foundNonProbe) {
-                        foundNonProbe = true
-                        bestIdx = i
-                        bestScore = c.score
-                    } else if (nonProbe == foundNonProbe && c.score > bestScore) {
-                        bestIdx = i
-                        bestScore = c.score
-                    }
-                }
-                bestIdx
-            } else {
-                val prev = result[result.size - 1]
-                val prev2 = if (result.size >= 2) result[result.size - 2] else null
-                val prevCover = prev.song.coverUrl
-                val prevAlbum = prev.song.album
-                val prevStyles = prev.meta.styleIds
-                val prev2Styles = prev2?.meta?.styleIds ?: emptySet()
-                val prevSource = prev.source
-                val prev2Source = prev2?.source
-
-                var bestNoArtistIdx = -1
-                var bestNoArtistMmr = Double.NEGATIVE_INFINITY
-                var bestFallbackIdx = 0
-                var bestFallbackMmr = Double.NEGATIVE_INFINITY
-
-                for (i in 0 until remaining.size) {
-                    val cand = remaining[i]
-                    val normRel = ((cand.score - minScore) / scoreSpan).coerceIn(0.0, 1.0)
-                    val artistConflict = hasArtistConflict(cand)
-
-                    var penalty = 0.0
-                    // 1. 封面 / 专辑维
-                    if (prevCover.isNotBlank() && cand.song.coverUrl == prevCover) {
-                        penalty += 0.85
-                    } else if (prevAlbum.isNotBlank() && cand.song.album == prevAlbum) {
-                        penalty += 0.35
-                    }
-                    // 2. 曲风 Jaccard 维（相邻强打散 + 隔首轻衰减）
-                    val sim1 = styleJaccard(cand.meta.styleIds, prevStyles)
-                    if (sim1 > 0.0) {
-                        penalty += 0.82 * sim1
-                    } else if (prev2Styles.isNotEmpty()) {
-                        val sim2 = styleJaccard(cand.meta.styleIds, prev2Styles)
-                        if (sim2 > 0.0) penalty += 0.14 * sim2
-                    }
-                    // 3. 语种连播维（多语种并存时自然交错，杜绝 3 首以上连续同语种扎堆）
-                    val candLang = cand.meta.languageCode
-                    if (candLang.isNotEmpty() && candLang == currentLangCode) {
-                        penalty += when {
-                            currentLangStreak >= 2 -> 1.10
-                            mode == RecommendationMode.DISCOVERY -> 0.56
-                            else -> 0.36
-                        }
-                    }
-                    // 4. 召回来源维（避免连续同盲盒/同单卡扎堆）
-                    if (cand.source == prevSource) {
-                        penalty += if (prev2Source == cand.source) 0.36 else 0.22
-                    }
-                    // 轻度避免降权探针出现在第 2 首（result.size == 1）
-                    if (cand.isReducedLanguageProbe && result.size < 2) {
-                        penalty += 0.65
-                    }
-
-                    val mmr = lambda * normRel - penalty
-                    if (!artistConflict) {
-                        if (mmr > bestNoArtistMmr) {
-                            bestNoArtistMmr = mmr
-                            bestNoArtistIdx = i
-                        }
-                    } else if (mmr > bestFallbackMmr) {
-                        bestFallbackMmr = mmr
-                        bestFallbackIdx = i
-                    }
-                }
-                if (bestNoArtistIdx >= 0) bestNoArtistIdx else bestFallbackIdx
-            }
-
-            val picked = remaining.removeAt(chosenIdx)
-            result.add(picked)
-            val pickedLang = picked.meta.languageCode
-            if (pickedLang.isNotEmpty() && pickedLang == currentLangCode) {
-                currentLangStreak++
-            } else {
-                currentLangCode = pickedLang
-                currentLangStreak = if (pickedLang.isNotEmpty()) 1 else 0
-            }
-            for (a in picked.artistsLower) {
-                recentArtistCounts[a] = (recentArtistCounts[a] ?: 0) + 1
-            }
-            if (minGap > 0 && result.size > minGap) {
-                val expired = result[result.size - 1 - minGap]
-                for (a in expired.artistsLower) {
-                    val nextCnt = (recentArtistCounts[a] ?: 0) - 1
-                    if (nextCnt <= 0) recentArtistCounts.remove(a) else recentArtistCounts[a] = nextCnt
-                }
-            }
-        }
-        return result
-    }
+    ): List<ScoredCandidate> = enforceMmrDiversitySpacingImpl(candidates, minGap, mode)
 
     internal fun resolveEverydayStyleTagArg(
         mode: RecommendationMode,
         preference: StructuredListeningPreference,
         snapshot: TasteScoringSnapshot,
         batchIdx: Int
-    ): String {
-        val pureMusicBlocked = preference.weightFor(SongLangTag.INSTRUMENTAL) <= 0
-        val djBlocked = preference.weightFor(SongLangTag.DJ) <= 0
-        fun isBlockedGroup(tagId: String): Boolean =
-            (tagId == "S20" && pureMusicBlocked) || (tagId == "S9" && djBlocked)
+    ): String = resolveEverydayStyleTagArgImpl(mode, preference, snapshot, batchIdx)
 
-        val safeBatch = batchIdx.coerceAtLeast(0)
-        val userStyleTags = preference.enabledStyleIds
-            .mapNotNull { StylePrefTag.fromId(it)?.everydayTagId?.takeIf { id -> id.isNotBlank() } }
-            .filterNot(::isBlockedGroup)
-            .distinct()
-        val boostedLangTags = preference.boostedLanguageCodes()
-            .flatMap { code -> SongLangTag.fromCode(code)?.everydayTagIds.orEmpty() }
-            .filterNot(::isBlockedGroup)
-            .distinct()
-
-        if (mode == RecommendationMode.DISCOVERY) {
-            val allowedGroups = discoveryStyleTagGroups
-                .filterNot(::isBlockedGroup)
-                .ifEmpty { listOf("S11", "S6", "S5", "S7") }
-
-            val effectiveGroups = if (snapshot.styleAffinity.isNotEmpty() && allowedGroups.size > 3) {
-                val topHabitualGroups = snapshot.styleAffinity.entries
-                    .asSequence()
-                    .filter { it.value > 0.0 }
-                    .sortedByDescending { it.value }
-                    .mapNotNull { (styleId, _) ->
-                        StylePrefTag.fromId(styleId)?.everydayTagId?.takeIf { it.isNotBlank() && it in allowedGroups }
-                    }
-                    .distinct()
-                    .take(2)
-                    .toList()
-                val filtered = allowedGroups.toMutableList()
-                for (habitGroup in topHabitualGroups) {
-                    if (filtered.size <= 3) break
-                    filtered.remove(habitGroup)
-                }
-                filtered
-            } else {
-                allowedGroups
-            }
-
-            // 尝鲜模式下不再无视用户显式勾选的曲风与加大语种：混搭 1 个显式偏好标签 + 1 个异质探索标签
-            if (userStyleTags.isNotEmpty()) {
-                val explicitTag = userStyleTags[safeBatch % userStyleTags.size]
-                val explorePool = if (boostedLangTags.isNotEmpty() && safeBatch % 2 == 0) {
-                    boostedLangTags
-                } else {
-                    effectiveGroups
-                }
-                val partner = explorePool.firstOrNull { it != explicitTag }
-                    ?: effectiveGroups[safeBatch % effectiveGroups.size]
-                return if (partner == explicitTag) explicitTag else "$explicitTag,$partner"
-            }
-            if (boostedLangTags.isNotEmpty()) {
-                val langTag = boostedLangTags[safeBatch % boostedLangTags.size]
-                val exploreTag = effectiveGroups[safeBatch % effectiveGroups.size]
-                return if (exploreTag == langTag) langTag else "$langTag,$exploreTag"
-            }
-
-            val g1 = effectiveGroups[safeBatch % effectiveGroups.size]
-            val g2 = effectiveGroups[(safeBatch + 2) % effectiveGroups.size]
-            return if (g1 == g2) g1 else "$g1,$g2"
-        }
-
-        if (userStyleTags.isNotEmpty()) {
-            val first = userStyleTags[safeBatch % userStyleTags.size]
-            if (userStyleTags.size == 1) return first
-            val second = userStyleTags[(safeBatch + 1) % userStyleTags.size]
-            return if (first == second) first else "$first,$second"
-        }
-
-        val affinityStyleTags = snapshot.styleAffinity.entries
-            .asSequence()
-            .filter { it.value > 0.0 }
-            .sortedByDescending { it.value }
-            .mapNotNull { (styleId, _) ->
-                StylePrefTag.fromId(styleId)?.everydayTagId?.takeIf { id -> id.isNotBlank() }
-            }
-            .filterNot(::isBlockedGroup)
-            .distinct()
-            .take(2)
-            .toList()
-        if (affinityStyleTags.isNotEmpty()) {
-            return affinityStyleTags.joinToString(",")
-        }
-        return boostedLangTags.take(2).joinToString(",")
-    }
-
-    /**
-     * 为尝鲜模式生成独立的第二路「不常听曲风」探索标签参数（与主风格通道错开），
-     * 返回 `Pair(tagids, primaryStylePrefId)` 以便为召回结果注入准确的 `channelStyleHint`。
-     */
     internal fun resolveDiscoveryUnfamiliarStyleArg(
         preference: StructuredListeningPreference,
         snapshot: TasteScoringSnapshot,
         batchIdx: Int,
         primaryTagArg: String
-    ): Pair<String, String>? {
-        val pureMusicBlocked = preference.weightFor(SongLangTag.INSTRUMENTAL) <= 0
-        val djBlocked = preference.weightFor(SongLangTag.DJ) <= 0
-        val usedPrimary = primaryTagArg.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        val allowed = discoveryStyleTagGroups.filterNot { id ->
-            (id == "S20" && pureMusicBlocked) || (id == "S9" && djBlocked) || id == "S20"
-        }
-        if (allowed.isEmpty()) return null
-        val habitualTop = snapshot.styleAffinity.entries
-            .asSequence()
-            .filter { it.value >= 0.45 }
-            .sortedByDescending { it.value }
-            .mapNotNull { StylePrefTag.fromId(it.key)?.everydayTagId }
-            .toSet()
-        val unfamiliar = allowed.filter { it !in habitualTop && it !in usedPrimary }
-            .ifEmpty { allowed.filter { it !in usedPrimary } }
-            .ifEmpty { allowed }
-        val safeBatch = batchIdx.coerceAtLeast(0)
-        val pickedTag = unfamiliar[(safeBatch * 3 + 1) % unfamiliar.size]
-        val styleId = EVERYDAY_TAG_TO_STYLE_ID[pickedTag].orEmpty()
-        return pickedTag to styleId
-    }
-
-    private suspend fun recallArtistDeepCuts(
-        seeds: List<Song>,
-        batchIdx: Int,
-        musicRepo: MusicApiRepository
-    ): List<Song> = coroutineScope {
-        currentCoroutineContext().ensureActive()
-        val artistIdByLower = LinkedHashMap<String, Pair<String, String>>()
-        for (s in seeds) {
-            val splitNames = PersonalTasteProfileRepository.splitNormalizedArtists(s.artist)
-            val primaryArtistId = s.artistId.trim()
-                .takeIf { it.isNotBlank() && it != "0" && !it.contains(",") }
-                .orEmpty()
-            splitNames.forEachIndexed { idx, name ->
-                val lower = name.lowercase(Locale.ROOT)
-                // 合唱曲目仅首位主歌手可绑定 s.artistId，合作歌手一律不套用主歌手 ID 而走名称精确检索
-                val resolvedId = if (idx == 0) primaryArtistId else ""
-                val prev = artistIdByLower[lower]
-                if (prev == null || (prev.second.isEmpty() && resolvedId.isNotEmpty())) {
-                    artistIdByLower[lower] = name to resolvedId
-                }
-            }
-        }
-        val artists = artistIdByLower.values.toList()
-        if (artists.isEmpty()) return@coroutineScope emptyList()
-        val safeBatch = batchIdx and Int.MAX_VALUE
-        val chosen = (0 until minOf(3, artists.size)).map { i ->
-            artists[(safeBatch * 3 + i) % artists.size]
-        }
-        val deepPage = (safeBatch % 5) + 2
-        val lists = chosen.map { (name, artistId) ->
-            async {
-                currentCoroutineContext().ensureActive()
-                val byId = if (artistId.isNotBlank() && artistId != "0") {
-                    suspendRunCatching {
-                        musicRepo.artistSongs(artistId, sort = if (safeBatch % 2 == 0) "new" else "hot", page = deepPage, pageSize = 15)
-                    }.getOrDefault(emptyList())
-                } else emptyList()
-                if (byId.isNotEmpty()) {
-                    byId
-                } else {
-                    currentCoroutineContext().ensureActive()
-                    val searched = suspendRunCatching {
-                        musicRepo.searchSongs(name, page = deepPage, pageSize = 15).songs
-                    }.getOrDefault(emptyList())
-                    val nameLower = name.lowercase(Locale.ROOT)
-                    val exactMatches = searched.filter { song ->
-                        PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist).any { it == nameLower }
-                    }
-                    exactMatches.ifEmpty {
-                        searched.filter { song ->
-                            PersonalTasteProfileRepository.splitNormalizedArtistsLower(song.artist).any {
-                                it.contains(nameLower) || nameLower.contains(it)
-                            }
-                        }
-                    }
-                }
-            }
-        }.map { it.await() }
-        val merged = mutableListOf<Song>()
-        val maxLen = lists.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until maxLen) {
-            for (l in lists) if (i < l.size) merged.add(l[i])
-        }
-        merged
-    }
+    ): Pair<String, String>? = resolveDiscoveryUnfamiliarStyleArgImpl(preference, snapshot, batchIdx, primaryTagArg)
 
     /**
      * 每日推荐硬屏蔽离线/兼容过滤工具：

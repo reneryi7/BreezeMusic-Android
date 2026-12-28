@@ -322,9 +322,9 @@ class UsbExclusiveAndCommentsParityTest {
             .first { java.io.File(it, "app/src/phone/AndroidManifest.xml").exists() }
 
         // 1. phone / tablet 均声明 MODIFY_AUDIO_SETTINGS，car 变体物理隔离不声明
-        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readText(Charsets.UTF_8)
-        val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readText(Charsets.UTF_8)
-        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readText(Charsets.UTF_8)
+        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val tabletManifest = java.io.File(root, "app/src/tablet/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
         assertTrue("phone Manifest 必须声明 MODIFY_AUDIO_SETTINGS", phoneManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
         assertTrue("tablet Manifest 必须声明 MODIFY_AUDIO_SETTINGS", tabletManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
         assertFalse("car Manifest 不应声明多余的 MODIFY_AUDIO_SETTINGS", carManifest.contains("android.permission.MODIFY_AUDIO_SETTINGS"))
@@ -344,7 +344,7 @@ class UsbExclusiveAndCommentsParityTest {
         assertEquals(AudioFormat.CHANNEL_OUT_STEREO, picked.selectedCandidate?.channelMask)
 
         // 3. UsbExclusiveAudioManager 状态发布定序契约：先发布 _state 再通知旁路/路由回调，确保 Offload 同步读到最新态
-        val usbMgrSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/UsbExclusiveAudioManager.kt").readText(Charsets.UTF_8)
+        val usbMgrSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/UsbExclusiveAudioManager.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("UsbExclusiveAudioManager 应使用单线程串行执行器", usbMgrSrc.contains("usbSerialExecutor"))
         assertTrue("UsbExclusiveAudioManager 应具备三参 onRoutingStateChanged 支持热重配", usbMgrSrc.contains("requiresAudioTrackRebind: Boolean"))
 

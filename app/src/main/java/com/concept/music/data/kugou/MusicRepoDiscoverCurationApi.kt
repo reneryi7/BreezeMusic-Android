@@ -55,7 +55,7 @@ internal fun normalizeCurationCoverUrl(raw: String?, size: Int = 400): String {
     return imageUrl(normalized)
 }
 
-private fun formatCompactCount(count: Long): String {
+internal fun formatCompactCount(count: Long): String {
     if (count <= 0L) return ""
     return when {
         count >= 100_000_000L -> String.format(Locale.US, "%.1f亿", count / 100_000_000.0)

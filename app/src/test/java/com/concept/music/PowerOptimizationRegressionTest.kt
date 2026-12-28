@@ -304,29 +304,29 @@ class PowerOptimizationRegressionTest {
         // 防止 lifecycle-runtime-compose 2.8.x + Compose 1.6.x 在 R8 混淆后冷启抛出 LocalLifecycleOwner not present
         val appDir = listOf(File("."), File("app")).firstOrNull { File(it, "proguard-rules.pro").isFile }
             ?: error("找不到 app/proguard-rules.pro")
-        val proguard = File(appDir, "proguard-rules.pro").readText()
+        val proguard = File(appDir, "proguard-rules.pro").readModuleSourceText()
         assertTrue(
             "proguard-rules.pro 必须保留 AndroidCompositionLocals_androidKt.getLocalLifecycleOwner",
             proguard.contains("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt") &&
                 proguard.contains("getLocalLifecycleOwner()")
         )
-        val themeSource = File(appDir, "src/main/java/com/concept/music/ui/theme/Theme.kt").readText()
+        val themeSource = File(appDir, "src/main/java/com/concept/music/ui/theme/Theme.kt").readModuleSourceText()
         assertTrue(
             "ConceptMusicTheme 必须显式桥接 androidx.lifecycle.compose.LocalLifecycleOwner",
             themeSource.contains("androidx.lifecycle.compose.LocalLifecycleOwner provides")
         )
         // 首页「猜你喜欢」黑胶与迷你播放条 36dp 封面均应节流为 30fps（不修改窗口 preferredRefreshRate）
-        val fmCardSource = File(appDir, "src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readText()
+        val fmCardSource = File(appDir, "src/main/java/com/concept/music/ui/home/PersonalFmStageCard.kt").readModuleSourceText()
         assertTrue(
             "FmSleeveVinylStage 应通过 delay(throttleSleepMs) 节流至 30fps",
             fmCardSource.contains("val throttleSleepMs = 26L") && fmCardSource.contains("delay(throttleSleepMs)")
         )
-        val miniBarSource = File(appDir, "src/main/java/com/concept/music/ui/components/MiniPlayerBar.kt").readText()
+        val miniBarSource = File(appDir, "src/main/java/com/concept/music/ui/components/MiniPlayerBar.kt").readModuleSourceText()
         assertTrue(
             "MiniPlayerBar 旋转封面应通过 delay(throttleSleepMs) 节流至 30fps",
             miniBarSource.contains("val throttleSleepMs = 26L") && miniBarSource.contains("delay(throttleSleepMs)")
         )
-        val serviceSource = File(appDir, "src/main/java/com/concept/music/service/PlaybackService.kt").readText()
+        val serviceSource = File(appDir, "src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText()
         assertTrue(
             "PlaybackService 冷启 crossfade_seconds 默认值应与 ViewModel (CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS = 0s) 一致",
             serviceSource.contains("prefs.getInt(\"crossfade_seconds\", CrossfadePolicy.DEFAULT_CROSSFADE_SECONDS)")

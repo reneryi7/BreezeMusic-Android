@@ -276,7 +276,7 @@ class TrueCrossfadeEngineTest {
         assertFalse("默认手动切歌平滑交叉开关应关闭", defaultState.manualSkipCrossfadeEnabled)
 
         val appDir = listOf(File("app"), File(".")).first { File(it, "src/main/java").exists() }
-        val serviceSource = File(appDir, "src/main/java/com/concept/music/service/PlaybackService.kt").readText()
+        val serviceSource = File(appDir, "src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText()
         assertTrue(
             "PlaybackService 必须挂载 DualDeckCrossfadePlayer",
             serviceSource.contains("DualDeckCrossfadePlayer(") && serviceSource.contains("AdaptiveDeckLoadControl(")
@@ -291,7 +291,7 @@ class TrueCrossfadeEngineTest {
             serviceSource.contains("override fun onTrimMemory") && serviceSource.contains("releaseSecondaryIfIdle = true")
         )
 
-        val settingsSource = File(appDir, "src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readText()
+        val settingsSource = File(appDir, "src/main/java/com/concept/music/ui/settings/SettingsScreen.kt").readModuleSourceText()
         assertTrue(
             "设置页必须升级为 0..12s 交叉淡入淡出并包含手动切歌平滑交叉开关",
             settingsSource.contains("\"交叉淡入淡出\"") &&

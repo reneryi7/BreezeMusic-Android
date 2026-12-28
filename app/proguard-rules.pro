@@ -66,3 +66,23 @@
     public static int d(...);
     public static int i(...);
 }
+
+# Strip Jetpack Compose tracing markers from precompiled Compose/Material3 AARs in release builds
+-assumenosideeffects public class androidx.compose.runtime.ComposerKt {
+    boolean isTraceInProgress() return false;
+    void traceEventStart(int, int, int, java.lang.String);
+    void traceEventStart(int, java.lang.String);
+    void traceEventEnd();
+}
+
+# Strip Kotlin compiler runtime null-check parameter assertions & parameter-name string constants across app & Jetpack libraries
+-assumenosideeffects class kotlin.jvm.internal.Intrinsics {
+    public static void checkNotNull(java.lang.Object);
+    public static void checkNotNull(java.lang.Object, java.lang.String);
+    public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkNotNullExpressionValue(java.lang.Object, java.lang.String);
+    public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkNotNullParameter(java.lang.Object, java.lang.String);
+    public static void checkReturnedValueIsNotNull(java.lang.Object, java.lang.String);
+    public static void checkFieldIsNotNull(java.lang.Object, java.lang.String);
+}

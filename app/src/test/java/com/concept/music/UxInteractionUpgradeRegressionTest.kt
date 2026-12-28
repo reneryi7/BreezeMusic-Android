@@ -19,7 +19,7 @@ class UxInteractionUpgradeRegressionTest {
             .first { File(it, "app/src/main/java/com/concept/music/ui/theme/ConceptInteractiveModifiers.kt").exists() }
 
     private fun readSource(relativePath: String): String =
-        File(projectRoot(), relativePath).readText(Charsets.UTF_8).replace("\r\n", "\n")
+        File(projectRoot(), relativePath).readModuleSourceText(Charsets.UTF_8).replace("\r\n", "\n")
 
     @Test
     fun dragRangeSelection_supportsForwardBackwardReverseUndoAndDeselect() {

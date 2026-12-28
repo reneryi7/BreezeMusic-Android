@@ -1243,12 +1243,9 @@ class StabilityStateAndPermissionClosureTest {
             .readModuleSourceText(Charsets.UTF_8)
             .replace("\r\n", "\n")
 
-        val expectedPattern =
-            "            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing\n" +
-                "        }\n" +
-                "        return try {\n" +
-                "            withContext(Dispatchers.IO) {"
-        val matches = Regex(Regex.escape(expectedPattern)).findAll(src).count()
+        val matches = Regex(
+            """if \(!inFlightCurationLoadMoreKeys\.add\(lockKey\)\) return existing\s*\}\s*return try \{\s*withContext\(Dispatchers\.IO\) \{"""
+        ).findAll(src).count()
         assertEquals(
             "3 个灵感歌单分页加载入口必须在 add(lockKey) 后立即以外层 try { withContext(Dispatchers.IO) { ... } } finally 释放锁",
             3,

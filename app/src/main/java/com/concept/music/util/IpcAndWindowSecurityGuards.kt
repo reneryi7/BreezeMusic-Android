@@ -130,7 +130,7 @@ internal object IpcAndWindowSecurityGuards {
         return false
     }
 
-    private fun sleepBackoffQuietly(delayMs: Long): Boolean {
+    internal fun sleepBackoffQuietly(delayMs: Long): Boolean {
         return try {
             Thread.sleep(delayMs)
             true

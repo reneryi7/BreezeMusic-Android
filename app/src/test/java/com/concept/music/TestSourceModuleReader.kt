@@ -12,6 +12,7 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     "data/kugou/MusicRepository.kt" to listOf(
         "data/kugou/MusicRepoPlaybackResolver.kt",
         "data/kugou/MusicRepoPlaylistApi.kt",
+        "data/kugou/playlist/MusicRepoPlaylistSongsFetcher.kt",
         "data/kugou/MusicRepoMetadataEnricher.kt",
         "data/kugou/MusicRepoSearchApi.kt",
         "data/kugou/MusicRepoCatalogApi.kt",
@@ -21,6 +22,9 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "data/kugou/MusicRepoUserAssetsApi.kt",
         "data/kugou/MusicRepoCommentsApi.kt",
         "data/kugou/MusicRepoSongParserAndShare.kt"
+    ),
+    "data/kugou/MusicRepoPlaylistApi.kt" to listOf(
+        "data/kugou/playlist/MusicRepoPlaylistSongsFetcher.kt"
     ),
     "data/kugou/KugouExtendedApis.kt" to listOf(
         "data/kugou/KugouSearchVersionAndLyricApi.kt",
@@ -37,23 +41,41 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "util/IpcAndWindowSecurityGuards.kt",
         "util/BoundedLruCache.kt"
     ),
+    "data/recommendation/PersonalRecommendationEngine.kt" to listOf(
+        "data/recommendation/engine/RecommendationDedupeAndSampling.kt",
+        "data/recommendation/engine/RecommendationCandidateAggregator.kt",
+        "data/recommendation/engine/RecommendationQuotaAndMmrExt.kt"
+    ),
     "service/PlaybackService.kt" to listOf(
         "service/HeadsetMediaButtonController.kt",
         "service/CarLyricForwardingPlayer.kt",
         "service/ServiceSleepTimerController.kt",
-        "service/PlaybackServiceCarBrowseDelegate.kt"
+        "service/PlaybackServiceCarBrowseDelegate.kt",
+        "service/playback/AudioOnlyMediaFactories.kt",
+        "service/playback/PlaybackPolicyAndNotificationLayout.kt",
+        "service/playback/PlaybackHardwareAndFocusExt.kt",
+        "service/playback/PlaybackLiveLyricAndFgsExt.kt"
     ),
     "service/SystemLyricBridge.kt" to listOf(
         "service/DesktopLyricLayoutEngine.kt",
-        "service/NativeDesktopLyricView.kt"
+        "service/NativeDesktopLyricView.kt",
+        "service/lyric/DesktopLyricCanvasControlsExt.kt"
+    ),
+    "service/NativeDesktopLyricView.kt" to listOf(
+        "service/lyric/DesktopLyricCanvasControlsExt.kt"
     ),
     "service/AudioEffectManager.kt" to listOf(
         "service/AudioEffectPresetsAndModels.kt",
         "service/OfficialEffectAssetStore.kt",
-        "service/PartitionedFftConvolver.kt"
+        "service/PartitionedFftConvolver.kt",
+        "service/dsp/AudioEffectOfficialCatalogExt.kt",
+        "service/dsp/AudioEffectPeqEngine.kt",
+        "service/dsp/AudioEffectPersistenceExt.kt"
     ),
     "service/ConceptMasteringAudioProcessor.kt" to listOf(
-        "service/BiquadStereoFilter.kt"
+        "service/BiquadStereoFilter.kt",
+        "service/dsp/PcmBlockConverter.kt",
+        "service/dsp/MasteringCoefficientUpdater.kt"
     ),
     "service/LocalAudioMetadataParser.kt" to listOf(
         "service/LocalFlacAndOggParser.kt",
@@ -72,29 +94,56 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     ),
     "MainActivity.kt" to listOf(
         "ui/navigation/MainAppScaffold.kt",
+        "ui/navigation/scaffold/MainScaffoldNavigationHelpers.kt",
+        "ui/navigation/scaffold/MainHomeTabsStage.kt",
         "ui/navigation/MainGlobalOverlaysHost.kt"
+    ),
+    "ui/navigation/MainAppScaffold.kt" to listOf(
+        "ui/navigation/scaffold/MainScaffoldNavigationHelpers.kt",
+        "ui/navigation/scaffold/MainHomeTabsStage.kt"
     ),
     "ui/viewmodel/MusicPlayerViewModel.kt" to listOf(
         "ui/viewmodel/PlayerUiModels.kt",
         "ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt",
+        "ui/viewmodel/player/MusicPlayerPlaybackCoreExt.kt",
+        "ui/viewmodel/player/MusicPlayerPersistenceExt.kt",
         "ui/viewmodel/MusicPlayerCommentsAndSettingsExt.kt"
+    ),
+    "ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt" to listOf(
+        "ui/viewmodel/player/MusicPlayerPersistenceExt.kt"
+    ),
+    "ui/viewmodel/HomeViewModel.kt" to listOf(
+        "ui/viewmodel/home/HomePersonalFmFeedbackExt.kt",
+        "ui/viewmodel/home/HomeDiscoverCurationExt.kt"
     ),
     "ui/viewmodel/LibraryViewModel.kt" to listOf(
         "ui/viewmodel/LibraryPlaylistCrudExt.kt",
         "ui/viewmodel/LibraryAuthControllerExt.kt",
         "ui/viewmodel/LibraryPlaylistCoverAndOrderExt.kt",
-        "ui/viewmodel/LibraryCloudRankAndLocalExt.kt"
+        "ui/viewmodel/LibraryCloudRankAndLocalExt.kt",
+        "ui/viewmodel/library/LibrarySyncAndSectionExt.kt"
     ),
     "ui/home/HomeScreen.kt" to listOf(
         "ui/home/DailyRecommendScreen.kt",
         "ui/home/PersonalFmStageCard.kt",
         "ui/home/HomeSectionCards.kt",
         "ui/home/DiscoverPlaylistCurationSection.kt",
-        "ui/home/InspirationPlaylistScreen.kt"
+        "ui/home/curation/DiscoverCurationStateAndSort.kt",
+        "ui/home/curation/DiscoverCurationPickerSheets.kt",
+        "ui/home/InspirationPlaylistScreen.kt",
+        "ui/home/curation/InspirationScenePanes.kt"
+    ),
+    "ui/home/DiscoverPlaylistCurationSection.kt" to listOf(
+        "ui/home/curation/DiscoverCurationStateAndSort.kt",
+        "ui/home/curation/DiscoverCurationPickerSheets.kt"
+    ),
+    "ui/home/InspirationPlaylistScreen.kt" to listOf(
+        "ui/home/curation/InspirationScenePanes.kt"
     ),
     "ui/home/RankAndNewSongScreens.kt" to listOf(
         "ui/home/NewSongExpressScreen.kt",
-        "ui/home/RankDetailScreen.kt"
+        "ui/home/RankDetailScreen.kt",
+        "ui/home/curation/RankPickerSheets.kt"
     ),
     "ui/comment/CommentsScreen.kt" to listOf(
         "ui/comment/CommentTreeEngine.kt",
@@ -104,8 +153,14 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/comment/ResourceCommentsScreen.kt"
     ),
     "ui/library/PlaylistDetailScreen.kt" to listOf(
+        "ui/library/detail/PlaylistSortAndSelectionHelpers.kt",
+        "ui/library/detail/PlaylistDetailDialogsHost.kt",
         "ui/library/PlaylistDetailHeaderAndHero.kt",
+        "ui/library/detail/PlaylistSpecialEditorialHero.kt",
         "ui/library/PlaylistDetailSheetsAndDragRow.kt"
+    ),
+    "ui/library/PlaylistDetailHeaderAndHero.kt" to listOf(
+        "ui/library/detail/PlaylistSpecialEditorialHero.kt"
     ),
     "ui/library/LocalMusicTabContent.kt" to listOf(
         "ui/library/LocalMusicComponents.kt"
@@ -115,7 +170,11 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     ),
     "ui/library/CloudDiskScreen.kt" to listOf(
         "ui/library/CloudDiskComponents.kt",
+        "ui/library/cloud/CloudDiskSongRowAndDialogs.kt",
         "ui/library/CloudDiskUploadComponents.kt"
+    ),
+    "ui/library/CloudDiskComponents.kt" to listOf(
+        "ui/library/cloud/CloudDiskSongRowAndDialogs.kt"
     ),
     "ui/library/ListenRankScreen.kt" to listOf(
         "ui/library/ListenRankComponents.kt"
@@ -124,6 +183,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/library/ArtistDetailComponents.kt"
     ),
     "ui/settings/SettingsScreen.kt" to listOf(
+        "ui/settings/sections/SettingsAppearanceAndQualitySection.kt",
+        "ui/settings/sections/SettingsPlaybackControlSection.kt",
         "ui/settings/AppUpdateChecker.kt",
         "ui/settings/SettingsSharedComponents.kt",
         "ui/settings/SettingsSearchCatalog.kt"
@@ -139,9 +200,23 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/settings/WidgetOemPinGuidanceDialog.kt",
         "ui/settings/WidgetLivePreviewCards.kt"
     ),
+    "ui/components/NowPlayingAmbientBackgroundEngine.kt" to listOf(
+        "ui/components/ambient/AmbientBackgroundModels.kt",
+        "ui/components/ambient/AmbientBackgroundSimulation.kt",
+        "ui/components/ambient/AmbientAgslRenderers.kt",
+        "ui/components/ambient/AmbientShaderPool.kt"
+    ),
+    "ui/components/ImmersiveFadeCoverStage.kt" to listOf(
+        "ui/components/player/ImmersiveBackgroundVeilEngine.kt",
+        "ui/components/player/ImmersivePortraitControls.kt"
+    ),
+    "ui/components/NowPlayingTurntableAndCover.kt" to listOf(
+        "ui/components/player/RoundedSquareCoverEngine.kt"
+    ),
     "ui/components/NowPlayingSheet.kt" to listOf(
         "ui/components/CoverPaletteExtractor.kt",
-        "ui/components/NowPlayingPortraitSections.kt"
+        "ui/components/NowPlayingPortraitSections.kt",
+        "ui/components/player/NowPlayingSheetHeaderAndHelpers.kt"
     ),
     "ui/components/LyricPosterDialog.kt" to listOf(
         "ui/components/LyricPosterLivePreview.kt",
@@ -154,7 +229,9 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
     "ui/components/AudioEffectDialog.kt" to listOf(
         "ui/components/SoundEffectTuningScreen.kt",
         "ui/components/AcousticFieldTuningTab.kt",
-        "ui/components/ProfessionalEqualizerPage.kt"
+        "ui/components/ProfessionalEqualizerPage.kt",
+        "ui/components/audioeffect/SoundCenterLibraryTabs.kt",
+        "ui/components/audioeffect/SoundCenterSharedCards.kt"
     ),
     "ui/components/LandscapePlayerPage.kt" to listOf(
         "ui/components/LandscapePlayerControlDock.kt"
@@ -166,7 +243,8 @@ private val SPLIT_MODULE_SIBLINGS: Map<String, List<String>> = mapOf(
         "ui/components/RecentQueuesDeckSection.kt"
     ),
     "ui/components/NowPlayingCanvasControls.kt" to listOf(
-        "ui/components/NowPlayingPlumpIcons.kt"
+        "ui/components/NowPlayingPlumpIcons.kt",
+        "ui/components/player/CometTailProgressBarEngine.kt"
     ),
     "ui/components/FloatingLyricOverlay.kt" to listOf(
         "ui/components/FloatingLyricControlsAndIcons.kt"

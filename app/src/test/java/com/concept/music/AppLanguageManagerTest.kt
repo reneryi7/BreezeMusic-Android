@@ -67,14 +67,14 @@ class AppLanguageManagerTest {
         assertFalse("car flavor must NOT declare locales_config.xml", carLocaleCfg.exists())
 
         listOf(phoneLocaleCfg, tabletLocaleCfg).forEach { cfg ->
-            val content = cfg.readText()
+            val content = cfg.readModuleSourceText()
             assertTrue("${cfg.path} should include zh-CN", content.contains("zh-CN"))
             assertTrue("${cfg.path} should include en", content.contains("\"en\""))
         }
 
-        val phoneManifest = File(appDir, "src/phone/AndroidManifest.xml").readText()
-        val tabletManifest = File(appDir, "src/tablet/AndroidManifest.xml").readText()
-        val carManifest = File(appDir, "src/car/AndroidManifest.xml").readText()
+        val phoneManifest = File(appDir, "src/phone/AndroidManifest.xml").readModuleSourceText()
+        val tabletManifest = File(appDir, "src/tablet/AndroidManifest.xml").readModuleSourceText()
+        val carManifest = File(appDir, "src/car/AndroidManifest.xml").readModuleSourceText()
 
         assertTrue("phone manifest must register localeConfig", phoneManifest.contains("android:localeConfig=\"@xml/locales_config\""))
         assertTrue("tablet manifest must register localeConfig", tabletManifest.contains("android:localeConfig=\"@xml/locales_config\""))
@@ -84,10 +84,10 @@ class AppLanguageManagerTest {
     @Test
     fun `values-en strings covers every string key from default values strings`() {
         val appDir = resolveAppModuleDir()
-        val defaultStrings = File(appDir, "src/main/res/values/strings.xml").readText()
+        val defaultStrings = File(appDir, "src/main/res/values/strings.xml").readModuleSourceText()
         val enStringsFile = File(appDir, "src/main/res/values-en/strings.xml")
         assertTrue("values-en/strings.xml must exist", enStringsFile.exists())
-        val enStrings = enStringsFile.readText()
+        val enStrings = enStringsFile.readModuleSourceText()
 
         val keyRegex = Regex("""<string\s+name="([^"]+)"""")
         val defaultKeys = keyRegex.findAll(defaultStrings).map { it.groupValues[1] }.toSet()
@@ -125,7 +125,7 @@ class AppLanguageManagerTest {
     @Test
     fun `changelog history stays strictly Chinese without English i18n hooks`() {
         val appDir = resolveAppModuleDir()
-        val changelogSource = File(appDir, "src/main/java/com/concept/music/ui/settings/ChangelogHistoryData.kt").readText()
+        val changelogSource = File(appDir, "src/main/java/com/concept/music/ui/settings/ChangelogHistoryData.kt").readModuleSourceText()
         assertFalse("ChangelogHistoryData must not use breezeText", changelogSource.contains("breezeText"))
         assertFalse("ChangelogHistoryData must not use LocalIsEnglishUi", changelogSource.contains("LocalIsEnglishUi"))
     }

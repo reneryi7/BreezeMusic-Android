@@ -617,22 +617,22 @@ class BluetoothCategoryAndNotificationLyricTest {
                 root = root.parentFile ?: root
             }
         }
-        val carManagerCode = File(root, "app/src/main/java/com/concept/music/service/CarSessionManager.kt").readText(Charsets.UTF_8)
+        val carManagerCode = File(root, "app/src/main/java/com/concept/music/service/CarSessionManager.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse(
             "CarSessionManager 必须彻底移除 BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE 车机判定",
             carManagerCode.contains("BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE")
         )
 
-        val playbackCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        val playbackCode = File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue("PlaybackService 应通过后台 IO 协程协调初始化避免主线程锁阻塞", playbackCode.contains("serviceIoScope.launch"))
         assertTrue("PlaybackService 应监听 ACTION_SCREEN_ON 点亮锁屏瞬间补推歌词", playbackCode.contains("ACTION_SCREEN_ON"))
         assertFalse("PlaybackService 应解除旧版 stableNotificationProvider 强制覆写通知标题的拦截", playbackCode.contains("stableNotificationProvider"))
 
-        val overlaysCode = File(root, "app/src/main/java/com/concept/music/ui/components/CarModeOverlays.kt").readText(Charsets.UTF_8)
+        val overlaysCode = File(root, "app/src/main/java/com/concept/music/ui/components/CarModeOverlays.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("CarModeOverlays 不再展示旧版未知蓝牙弹窗询问文案", overlaysCode.contains("检测到车载蓝牙"))
         assertFalse("CarModeOverlays 不应残留 64-bit / 1.85kHz 极客术语", overlaysCode.contains("64-bit") || overlaysCode.contains("1.85kHz"))
 
-        val settingsCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt").readText(Charsets.UTF_8)
+        val settingsCode = File(root, "app/src/main/java/com/concept/music/ui/settings/SettingsCarInterconnectScreen.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("SettingsCarInterconnectScreen 不应残留 64-bit 术语", settingsCode.contains("64-bit"))
         assertFalse("SettingsCarInterconnectScreen 不应残留 AVRCP 术语", settingsCode.contains("AVRCP"))
         assertFalse("SettingsCarInterconnectScreen 不应残留 1.85kHz 术语", settingsCode.contains("1.85kHz"))

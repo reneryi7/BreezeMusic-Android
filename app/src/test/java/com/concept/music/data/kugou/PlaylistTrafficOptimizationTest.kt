@@ -1,5 +1,7 @@
 package com.concept.music.data.kugou
 
+
+import com.concept.music.readModuleSourceText
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
@@ -541,7 +543,7 @@ class PlaylistTrafficOptimizationTest {
     fun issue7TrafficOptimizationSourceContractsHold() {
         val root = resolveProjectRoot()
 
-        val crudCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryPlaylistCrudExt.kt").readText(Charsets.UTF_8)
+        val crudCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryPlaylistCrudExt.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "toggleFavoriteImpl 应使用 addSongToPlaylistDetailed 回填 fileId/listVersion 并更新同步戳",
             crudCode.contains("VipManager.music.addSongToPlaylistDetailed(") &&
@@ -552,7 +554,7 @@ class PlaylistTrafficOptimizationTest {
             crudCode.contains("VipManager.music.playlistSongs(likedPl)")
         )
 
-        val libVmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryViewModel.kt").readText(Charsets.UTF_8)
+        val libVmCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/LibraryViewModel.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "LibraryViewModel 应在冷启/打开歌单/仅刷歌单链路中统一接入 shouldSkipPlaylistFullSync 与 existingTracksHint 增量复用",
             libVmCode.contains("shouldSkipPlaylistFullSync(") &&
@@ -560,7 +562,7 @@ class PlaylistTrafficOptimizationTest {
                 libVmCode.contains("fun refreshMusicLibrary() = loadMusicLibrary(forceRefresh = true)")
         )
 
-        val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readText(Charsets.UTF_8)
+        val queueExtCode = File(root, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerQueueAndHistoryExt.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "手机/平板端蜂窝移动网络下应抑制投机性下一首预缓存流量消耗",
             queueExtCode.contains("PlaybackCoordinator.isOnMeteredCellular(")

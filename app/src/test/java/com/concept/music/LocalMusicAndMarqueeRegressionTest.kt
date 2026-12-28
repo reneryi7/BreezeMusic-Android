@@ -342,7 +342,7 @@ class LocalMusicAndMarqueeRegressionTest {
             content.contains("key(configuration.orientation, configuration.screenWidthDp, displayTitle)")
         )
 
-        val headerIdx = content.indexOf("private fun RedesignedTopHeaderBar")
+        val headerIdx = content.indexOf("fun RedesignedTopHeaderBar")
         assertTrue(headerIdx > 0)
         val headerSection = content.substring(headerIdx, (headerIdx + 3600).coerceAtMost(content.length))
         assertFalse(

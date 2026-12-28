@@ -90,12 +90,12 @@ object KugouSigner {
 
         override fun <T : Any?> create(gson: com.google.gson.Gson, type: com.google.gson.reflect.TypeToken<T>): com.google.gson.TypeAdapter<T>? {
             val rawType = type.rawType
+            // 高频热路径模型优先走手写零反射流式 TypeAdapter（基于 Class 引用 O(1) 匹配，完全免疫 R8 包名重打包）
+            FastModelTypeAdapters.fastAdapterOrNull(rawType)?.let { return it }
+
             // 快速通道：非本应用包名直接 O(1) 返回，避免每遇 JDK/Collection 类型都做类加载比对
             val rawName = rawType.name
             if (!rawName.startsWith("com.concept.music.")) return null
-
-            // 高频热路径模型走手写零反射流式 TypeAdapter（内置等价清洗，吞吐提升 5x~12x、零反射拷贝）
-            FastModelTypeAdapters.fastAdapterOrNull(rawType)?.let { return it }
 
             if (rawName !in delegateSanitizedTypeNames) return null
             val delegate = gson.getDelegateAdapter(this, type)

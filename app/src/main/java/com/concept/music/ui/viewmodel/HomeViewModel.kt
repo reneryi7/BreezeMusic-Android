@@ -52,107 +52,107 @@ data class PersonalFmDislikeUndoToken(
 
 class HomeViewModel : ViewModel() {
     // 每日推荐（保持酷狗官方下发的完整 30 首原貌，与桌面端 BreezeMusic For Windows 完全一致；历史日推快照同样原貌留存）
-    private val _songs = MutableStateFlow<List<Song>>(emptyList())
+    internal val _songs = MutableStateFlow<List<Song>>(emptyList())
     val dailyRecommendSongs: StateFlow<List<Song>> = _songs.asStateFlow()
 
-    private val _dailyRefreshing = MutableStateFlow(false)
+    internal val _dailyRefreshing = MutableStateFlow(false)
     val dailyRefreshing: StateFlow<Boolean> = _dailyRefreshing.asStateFlow()
 
     // 历史每日推荐回溯（过去 6 天 + 今日 = 最近完整 7 天一周）
-    private val _dailyHistoryEntries = MutableStateFlow<List<DailyHistoryEntry>>(emptyList())
+    internal val _dailyHistoryEntries = MutableStateFlow<List<DailyHistoryEntry>>(emptyList())
     val dailyHistoryEntries: StateFlow<List<DailyHistoryEntry>> = _dailyHistoryEntries.asStateFlow()
 
-    private val _selectedDailyHistory = MutableStateFlow<DailyHistoryEntry?>(null)
+    internal val _selectedDailyHistory = MutableStateFlow<DailyHistoryEntry?>(null)
     val selectedDailyHistory: StateFlow<DailyHistoryEntry?> = _selectedDailyHistory.asStateFlow()
 
-    private val _dailyHistorySongs = MutableStateFlow<List<Song>>(emptyList())
+    internal val _dailyHistorySongs = MutableStateFlow<List<Song>>(emptyList())
     val dailyHistorySongs: StateFlow<List<Song>> = _dailyHistorySongs.asStateFlow()
 
-    private val _dailyHistoryLoading = MutableStateFlow(false)
+    internal val _dailyHistoryLoading = MutableStateFlow(false)
     val dailyHistoryLoading: StateFlow<Boolean> = _dailyHistoryLoading.asStateFlow()
 
     // 猜你喜欢（端云混合推荐引擎：独立刷新、长期画像精排与偏好闭环）
-    private val _personalFmSongs = MutableStateFlow<List<Song>>(emptyList())
+    internal val _personalFmSongs = MutableStateFlow<List<Song>>(emptyList())
     val personalFmSongs: StateFlow<List<Song>> = _personalFmSongs.asStateFlow()
 
-    private val _personalFmReasons = MutableStateFlow<Map<String, String>>(emptyMap())
+    internal val _personalFmReasons = MutableStateFlow<Map<String, String>>(emptyMap())
     val personalFmReasons: StateFlow<Map<String, String>> = _personalFmReasons.asStateFlow()
 
-    private val _personalFmIndex = MutableStateFlow(0)
+    internal val _personalFmIndex = MutableStateFlow(0)
     val personalFmIndex: StateFlow<Int> = _personalFmIndex.asStateFlow()
 
-    private val _personalFmRefreshing = MutableStateFlow(false)
+    internal val _personalFmRefreshing = MutableStateFlow(false)
     val personalFmRefreshing: StateFlow<Boolean> = _personalFmRefreshing.asStateFlow()
 
     // 推荐模式：0=默认平衡, 1=偏好熟悉, 2=更多尝鲜
-    private val _fmSongPoolId = MutableStateFlow(0)
+    internal val _fmSongPoolId = MutableStateFlow(0)
     val fmSongPoolId: StateFlow<Int> = _fmSongPoolId.asStateFlow()
 
-    private var dailyHistoryJob: Job? = null
-    private var dailyHistoryListJob: Job? = null
-    private var fmPoolJob: Job? = null
-    private var fmPreferenceSyncJob: Job? = null
-    private var fmPrefAutoRefreshJob: Job? = null
-    private var fmRefillJob: Job? = null
-    private var fmTailSkipJob: Job? = null
-    private var newSongJob: Job? = null
-    private val fmDislikeJobs = ConcurrentHashMap<String, Job>()
-    private val accountGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    private val fmRefillLock = Any()
-    private var fmRefillSeq: Long = 0L
-    private var activeFmRefillToken: Long = 0L
-    private val pendingFmRefillAppendedCallbacks = mutableListOf<(List<Song>) -> Unit>()
-    private val pendingFmRefillFinishedCallbacks = mutableListOf<(List<Song>) -> Unit>()
-    private var lastObservedPrefSignature: String = ""
-    private var lastObservedContentPrefSignature: String = ""
-    private var lastObservedTasteResetVersion: Long = 0L
+    internal var dailyHistoryJob: Job? = null
+    internal var dailyHistoryListJob: Job? = null
+    internal var fmPoolJob: Job? = null
+    internal var fmPreferenceSyncJob: Job? = null
+    internal var fmPrefAutoRefreshJob: Job? = null
+    internal var fmRefillJob: Job? = null
+    internal var fmTailSkipJob: Job? = null
+    internal var newSongJob: Job? = null
+    internal val fmDislikeJobs = ConcurrentHashMap<String, Job>()
+    internal val accountGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    internal val fmRefillLock = Any()
+    internal var fmRefillSeq: Long = 0L
+    internal var activeFmRefillToken: Long = 0L
+    internal val pendingFmRefillAppendedCallbacks = mutableListOf<(List<Song>) -> Unit>()
+    internal val pendingFmRefillFinishedCallbacks = mutableListOf<(List<Song>) -> Unit>()
+    internal var lastObservedPrefSignature: String = ""
+    internal var lastObservedContentPrefSignature: String = ""
+    internal var lastObservedTasteResetVersion: Long = 0L
     // 会话级已推送「猜你喜欢」曲目滚动去重池（双键：songKey + 归一化标题主歌手，切账号自动清空，保障连续刷新不重样）
-    private val sessionShownFmLock = Any()
-    private val sessionShownFmSongKeys = LinkedHashSet<String>(128)
-    private val sessionShownFmTrackKeys = LinkedHashSet<String>(128)
+    internal val sessionShownFmLock = Any()
+    internal val sessionShownFmSongKeys = LinkedHashSet<String>(128)
+    internal val sessionShownFmTrackKeys = LinkedHashSet<String>(128)
 
     // 新歌速递（独立刷新边界）
-    private val _selectedNewSongPeriod = MutableStateFlow("CHINESE")
+    internal val _selectedNewSongPeriod = MutableStateFlow("CHINESE")
     val selectedNewSongPeriod: StateFlow<String> = _selectedNewSongPeriod.asStateFlow()
 
-    private val _currentNewSongs = MutableStateFlow<List<Song>>(emptyList())
+    internal val _currentNewSongs = MutableStateFlow<List<Song>>(emptyList())
     val currentNewSongs: StateFlow<List<Song>> = _currentNewSongs.asStateFlow()
 
-    private val _newSongsLoading = MutableStateFlow(false)
+    internal val _newSongsLoading = MutableStateFlow(false)
     val newSongsLoading: StateFlow<Boolean> = _newSongsLoading.asStateFlow()
 
-    private val newSongCache = ConcurrentHashMap<String, List<Song>>()
-    private val rankSongsCache = ConcurrentHashMap<Int, List<Song>>()
-    private val fmChannelSongsCache = ConcurrentHashMap<String, List<Song>>()
-    private val refreshedRanksInSession = ConcurrentHashMap.newKeySet<Int>()
-    private val refreshedFmChannelsInSession = ConcurrentHashMap.newKeySet<String>()
+    internal val newSongCache = ConcurrentHashMap<String, List<Song>>()
+    internal val rankSongsCache = ConcurrentHashMap<Int, List<Song>>()
+    internal val fmChannelSongsCache = ConcurrentHashMap<String, List<Song>>()
+    internal val refreshedRanksInSession = ConcurrentHashMap.newKeySet<Int>()
+    internal val refreshedFmChannelsInSession = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
-        private val ALL_NEW_SONG_PERIOD_KEYS = listOf("CHINESE", "WESTERN", "JPKR", "CANTON")
+        internal val ALL_NEW_SONG_PERIOD_KEYS = listOf("CHINESE", "WESTERN", "JPKR", "CANTON")
     }
 
     // 实时场景电台列表 (FM Channels)
-    private val _fmChannels = MutableStateFlow<List<FmChannel>>(emptyList())
+    internal val _fmChannels = MutableStateFlow<List<FmChannel>>(emptyList())
     val fmChannels: StateFlow<List<FmChannel>> = _fmChannels.asStateFlow()
 
     // 巅峰排行榜列表
-    private val _ranks = MutableStateFlow<List<RankItem>>(emptyList())
+    internal val _ranks = MutableStateFlow<List<RankItem>>(emptyList())
     val ranks: StateFlow<List<RankItem>> = _ranks.asStateFlow()
 
-    private val _loading = MutableStateFlow(false)
+    internal val _loading = MutableStateFlow(false)
     val loading = _loading.asStateFlow()
 
-    private val _error = MutableStateFlow<String?>(null)
+    internal val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
     val accountState = VipManager.accounts.state
 
-    private var request: Job? = null
-    private var silentPreloadJob: Job? = null
-    private var stage2HydrationJob: Job? = null
-    private var loadedUser: String? = "__UNINITIALIZED__"
-    private var hasInitialLoaded: Boolean = false
-    private var hasSyncedPrefsOnBoot: Boolean = false
+    internal var request: Job? = null
+    internal var silentPreloadJob: Job? = null
+    internal var stage2HydrationJob: Job? = null
+    internal var loadedUser: String? = "__UNINITIALIZED__"
+    internal var hasInitialLoaded: Boolean = false
+    internal var hasSyncedPrefsOnBoot: Boolean = false
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -294,17 +294,17 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun buildPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
+    internal fun buildPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
         val p = state.preference
         return "${p.mode.code}|${p.songLangWeights.toSortedMap()}|${p.enabledStyleIds.sorted()}|${p.inactiveSingers.sorted()}|${state.blacklistedSongs.size}|${state.blacklistedSingers.size}"
     }
 
-    private fun buildContentPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
+    internal fun buildContentPreferenceSignature(state: com.concept.music.data.recommendation.RecommendationPreferenceUiState): String {
         val p = state.preference
         return "${p.songLangWeights.toSortedMap()}|${p.enabledStyleIds.sorted()}"
     }
 
-    private fun mergePersonalFmReasons(songs: List<Song>, replaceAll: Boolean = false) {
+    internal fun mergePersonalFmReasons(songs: List<Song>, replaceAll: Boolean = false) {
         val fresh = VipManager.recommendationEngine.snapshotReasonsFor(songs)
         if (replaceAll) {
             _personalFmReasons.value = fresh
@@ -323,14 +323,14 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun markFmTrackExposedAsync(userId: String?, song: Song?) {
+    internal fun markFmTrackExposedAsync(userId: String?, song: Song?) {
         if (song == null) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { VipManager.tasteProfile.markSingleTrackExposed(userId, song) }
         }
     }
 
-    private fun syncPersonalFmPreferenceAndBlacklistSilently(expectedUserId: String?) {
+    internal fun syncPersonalFmPreferenceAndBlacklistSilently(expectedUserId: String?) {
         fmPreferenceSyncJob?.cancel()
         fmPreferenceSyncJob = viewModelScope.launch(Dispatchers.IO) {
             delay(450L)
@@ -352,7 +352,7 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun buildExcludeKeyPairs(songs: List<Song>): Pair<Set<String>, Set<String>> {
+    internal fun buildExcludeKeyPairs(songs: List<Song>): Pair<Set<String>, Set<String>> {
         if (songs.isEmpty()) return emptySet<String>() to emptySet()
         val sKeys = HashSet<String>(songs.size * 2)
         val tKeys = HashSet<String>(songs.size * 2)
@@ -364,7 +364,7 @@ class HomeViewModel : ViewModel() {
         return sKeys to tKeys
     }
 
-    private fun recordSessionShownFm(songs: List<Song>) {
+    internal fun recordSessionShownFm(songs: List<Song>) {
         if (songs.isEmpty()) return
         val maxEntries = 320
         synchronized(sessionShownFmLock) {
@@ -389,11 +389,11 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun snapshotSessionShownFm(): Pair<Set<String>, Set<String>> = synchronized(sessionShownFmLock) {
+    internal fun snapshotSessionShownFm(): Pair<Set<String>, Set<String>> = synchronized(sessionShownFmLock) {
         HashSet(sessionShownFmSongKeys) to HashSet(sessionShownFmTrackKeys)
     }
 
-    private fun clearSessionShownFmHistory(keepSongs: List<Song> = emptyList()) {
+    internal fun clearSessionShownFmHistory(keepSongs: List<Song> = emptyList()) {
         synchronized(sessionShownFmLock) {
             sessionShownFmSongKeys.clear()
             sessionShownFmTrackKeys.clear()
@@ -403,7 +403,7 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun filterFallbackFmSongs(
+    internal fun filterFallbackFmSongs(
         raw: List<Song>,
         userId: String?,
         hardExcludeSongs: List<Song>,
@@ -426,7 +426,7 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private suspend fun fetchPersonalizedFmBatch(
+    internal suspend fun fetchPersonalizedFmBatch(
         userId: String?,
         modeCode: Int,
         size: Int = 20,
@@ -480,14 +480,14 @@ class HomeViewModel : ViewModel() {
         return result
     }
 
-    private fun hasAnyContentLoaded(): Boolean {
+    internal fun hasAnyContentLoaded(): Boolean {
         return _songs.value.isNotEmpty() ||
             _personalFmSongs.value.isNotEmpty() ||
             _currentNewSongs.value.isNotEmpty() ||
             _ranks.value.isNotEmpty()
     }
 
-    private suspend fun awaitFirstFrameRenderedOrTimeout(timeoutMs: Long = 550L) {
+    internal suspend fun awaitFirstFrameRenderedOrTimeout(timeoutMs: Long = 550L) {
         val done = CompletableDeferred<Unit>()
         val scheduled = runCatching {
             val mainLooper = android.os.Looper.getMainLooper() ?: return
@@ -507,7 +507,7 @@ class HomeViewModel : ViewModel() {
         withTimeoutOrNull(timeoutMs) { done.await() }
     }
 
-    private suspend fun hydrateFromLocalCache(
+    internal suspend fun hydrateFromLocalCache(
         userId: String?,
         deferBelowFoldForFirstFrame: Boolean = false
     ) {
@@ -1090,7 +1090,7 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun scheduleStaggeredSilentPreload(expectedUserId: String?) {
+    internal fun scheduleStaggeredSilentPreload(expectedUserId: String?) {
         silentPreloadJob?.cancel()
         silentPreloadJob = viewModelScope.launch(Dispatchers.IO) {
             // 大幅后移并极度克制静默预热：仅在首屏稳态 4.5s 后轻量补齐前 3 个榜单的 Top3 预览曲目（pageSize=20），
@@ -1179,8 +1179,8 @@ class HomeViewModel : ViewModel() {
         fresh
     }
 
-    private val rankVolumesCache = com.concept.music.util.BoundedLruCache<Int, List<com.concept.music.data.model.RankVolumeYearGroup>>(32)
-    private val rankVolumeSongsCache = com.concept.music.util.BoundedLruCache<String, List<Song>>(24)
+    internal val rankVolumesCache = com.concept.music.util.BoundedLruCache<Int, List<com.concept.music.data.model.RankVolumeYearGroup>>(32)
+    internal val rankVolumeSongsCache = com.concept.music.util.BoundedLruCache<String, List<Song>>(24)
 
     fun getCachedRankSongs(rankId: Int): List<Song> {
         return rankSongsCache[rankId]?.takeIf { it.isNotEmpty() }
@@ -1288,7 +1288,7 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private var loadedDailyHistoryDay: String? = null
+    internal var loadedDailyHistoryDay: String? = null
 
     /**
      * 加载真实历史每日推荐日期列表（过去最多 6 天 + 今日 = 完整 7 天，仅返回服务端真实批次与本机已存档的过去日推，绝不伪造无数据日期）
@@ -1334,399 +1334,32 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun dislikeSongJobKey(song: Song): String =
-        "song:" + song.hash.ifBlank { song.mixSongId.ifBlank { song.id } }.trim().lowercase()
-
-    private fun dislikeArtistJobKey(artistKey: String): String =
-        "artist:" + artistKey.trim().lowercase()
-
-    /**
-     * 猜你喜欢负反馈 — 「不听这首歌」：
-     * 1. 立即同步剔除本地队列并毫秒级切歌；
-     * 2. 异步向酷狗私人 FM 引擎上报 action="garbage" 并写入猜你喜欢专属云端黑名单（KG-TID=474）；
-     * 3. 若剩余待播曲目不足 4 首，后台自动按当前模式静默续池。
-     */
     fun dislikeCurrentPersonalFmSong(
         song: Song,
         onNextPlay: (Song, List<Song>) -> Unit = { _, _ -> },
         onFeedbackMessage: (String) -> Unit = {}
-    ): PersonalFmDislikeUndoToken {
-        val uid = accountState.value.currentId
-        val gen = accountGeneration.get()
-        val isLoggedIn = accountState.value.auth == AuthState.READY
-        val prevList = _personalFmSongs.value
-        val prevIndex = _personalFmIndex.value
-        val remaining = prevList.filterNot {
-            it.id == song.id || (song.hash.isNotBlank() && it.hash.equals(song.hash, ignoreCase = true))
-        }
-        LocalBlacklistFilter.addSong(song)
-        _personalFmSongs.value = remaining
-        val nextIdx = prevIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
-        _personalFmIndex.value = nextIdx
-        VipManager.discoverCache.savePersonalFm(uid, remaining)
+    ): PersonalFmDislikeUndoToken = dislikeCurrentPersonalFmSongImpl(song, onNextPlay, onFeedbackMessage)
 
-        val immediateNext = remaining.getOrNull(nextIdx) ?: remaining.firstOrNull()
-        if (immediateNext != null) {
-            onNextPlay(immediateNext, remaining)
-        }
-        onFeedbackMessage(
-            if (isLoggedIn) "已减少《${song.title}》及同类推荐" else "已跳过《${song.title}》并减少本机推送"
-        )
-
-        val initPref = VipManager.recommendationPrefs.currentPreference(uid)
-        val initMeta = VipManager.songTagCache.resolveFast(song, loadDiskIfNeeded = false)
-        val wasReducedProbe = initPref.mode == RecommendationMode.DISCOVERY &&
-            initMeta.languageCode.isNotBlank() &&
-            initPref.weightForCode(initMeta.languageCode) in 1..49
-
-        val jobKey = dislikeSongJobKey(song)
-        fmDislikeJobs.remove(jobKey)?.cancel()
-        val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
-            val selfJob = coroutineContext[Job]
-            try {
-                val poolId = _fmSongPoolId.value
-                val pref = VipManager.recommendationPrefs.currentPreference(uid)
-                val meta = VipManager.songTagCache.resolveFast(song)
-                val isReducedProbe = wasReducedProbe || (pref.mode == RecommendationMode.DISCOVERY &&
-                    meta.languageCode.isNotBlank() &&
-                    pref.weightForCode(meta.languageCode) in 1..49)
-                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
-                VipManager.tasteProfile.recordExplicitDislike(
-                    userId = uid,
-                    song = song,
-                    meta = meta,
-                    isArtistDislike = false,
-                    isReducedLanguageProbe = isReducedProbe
-                )
-
-                val feedbackSongs = suspendRunCatching {
-                    VipManager.music.sendPersonalFmFeedback(
-                        action = "garbage",
-                        song = song,
-                        songPoolId = poolId
-                    )
-                }.getOrDefault(emptyList())
-
-                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
-                VipManager.recommendationPrefs.addBlockedSong(
-                    userId = uid,
-                    song = song,
-                    musicRepo = VipManager.music,
-                    isLoggedIn = isLoggedIn,
-                    moduleId = 474
-                )
-
-                if (isActive && accountState.value.currentId == uid && accountGeneration.get() == gen && _personalFmSongs.value.size < 4) {
-                    val replenished = fetchPersonalizedFmBatch(
-                        userId = uid,
-                        modeCode = poolId,
-                        size = 20
-                    ).ifEmpty {
-                        feedbackSongs.filterNot { s ->
-                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                        }
-                    }
-                    if (replenished.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
-                        val cur = _personalFmSongs.value
-                        val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
-                        val merged = cur + replenished.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
-                        _personalFmSongs.value = merged
-                        mergePersonalFmReasons(replenished, replaceAll = false)
-                        VipManager.discoverCache.savePersonalFm(uid, merged)
-                        if (cur.isEmpty()) {
-                            val first = merged.first()
-                            _personalFmIndex.value = 0
-                            VipManager.tasteProfile.markSingleTrackExposed(uid, first)
-                            withContext(Dispatchers.Main) {
-                                onNextPlay(first, merged)
-                            }
-                        }
-                    }
-                }
-            } finally {
-                if (selfJob != null) {
-                    fmDislikeJobs.remove(jobKey, selfJob)
-                }
-            }
-        }
-        fmDislikeJobs[jobKey] = dislikeJob
-        return PersonalFmDislikeUndoToken(
-            dislikedSong = song,
-            isArtistDislike = false,
-            previousQueue = prevList,
-            previousIndex = prevIndex,
-            isReducedLanguageProbe = wasReducedProbe
-        )
-    }
-
-    /**
-     * 猜你喜欢负反馈 — 「少推该歌手」：
-     * 1. 立即清空当前猜你喜欢队列中该歌手的所有曲目并切歌；
-     * 2. 上报私人 FM garbage + black_singer 负反馈 + 云端黑名单 singer (KG-TID=474) + 追加合并 inactive_singerlist；
-     * 3. 后台立即补拉不含该歌手的新推荐池。
-     */
     fun dislikeCurrentPersonalFmArtist(
         song: Song,
         onNextPlay: (Song, List<Song>) -> Unit = { _, _ -> },
         onFeedbackMessage: (String) -> Unit = {}
-    ): PersonalFmDislikeUndoToken {
-        val uid = accountState.value.currentId
-        val gen = accountGeneration.get()
-        val isLoggedIn = accountState.value.auth == AuthState.READY
-        val primaryArtist = song.artist.split("、", "/", ",", "&").firstOrNull()?.trim().orEmpty().ifBlank { song.artist.trim() }
-        val artistKey = song.artistId.trim().takeIf { it.isNotBlank() && it != "0" } ?: primaryArtist
-        val prevList = _personalFmSongs.value
-        val prevIndex = _personalFmIndex.value
+    ): PersonalFmDislikeUndoToken = dislikeCurrentPersonalFmArtistImpl(song, onNextPlay, onFeedbackMessage)
 
-        LocalBlacklistFilter.addArtist(artistId = artistKey, artistName = primaryArtist)
-        val remaining = LocalBlacklistFilter.filterSongs(prevList)
-        _personalFmSongs.value = remaining
-        val nextIdx = prevIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
-        _personalFmIndex.value = nextIdx
-        VipManager.discoverCache.savePersonalFm(uid, remaining)
-
-        val immediateNext = remaining.getOrNull(nextIdx) ?: remaining.firstOrNull()
-        if (immediateNext != null) {
-            onNextPlay(immediateNext, remaining)
-        }
-        onFeedbackMessage(
-            if (primaryArtist.isNotBlank()) "已减少推荐歌手「$primaryArtist」的作品" else "已减少该歌手推荐"
-        )
-
-        val initPref = VipManager.recommendationPrefs.currentPreference(uid)
-        val initMeta = VipManager.songTagCache.resolveFast(song, loadDiskIfNeeded = false)
-        val wasReducedProbe = initPref.mode == RecommendationMode.DISCOVERY &&
-            initMeta.languageCode.isNotBlank() &&
-            initPref.weightForCode(initMeta.languageCode) in 1..49
-
-        val jobKey = dislikeArtistJobKey(artistKey)
-        fmDislikeJobs.remove(jobKey)?.cancel()
-        val dislikeJob = viewModelScope.launch(Dispatchers.IO) {
-            val selfJob = coroutineContext[Job]
-            try {
-                val poolId = _fmSongPoolId.value
-                val pref = VipManager.recommendationPrefs.currentPreference(uid)
-                val meta = VipManager.songTagCache.resolveFast(song)
-                val isReducedProbe = wasReducedProbe || (pref.mode == RecommendationMode.DISCOVERY &&
-                    meta.languageCode.isNotBlank() &&
-                    pref.weightForCode(meta.languageCode) in 1..49)
-                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
-                VipManager.tasteProfile.recordExplicitDislike(
-                    userId = uid,
-                    song = song,
-                    meta = meta,
-                    isArtistDislike = true,
-                    isReducedLanguageProbe = isReducedProbe
-                )
-
-                val feedbackSongs = suspendRunCatching {
-                    VipManager.music.sendPersonalFmFeedback(
-                        action = "garbage",
-                        song = song,
-                        songPoolId = poolId
-                    )
-                }.getOrDefault(emptyList())
-
-                if (!isActive || accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
-                VipManager.recommendationPrefs.addBlockedArtist(
-                    userId = uid,
-                    artistId = artistKey,
-                    artistName = primaryArtist,
-                    sampleSong = song,
-                    musicRepo = VipManager.music,
-                    isLoggedIn = isLoggedIn,
-                    moduleId = 474
-                )
-
-                if (isActive && accountState.value.currentId == uid && accountGeneration.get() == gen && _personalFmSongs.value.size < 5) {
-                    val freshBatch = fetchPersonalizedFmBatch(
-                        userId = uid,
-                        modeCode = poolId,
-                        size = 20
-                    ).ifEmpty {
-                        feedbackSongs.filterNot { s ->
-                            VipManager.recommendationPrefs.isHardBlocked(s, VipManager.songTagCache.resolveFast(s), pref)
-                        }
-                    }
-                    if (freshBatch.isNotEmpty() && accountState.value.currentId == uid && accountGeneration.get() == gen) {
-                        val cur = _personalFmSongs.value
-                        val curHashes = cur.map { (it.hash.ifBlank { it.id }).lowercase() }.toHashSet()
-                        val merged = cur + freshBatch.filter { (it.hash.ifBlank { it.id }).lowercase() !in curHashes }
-                        _personalFmSongs.value = merged
-                        mergePersonalFmReasons(freshBatch, replaceAll = false)
-                        VipManager.discoverCache.savePersonalFm(uid, merged)
-                        if (cur.isEmpty()) {
-                            val first = merged.first()
-                            _personalFmIndex.value = 0
-                            VipManager.tasteProfile.markSingleTrackExposed(uid, first)
-                            withContext(Dispatchers.Main) {
-                                onNextPlay(first, merged)
-                            }
-                        }
-                    }
-                }
-            } finally {
-                if (selfJob != null) {
-                    fmDislikeJobs.remove(jobKey, selfJob)
-                }
-            }
-        }
-        fmDislikeJobs[jobKey] = dislikeJob
-        return PersonalFmDislikeUndoToken(
-            dislikedSong = song,
-            isArtistDislike = true,
-            targetArtistName = primaryArtist,
-            targetArtistKey = artistKey,
-            previousQueue = prevList,
-            previousIndex = prevIndex,
-            isReducedLanguageProbe = wasReducedProbe
-        )
-    }
-
-    /**
-     * 撤销刚才在猜你喜欢中触发的「不听这首 / 少推该歌手」操作
-     */
     fun undoPersonalFmDislike(
         token: PersonalFmDislikeUndoToken,
         onRestored: (Song, List<Song>) -> Unit = { _, _ -> }
-    ) {
-        val uid = accountState.value.currentId
-        val gen = accountGeneration.get()
-        val song = token.dislikedSong
-        // 先取消并接管在途 dislike 协程，彻底杜绝撤销与在途写入并发造成的时序反转
-        val jobKey = if (token.isArtistDislike) {
-            dislikeArtistJobKey(token.targetArtistKey)
-        } else {
-            dislikeSongJobKey(song)
-        }
-        val pendingDislikeJob = fmDislikeJobs.remove(jobKey)
-        pendingDislikeJob?.cancel()
+    ) = undoPersonalFmDislikeImpl(token, onRestored)
 
-        val entryToRemove = if (token.isArtistDislike) {
-            BlacklistEntry(
-                key = token.targetArtistKey,
-                name = token.targetArtistName,
-                label = "singer"
-            )
-        } else {
-            val songKey = song.hash.ifBlank { song.mixSongId }.trim().lowercase()
-            BlacklistEntry(
-                key = songKey,
-                name = "${song.artist} - ${song.title}",
-                label = "song",
-                mixSongId = song.mixSongId
-            )
-        }
-        if (token.isArtistDislike) {
-            LocalBlacklistFilter.removeArtistEntry(entryToRemove)
-        } else {
-            LocalBlacklistFilter.removeSongEntry(entryToRemove)
-        }
-        val restoredList = token.previousQueue.ifEmpty {
-            (listOf(song) + _personalFmSongs.value).distinctBy { (it.hash.ifBlank { it.id }).lowercase() }
-        }
-        val restoredIndex = token.previousIndex.coerceIn(0, (restoredList.size - 1).coerceAtLeast(0))
-        _personalFmSongs.value = restoredList
-        _personalFmIndex.value = restoredIndex
-        VipManager.discoverCache.savePersonalFm(uid, restoredList)
-        onRestored(song, restoredList)
-
-        val isLoggedIn = accountState.value.auth == AuthState.READY
-        viewModelScope.launch(Dispatchers.IO) {
-            // 等待在途 dislike 协程彻底收束后再执行黑名单移除，保证严格偏序
-            pendingDislikeJob?.join()
-            if (accountState.value.currentId != uid || accountGeneration.get() != gen) return@launch
-            val meta = VipManager.songTagCache.resolveFast(song)
-            val pref = VipManager.recommendationPrefs.currentPreference(uid)
-            val effectiveReducedProbe = token.isReducedLanguageProbe || (
-                pref.mode == RecommendationMode.DISCOVERY &&
-                    meta.languageCode.isNotBlank() &&
-                    pref.weightForCode(meta.languageCode) in 1..49
-                )
-            VipManager.tasteProfile.rollbackExplicitDislike(
-                userId = uid,
-                song = song,
-                meta = meta,
-                isArtistDislike = token.isArtistDislike,
-                isReducedLanguageProbe = effectiveReducedProbe
-            )
-            VipManager.recommendationPrefs.removeBlacklistEntry(
-                userId = uid,
-                entry = entryToRemove,
-                sampleSong = song,
-                musicRepo = VipManager.music,
-                isLoggedIn = isLoggedIn,
-                moduleId = 474
-            )
-        }
-    }
-
-    /**
-     * 切换猜你喜欢推荐模式（0=默认平衡 / 1=偏好熟悉 / 2=更多尝鲜）：
-     * 同步持久化并更新酷狗云端用户偏好与私人 FM 曲池，立即按端云混合引擎拉取整批新推荐歌曲。
-     */
     fun switchPersonalFmPool(
         poolId: Int,
         onLoaded: (List<Song>) -> Unit = {}
-    ) {
-        val coerced = poolId.coerceIn(0, 2)
-        if (_fmSongPoolId.value == coerced && _personalFmSongs.value.isNotEmpty() && !_personalFmRefreshing.value) {
-            onLoaded(_personalFmSongs.value)
-            return
-        }
-        val uid = accountState.value.currentId
-        val isLoggedIn = accountState.value.auth == AuthState.READY
-        val previousBatch = _personalFmSongs.value
-        recordSessionShownFm(previousBatch)
-        val (hardExcludeKeys, hardExcludeTrackKeys) = buildExcludeKeyPairs(previousBatch)
-        val (sessKeys, sessTrackKeys) = snapshotSessionShownFm()
-        VipManager.music.seedSeenPersonalFmHashes(previousBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
-        _fmSongPoolId.value = coerced
-        fmPoolJob?.cancel()
-        fmPoolJob = viewModelScope.launch(Dispatchers.IO) {
-            val selfJob = coroutineContext[Job]
-            _personalFmRefreshing.value = true
-            try {
-                VipManager.recommendationPrefs.updateMode(
-                    userId = uid,
-                    mode = RecommendationMode.fromCode(coerced),
-                    musicRepo = VipManager.music,
-                    isLoggedIn = isLoggedIn
-                )
-                val nextBatch = fetchPersonalizedFmBatch(
-                    userId = uid,
-                    modeCode = coerced,
-                    size = 20,
-                    extraExcludeKeys = hardExcludeKeys,
-                    extraExcludeTrackKeys = hardExcludeTrackKeys,
-                    sessionExcludeKeys = sessKeys,
-                    sessionExcludeTrackKeys = sessTrackKeys,
-                    hardExcludeSongs = previousBatch
-                )
-                if (accountState.value.currentId == uid && nextBatch.isNotEmpty()) {
-                    _personalFmSongs.value = nextBatch
-                    _personalFmIndex.value = 0
-                    mergePersonalFmReasons(nextBatch, replaceAll = true)
-                    recordSessionShownFm(nextBatch)
-                    VipManager.tasteProfile.markSingleTrackExposed(uid, nextBatch.first())
-                    VipManager.music.seedSeenPersonalFmHashes(nextBatch.mapNotNull { it.hash.takeIf(String::isNotBlank) })
-                    VipManager.discoverCache.savePersonalFm(uid, nextBatch)
-                }
-            } finally {
-                if (fmPoolJob === selfJob) {
-                    _personalFmRefreshing.value = false
-                }
-            }
-            withContext(Dispatchers.Main) {
-                onLoaded(_personalFmSongs.value)
-            }
-        }
-    }
+    ) = switchPersonalFmPoolImpl(poolId, onLoaded)
 
     // =========================================================================
     // 发现页「灵感歌单」（精选歌单 + 场景热榜）按需懒加载缓存（零冷启动请求 + 5 分钟 TTL）
     // =========================================================================
-    private data class TimedDiscoverEntry<T>(val data: T, val cachedAtMs: Long) {
+    internal data class TimedDiscoverEntry<T>(val data: T, val cachedAtMs: Long) {
         fun isFresh(ttlMs: Long): Boolean = (System.currentTimeMillis() - cachedAtMs) < ttlMs
     }
 
@@ -1756,385 +1389,60 @@ class HomeViewModel : ViewModel() {
         fun isFresh(ttlMs: Long): Boolean = cachedAtMs > 0L && (System.currentTimeMillis() - cachedAtMs) < ttlMs
     }
 
-    private val curationCacheTtlMs = 5L * 60L * 1000L
-    private val curationTagsTtlMs = 30L * 60L * 1000L
+    internal val curationCacheTtlMs = 5L * 60L * 1000L
+    internal val curationTagsTtlMs = 30L * 60L * 1000L
 
-    private var playlistTagsCache: TimedDiscoverEntry<List<com.concept.music.data.model.PlaylistTagItem>>? = null
-    private val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, PagedPlaylistSnapshot>(48)
-    private var themePlaylistsCache: TimedDiscoverEntry<List<com.concept.music.data.model.ThemePlaylistItem>>? = null
-    private val themeSongsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<Song>>>(16)
-    private var soundEffectPlaylistsCache: PagedPlaylistSnapshot? = null
-    private var sceneCategoriesCache: TimedDiscoverEntry<List<com.concept.music.data.model.SceneCategoryItem>>? = null
-    private val sceneSubTagCatalogCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<com.concept.music.data.model.SceneSubTagCatalog>>(24)
+    internal var playlistTagsCache: TimedDiscoverEntry<List<com.concept.music.data.model.PlaylistTagItem>>? = null
+    internal val topPlaylistsCache = com.concept.music.util.BoundedLruCache<String, PagedPlaylistSnapshot>(48)
+    internal var themePlaylistsCache: TimedDiscoverEntry<List<com.concept.music.data.model.ThemePlaylistItem>>? = null
+    internal val themeSongsCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<List<Song>>>(16)
+    internal var soundEffectPlaylistsCache: PagedPlaylistSnapshot? = null
+    internal var sceneCategoriesCache: TimedDiscoverEntry<List<com.concept.music.data.model.SceneCategoryItem>>? = null
+    internal val sceneSubTagCatalogCache = com.concept.music.util.BoundedLruCache<String, TimedDiscoverEntry<com.concept.music.data.model.SceneSubTagCatalog>>(24)
     // 场景歌单按 sceneId + tagId 共享底池，切换「最热 / 推荐 / 最新」时 0ms 本地瞬时重排，避免重复请求网络
-    private val scenePlaylistsPoolCache = com.concept.music.util.BoundedLruCache<String, PagedScenePoolSnapshot>(48)
-    private val inFlightCurationLoadMoreKeys = java.util.Collections.synchronizedSet(HashSet<String>())
+    internal val scenePlaylistsPoolCache = com.concept.music.util.BoundedLruCache<String, PagedScenePoolSnapshot>(48)
+    internal val inFlightCurationLoadMoreKeys = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    private fun clearDiscoverSessionCaches() {
-        rankSongsCache.clear()
-        refreshedRanksInSession.clear()
-        rankVolumesCache.clear()
-        rankVolumeSongsCache.clear()
-        playlistTagsCache = null
-        topPlaylistsCache.clear()
-        themePlaylistsCache = null
-        themeSongsCache.clear()
-        soundEffectPlaylistsCache = null
-        sceneCategoriesCache = null
-        sceneSubTagCatalogCache.clear()
-        scenePlaylistsPoolCache.clear()
-        inFlightCurationLoadMoreKeys.clear()
-    }
-
-    fun peekCachedPlaylistTags(): List<com.concept.music.data.model.PlaylistTagItem> =
-        playlistTagsCache?.takeIf { it.data.size > 2 }?.data.orEmpty()
-
-    fun peekCachedTopSpecialPage(categoryId: Int = 0, sort: Int = 1): PagedPlaylistSnapshot? {
-        val safeSort = com.concept.music.data.kugou.normalizeSpecialPlaylistSort(sort)
-        return topPlaylistsCache["${categoryId}_${safeSort}"]?.takeIf { it.items.isNotEmpty() }
-    }
-
-    fun peekCachedTopSpecialPlaylists(categoryId: Int = 0, sort: Int = 1): List<PlaylistItem> =
-        peekCachedTopSpecialPage(categoryId, sort)?.items.orEmpty()
-
-    fun peekCachedThemePlaylists(): List<com.concept.music.data.model.ThemePlaylistItem> =
-        themePlaylistsCache?.data.orEmpty()
-
-    fun peekCachedThemePlaylistSongs(themeId: String): List<Song> =
-        themeSongsCache[themeId]?.data.orEmpty()
-
-    fun peekCachedSoundEffectPage(): PagedPlaylistSnapshot? =
-        soundEffectPlaylistsCache?.takeIf { it.items.isNotEmpty() }
-
-    fun peekCachedSoundEffectPlaylists(): List<PlaylistItem> =
-        peekCachedSoundEffectPage()?.items.orEmpty()
-
-    fun peekCachedSceneCategories(): List<com.concept.music.data.model.SceneCategoryItem> =
-        sceneCategoriesCache?.data.orEmpty()
-
-    fun peekCachedSceneSubTagCatalog(sceneId: String): com.concept.music.data.model.SceneSubTagCatalog? =
-        if (sceneId.isBlank()) null else sceneSubTagCatalogCache[sceneId]?.data
-
-    fun peekCachedSceneSubTags(sceneId: String): List<com.concept.music.data.model.SceneSubTagItem> =
-        peekCachedSceneSubTagCatalog(sceneId)?.subTags.orEmpty()
-
-    fun peekCachedScenePlaylistPool(sceneId: String, tagId: Int = 0): PagedScenePoolSnapshot? =
-        if (sceneId.isBlank()) null else scenePlaylistsPoolCache["${sceneId}_${tagId}"]?.takeIf { it.entries.isNotEmpty() }
-
-    fun peekCachedScenePlaylists(sceneId: String, sort: String = "hot", tagId: Int = 0): List<PlaylistItem> {
-        val pool = peekCachedScenePlaylistPool(sceneId, tagId) ?: return emptyList()
-        return com.concept.music.data.kugou.sortScenePlaylistEntries(pool.entries, sort)
-    }
-
-    suspend fun loadPlaylistTags(forceRefresh: Boolean = false): List<com.concept.music.data.model.PlaylistTagItem> {
-        if (!forceRefresh) {
-            playlistTagsCache?.takeIf { it.isFresh(curationTagsTtlMs) && it.data.size > 2 }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            val fetched = suspendRunCatching { VipManager.music.playlistTags() }.getOrDefault(emptyList())
-            if (fetched.size > 2) {
-                playlistTagsCache = TimedDiscoverEntry(fetched, System.currentTimeMillis())
-                fetched
-            } else {
-                playlistTagsCache?.data ?: listOf(
-                    com.concept.music.data.model.PlaylistTagItem(0, "推荐", "精选"),
-                    com.concept.music.data.model.PlaylistTagItem(11292, "Hi-Res", "精选")
-                )
-            }
-        }
-    }
-
-    private fun mergePlaylistSnapshot(
-        existing: PagedPlaylistSnapshot?,
-        pageResp: com.concept.music.data.model.CurationPlaylistPage,
-        isAppend: Boolean
-    ): PagedPlaylistSnapshot {
-        val now = System.currentTimeMillis()
-        if (!isAppend || existing == null) {
-            if (pageResp.failed) {
-                return existing?.copy(failed = true) ?: PagedPlaylistSnapshot(failed = true)
-            }
-            return PagedPlaylistSnapshot(
-                items = pageResp.items,
-                loadedPage = pageResp.page.coerceAtLeast(1),
-                hasMore = pageResp.hasMore,
-                totalCount = pageResp.totalCount.coerceAtLeast(if (pageResp.hasMore) 0 else pageResp.items.size),
-                sessionToken = pageResp.sessionToken,
-                sourceChannel = pageResp.sourceChannel,
-                cachedAtMs = now,
-                failed = false,
-                consecutiveNoNew = 0
-            )
-        }
-        if (pageResp.failed) {
-            return existing.copy(failed = true)
-        }
-        val seen = existing.items.asSequence().map { it.id }.toHashSet()
-        val added = pageResp.items.filter { seen.add(it.id) }
-        val merged = if (added.isEmpty()) existing.items else existing.items + added
-        val noNewStreak = if (added.isEmpty()) existing.consecutiveNoNew + 1 else 0
-        val effectiveHasMore = pageResp.hasMore && noNewStreak < 2
-        val effectiveTotal = maxOf(existing.totalCount, pageResp.totalCount)
-            .let { if (!effectiveHasMore && merged.isNotEmpty()) merged.size else it }
-        return PagedPlaylistSnapshot(
-            items = merged,
-            loadedPage = pageResp.page.coerceAtLeast(existing.loadedPage + 1),
-            hasMore = effectiveHasMore,
-            totalCount = effectiveTotal,
-            sessionToken = pageResp.sessionToken.ifBlank { existing.sessionToken },
-            sourceChannel = pageResp.sourceChannel.ifBlank { existing.sourceChannel },
-            cachedAtMs = now,
-            failed = false,
-            consecutiveNoNew = noNewStreak
-        )
-    }
-
-    suspend fun loadTopSpecialPlaylistsPage(
-        categoryId: Int = 0,
-        sort: Int = 1,
-        loadMore: Boolean = false,
-        forceRefresh: Boolean = false
-    ): PagedPlaylistSnapshot {
-        val safeSort = com.concept.music.data.kugou.normalizeSpecialPlaylistSort(sort)
-        val key = "${categoryId}_${safeSort}"
-        val existing = topPlaylistsCache[key]
-        if (!loadMore && !forceRefresh) {
-            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.items.isNotEmpty() }?.let { return it }
-        }
-        val lockKey = "special_$key"
-        if (loadMore) {
-            if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
-            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
-        }
-        return try {
-            withContext(Dispatchers.IO) {
-                val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
-                val sessionTok = if (loadMore && existing != null) existing.sessionToken else ""
-                val prefChannel = if (loadMore && existing != null) existing.sourceChannel else ""
-                val resp = suspendRunCatching {
-                    VipManager.music.topSpecialPlaylistsPage(
-                        categoryId = categoryId,
-                        sort = safeSort,
-                        page = targetPage,
-                        pageSize = 30,
-                        sessionToken = sessionTok,
-                        preferredChannel = prefChannel
-                    )
-                }.getOrElse { com.concept.music.data.model.CurationPlaylistPage(page = targetPage, failed = true) }
-                val merged = mergePlaylistSnapshot(existing, resp, isAppend = loadMore)
-                if (merged.items.isNotEmpty() && !merged.failed) {
-                    topPlaylistsCache.put(key, merged)
-                }
-                merged
-            }
-        } finally {
-            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
-        }
-    }
-
-    suspend fun loadTopSpecialPlaylists(
-        categoryId: Int = 0,
-        sort: Int = 1,
-        forceRefresh: Boolean = false
-    ): List<PlaylistItem> = loadTopSpecialPlaylistsPage(
-        categoryId = categoryId,
-        sort = sort,
-        loadMore = false,
-        forceRefresh = forceRefresh
-    ).items
-
-    suspend fun loadThemePlaylists(forceRefresh: Boolean = false): List<com.concept.music.data.model.ThemePlaylistItem> {
-        if (!forceRefresh) {
-            themePlaylistsCache?.takeIf { it.isFresh(curationCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.themePlaylists() }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) themePlaylistsCache = TimedDiscoverEntry(it, System.currentTimeMillis()) }
-        }
-    }
-
-    suspend fun loadThemePlaylistSongs(themeId: String, forceRefresh: Boolean = false): List<Song> {
-        if (!forceRefresh) {
-            themeSongsCache[themeId]?.takeIf { it.isFresh(curationCacheTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.themePlaylistSongs(themeId) }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) themeSongsCache.put(themeId, TimedDiscoverEntry(it, System.currentTimeMillis())) }
-        }
-    }
-
-    suspend fun loadSoundEffectPlaylistsPage(
-        loadMore: Boolean = false,
-        forceRefresh: Boolean = false
-    ): PagedPlaylistSnapshot {
-        val existing = soundEffectPlaylistsCache
-        if (!loadMore && !forceRefresh) {
-            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.items.isNotEmpty() }?.let { return it }
-        }
-        val lockKey = "effect"
-        if (loadMore) {
-            if (existing == null || !existing.hasMore) return existing ?: PagedPlaylistSnapshot()
-            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
-        }
-        return try {
-            withContext(Dispatchers.IO) {
-                val targetPage = if (loadMore && existing != null) existing.loadedPage + 1 else 1
-                val resp = suspendRunCatching {
-                    VipManager.music.soundEffectPlaylistsPage(page = targetPage, pageSize = 30)
-                }.getOrElse { com.concept.music.data.model.CurationPlaylistPage(page = targetPage, failed = true) }
-                val merged = mergePlaylistSnapshot(existing, resp, isAppend = loadMore)
-                if (merged.items.isNotEmpty() && !merged.failed) {
-                    soundEffectPlaylistsCache = merged
-                }
-                merged
-            }
-        } finally {
-            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
-        }
-    }
-
-    suspend fun loadSoundEffectPlaylists(forceRefresh: Boolean = false): List<PlaylistItem> =
-        loadSoundEffectPlaylistsPage(loadMore = false, forceRefresh = forceRefresh).items
-
-    suspend fun loadSceneCategories(forceRefresh: Boolean = false): List<com.concept.music.data.model.SceneCategoryItem> {
-        if (!forceRefresh) {
-            sceneCategoriesCache?.takeIf { it.isFresh(curationTagsTtlMs) && it.data.isNotEmpty() }?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching { VipManager.music.sceneRankCategories() }
-                .getOrDefault(emptyList())
-                .also { if (it.isNotEmpty()) sceneCategoriesCache = TimedDiscoverEntry(it, System.currentTimeMillis()) }
-        }
-    }
-
+    fun peekCachedPlaylistTags() = peekCachedPlaylistTagsImpl()
+    fun peekCachedTopSpecialPage(categoryId: Int = 0, sort: Int = 1) = peekCachedTopSpecialPageImpl(categoryId, sort)
+    fun peekCachedTopSpecialPlaylists(categoryId: Int = 0, sort: Int = 1) = peekCachedTopSpecialPlaylistsImpl(categoryId, sort)
+    fun peekCachedThemePlaylists() = peekCachedThemePlaylistsImpl()
+    fun peekCachedThemePlaylistSongs(themeId: String) = peekCachedThemePlaylistSongsImpl(themeId)
+    fun peekCachedSoundEffectPage() = peekCachedSoundEffectPageImpl()
+    fun peekCachedSoundEffectPlaylists() = peekCachedSoundEffectPlaylistsImpl()
+    fun peekCachedSceneCategories() = peekCachedSceneCategoriesImpl()
+    fun peekCachedSceneSubTagCatalog(sceneId: String) = peekCachedSceneSubTagCatalogImpl(sceneId)
+    fun peekCachedSceneSubTags(sceneId: String) = peekCachedSceneSubTagsImpl(sceneId)
+    fun peekCachedScenePlaylistPool(sceneId: String, tagId: Int = 0) = peekCachedScenePlaylistPoolImpl(sceneId, tagId)
+    fun peekCachedScenePlaylists(sceneId: String, sort: String = "hot", tagId: Int = 0) = peekCachedScenePlaylistsImpl(sceneId, sort, tagId)
+    suspend fun loadPlaylistTags(forceRefresh: Boolean = false) = loadPlaylistTagsImpl(forceRefresh)
+    suspend fun loadTopSpecialPlaylistsPage(categoryId: Int = 0, sort: Int = 1, loadMore: Boolean = false, forceRefresh: Boolean = false) =
+        loadTopSpecialPlaylistsPageImpl(categoryId, sort, loadMore, forceRefresh)
+    suspend fun loadTopSpecialPlaylists(categoryId: Int = 0, sort: Int = 1, forceRefresh: Boolean = false) =
+        loadTopSpecialPlaylistsImpl(categoryId, sort, forceRefresh)
+    suspend fun loadThemePlaylists(forceRefresh: Boolean = false) = loadThemePlaylistsImpl(forceRefresh)
+    suspend fun loadThemePlaylistSongs(themeId: String, forceRefresh: Boolean = false) = loadThemePlaylistSongsImpl(themeId, forceRefresh)
+    suspend fun loadSoundEffectPlaylistsPage(loadMore: Boolean = false, forceRefresh: Boolean = false) =
+        loadSoundEffectPlaylistsPageImpl(loadMore, forceRefresh)
+    suspend fun loadSoundEffectPlaylists(forceRefresh: Boolean = false) = loadSoundEffectPlaylistsImpl(forceRefresh)
+    suspend fun loadSceneCategories(forceRefresh: Boolean = false) = loadSceneCategoriesImpl(forceRefresh)
     suspend fun loadSceneSubTagCatalog(
         sceneId: String,
         sceneTitle: String = "",
         forceRefresh: Boolean = false
-    ): com.concept.music.data.model.SceneSubTagCatalog {
-        if (sceneId.isBlank()) return com.concept.music.data.model.SceneSubTagCatalog()
-        if (!forceRefresh) {
-            sceneSubTagCatalogCache[sceneId]
-                ?.takeIf { it.isFresh(curationTagsTtlMs) && (it.data.subTags.isNotEmpty() || it.data.officialAllTagIds.isNotEmpty()) }
-                ?.let { return it.data }
-        }
-        return withContext(Dispatchers.IO) {
-            suspendRunCatching {
-                VipManager.music.sceneRankSubTagCatalog(sceneId, sceneTitle = sceneTitle, forceRefresh = forceRefresh)
-            }.getOrElse {
-                sceneSubTagCatalogCache[sceneId]?.data ?: com.concept.music.data.model.SceneSubTagCatalog()
-            }.also { cat ->
-                if (cat.subTags.isNotEmpty() || cat.officialAllTagIds.isNotEmpty()) {
-                    sceneSubTagCatalogCache.put(sceneId, TimedDiscoverEntry(cat, System.currentTimeMillis()))
-                }
-            }
-        }
-    }
-
+    ) = loadSceneSubTagCatalogImpl(sceneId, sceneTitle, forceRefresh)
     suspend fun loadSceneSubTags(
         sceneId: String,
         sceneTitle: String = "",
         forceRefresh: Boolean = false
-    ): List<com.concept.music.data.model.SceneSubTagItem> =
-        loadSceneSubTagCatalog(sceneId, sceneTitle, forceRefresh).subTags
-
+    ) = loadSceneSubTagsImpl(sceneId, sceneTitle, forceRefresh)
     suspend fun loadScenePlaylistsPage(
         sceneId: String,
         sceneTitle: String = "",
         tagId: Int = 0,
         loadMore: Boolean = false,
         forceRefresh: Boolean = false
-    ): PagedScenePoolSnapshot {
-        if (sceneId.isBlank()) return PagedScenePoolSnapshot()
-        val key = "${sceneId}_${tagId}"
-        val existing = scenePlaylistsPoolCache[key]
-        if (!loadMore && !forceRefresh) {
-            existing?.takeIf { it.isFresh(curationCacheTtlMs) && it.entries.isNotEmpty() }?.let { return it }
-        }
-        val lockKey = "scene_$key"
-        if (loadMore) {
-            if (existing == null || !existing.hasMore) return existing ?: PagedScenePoolSnapshot()
-            if (!inFlightCurationLoadMoreKeys.add(lockKey)) return existing
-        }
-        return try {
-            withContext(Dispatchers.IO) {
-                val catalog = loadSceneSubTagCatalog(sceneId, sceneTitle = sceneTitle, forceRefresh = false)
-                var accEntries = if (loadMore && existing != null) existing.entries else emptyList()
-                val seenIds = accEntries.asSequence().map { it.playlist.id }.toHashSet()
-                var groupPages: Map<Int, Int>? = if (loadMore && existing != null) existing.remainingGroupPages else null
-                var cursor = if (loadMore && existing != null) existing.nextGroupCursor else 0
-                var hasMore = true
-                var noNewStreak = if (loadMore && existing != null) existing.consecutiveNoNew else 0
-                var failed = false
-
-                // 跨分组衔接时（例如官方总池翻尽转入细分标签）可能命中高度重叠切片，最多自动顺延 2 轮以减少空翻
-                val maxRounds = if (loadMore) 3 else 1
-                var round = 0
-                while (round < maxRounds && hasMore) {
-                    round += 1
-                    val pageResp = suspendRunCatching {
-                        VipManager.music.sceneRankPlaylistsPage(
-                            sceneId = sceneId,
-                            sceneTitle = sceneTitle,
-                            tagId = tagId,
-                            catalogOverride = catalog,
-                            remainingGroupPages = groupPages,
-                            nextGroupCursor = cursor,
-                            orderBase = accEntries.size
-                        )
-                    }.getOrElse { com.concept.music.data.model.ScenePlaylistPage(failed = true) }
-
-                    if (pageResp.failed) {
-                        failed = true
-                        break
-                    }
-                    val added = pageResp.entries.filter { seenIds.add(it.playlist.id) }
-                    if (added.isNotEmpty()) {
-                        accEntries = accEntries + added
-                        noNewStreak = 0
-                    } else {
-                        noNewStreak += 1
-                    }
-                    groupPages = pageResp.remainingGroupPages
-                    cursor = pageResp.nextGroupCursor
-                    hasMore = pageResp.hasMore && noNewStreak < 3
-                    if (added.isNotEmpty()) break
-                }
-
-                val snapshot = if (failed && accEntries.isNotEmpty()) {
-                    (existing ?: PagedScenePoolSnapshot(entries = accEntries)).copy(failed = true)
-                } else if (failed) {
-                    PagedScenePoolSnapshot(failed = true)
-                } else {
-                    PagedScenePoolSnapshot(
-                        entries = accEntries,
-                        remainingGroupPages = groupPages.orEmpty(),
-                        nextGroupCursor = cursor,
-                        hasMore = hasMore,
-                        cachedAtMs = System.currentTimeMillis(),
-                        failed = false,
-                        consecutiveNoNew = noNewStreak
-                    )
-                }
-                if (snapshot.entries.isNotEmpty() && !snapshot.failed) {
-                    scenePlaylistsPoolCache.put(key, snapshot)
-                }
-                snapshot
-            }
-        } finally {
-            if (loadMore) inFlightCurationLoadMoreKeys.remove(lockKey)
-        }
-    }
-
-    suspend fun loadScenePlaylists(
-        sceneId: String,
-        sort: String = "hot",
-        tagId: Int = 0,
-        forceRefresh: Boolean = false
-    ): List<PlaylistItem> {
-        val pool = loadScenePlaylistsPage(sceneId = sceneId, tagId = tagId, loadMore = false, forceRefresh = forceRefresh)
-        return com.concept.music.data.kugou.sortScenePlaylistEntries(pool.entries, sort)
-    }
+    ) = loadScenePlaylistsPageImpl(sceneId, sceneTitle, tagId, loadMore, forceRefresh)
+    suspend fun loadScenePlaylists(sceneId: String, sort: String = "hot", tagId: Int = 0, forceRefresh: Boolean = false) =
+        loadScenePlaylistsImpl(sceneId, sort, tagId, forceRefresh)
 }

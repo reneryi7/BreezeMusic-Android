@@ -456,7 +456,7 @@ class ListenStatsSessionTest {
 
             // 验证迁移已持久化为 version = 2 且二次读取幂等
             Thread.sleep(250L)
-            val persistedJson = File(tempDir, "stats_u_legacy.json").readText(Charsets.UTF_8)
+            val persistedJson = File(tempDir, "stats_u_legacy.json").readModuleSourceText(Charsets.UTF_8)
             val parsedPersisted = KugouSigner.gson.fromJson(persistedJson, LocalListenStatsStore::class.java)
             assertEquals(LocalListenStatsRepository.CURRENT_SCHEMA_VERSION, parsedPersisted.version)
 

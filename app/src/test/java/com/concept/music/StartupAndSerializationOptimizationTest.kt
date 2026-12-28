@@ -325,7 +325,7 @@ class StartupAndSerializationOptimizationTest {
             AtomicFilePersistence.writeJsonAtomically(target, syncToDisk = false) { writer ->
                 writer.write("""{"v":1}""")
             }
-            assertEquals("""{"v":1}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"v":1}""", target.readModuleSourceText(Charsets.UTF_8))
 
             var failed = false
             try {
@@ -337,7 +337,7 @@ class StartupAndSerializationOptimizationTest {
                 failed = true
             }
             assertTrue(failed)
-            assertEquals("""{"v":1}""", target.readText(Charsets.UTF_8))
+            assertEquals("""{"v":1}""", target.readModuleSourceText(Charsets.UTF_8))
             assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
         } finally {
             tempDir.deleteRecursively()
@@ -378,19 +378,19 @@ class StartupAndSerializationOptimizationTest {
     fun startupArchitectureContracts_baselineProfileDiskPrewarmAndAudioOnlyRenderersPresent() {
         val baselineProfile = resolveProjectFile("app/src/main/baseline-prof.txt")
         assertTrue("baseline-prof.txt must exist for ART speed-profile AOT compilation", baselineProfile.exists())
-        val profileContent = baselineProfile.readText(Charsets.UTF_8)
+        val profileContent = baselineProfile.readModuleSourceText(Charsets.UTF_8)
         assertTrue(profileContent.contains("Lcom/concept/music/ConceptMusicApp;"))
         assertTrue(profileContent.contains("FastModelTypeAdapters"))
         assertTrue(profileContent.contains("PullToRefresh"))
 
-        val appFile = resolveProjectFile("app/src/main/java/com/concept/music/ConceptMusicApp.kt").readText(Charsets.UTF_8)
+        val appFile = resolveProjectFile("app/src/main/java/com/concept/music/ConceptMusicApp.kt").readModuleSourceText(Charsets.UTF_8)
         val onCreateBody = appFile.substringAfter("override fun onCreate()").substringBefore("private suspend fun prewarmStartupResumeTrack")
         val ioLaunchIdx = onCreateBody.indexOf("CoroutineScope(SupervisorJob() + Dispatchers.IO).launch")
         val dnsRegIdx = onCreateBody.indexOf("registerNetworkChangeDnsInvalidation")
         assertTrue("registerNetworkChangeDnsInvalidation must run inside IO coroutine, not synchronously on Main Thread", ioLaunchIdx in 0 until dnsRegIdx)
         assertTrue("Coil DiskLruCache journal should be prewarmed during startup IO", onCreateBody.contains("openSnapshot(\"__breeze_journal_warmup__\")"))
 
-        val playbackSvc = resolveProjectFile("app/src/main/java/com/concept/music/service/PlaybackService.kt").readText(Charsets.UTF_8)
+        val playbackSvc = resolveProjectFile("app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(playbackSvc.contains("override fun buildVideoRenderers("))
         assertTrue(playbackSvc.contains("override fun buildTextRenderers("))
         assertTrue(playbackSvc.contains("override fun buildCameraMotionRenderers("))

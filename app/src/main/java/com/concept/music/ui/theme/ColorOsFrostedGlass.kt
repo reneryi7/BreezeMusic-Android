@@ -584,115 +584,103 @@ private object FrostedNoiseCache {
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object ColorOsAgslGlass {
-    private const val SHADER_SRC = """
-        uniform shader content;
-        uniform float chromaBoost;
-        uniform float isDark;
-        uniform float baseVeilAlpha;
-        uniform float adaptiveVeilBoost;
-        uniform float4 veilColor;
-
-        float3 srgbToLinear(float3 c) {
-            float3 cl = clamp(c, 0.0, 1.0);
-            return cl * (cl * (cl * 0.305306011 + 0.682171111) + 0.012522878);
-        }
-
-        float3 linearToSrgb(float3 c) {
-            float3 cl = clamp(c, 0.0, 1.0);
-            float3 s1 = sqrt(cl);
-            float3 s2 = sqrt(s1);
-            float3 s3 = sqrt(s2);
-            return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.022541147 * cl, 0.0, 1.0);
-        }
-
-        float3 approxCubeRoot3(float3 v) {
-            float3 cx = max(v, float3(0.000001));
-            float3 s1 = sqrt(cx);
-            float3 s2 = sqrt(s1);
-            float3 y = s1 * 0.33333334 + s2 * 0.66666666;
-            y = (2.0 * y + cx / (y * y)) * 0.33333334;
-            y = (2.0 * y + cx / (y * y)) * 0.33333334;
-            return mix(float3(0.0), y, step(float3(0.000002), v));
-        }
-
-        float3 linearSrgbToOklab(float3 rgb) {
-            float3 lms = float3(
-                0.4122214708 * rgb.r + 0.5363325363 * rgb.g + 0.0514459929 * rgb.b,
-                0.2119034982 * rgb.r + 0.6806995451 * rgb.g + 0.1073969566 * rgb.b,
-                0.0883024619 * rgb.r + 0.2817188376 * rgb.g + 0.6299787005 * rgb.b
-            );
-            float3 r = approxCubeRoot3(lms);
-            return float3(
-                0.2104542553 * r.x + 0.7936177850 * r.y - 0.0040720468 * r.z,
-                1.9779984951 * r.x - 2.4285922050 * r.y + 0.4505937099 * r.z,
-                0.0259040371 * r.x + 0.7827717662 * r.y - 0.8086757660 * r.z
-            );
-        }
-
-        float3 oklabToLinearSrgb(float3 lab) {
-            float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
-            float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
-            float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
-            float l = l_ * l_ * l_;
-            float m = m_ * m_ * m_;
-            float s = s_ * s_ * s_;
-            return float3(
-                4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
-            );
-        }
-
-        half4 main(float2 fragCoord) {
-            half4 src = content.eval(fragCoord);
-            float3 rgb = clamp(float3(src.rgb), 0.0, 1.0);
-            float rec709Luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-            float3 lin = srgbToLinear(rgb);
-            float3 lab = linearSrgbToOklab(lin);
-
-            float srcC = length(lab.yz);
-            float2 boostedAb = lab.yz * chromaBoost;
-            float maxC = isDark < 0.5 ? 0.235 : 0.245;
-            float newC = length(boostedAb);
-            if (newC > maxC) {
-                boostedAb *= (maxC / newC);
-            }
-
-            float targetL = lab.x;
-            float dynVeil = baseVeilAlpha;
-            if (isDark < 0.5) {
-                float darkWeight = smoothstep(0.58, 0.0, lab.x);
-                float midWeight = smoothstep(0.94, 0.42, lab.x);
-                targetL = max(lab.x + midWeight * 0.14, 0.76 * darkWeight + lab.x * (1.0 - darkWeight));
-                targetL = mix(targetL, 0.968, smoothstep(0.88, 1.0, lab.x) * (1.0 - smoothstep(0.01, 0.08, srcC)));
-                float colorRelieve = smoothstep(0.03, 0.14, srcC) * (1.0 - darkWeight * 0.65) * 0.07;
-                dynVeil = clamp(baseVeilAlpha + darkWeight * adaptiveVeilBoost - colorRelieve, 0.18, 0.66);
-            } else {
-                float brightWeight = smoothstep(0.48, 1.0, max(lab.x, rec709Luma));
-                float colorGlow = smoothstep(0.03, 0.14, srcC) * (1.0 - brightWeight * 0.5);
-                targetL = mix(lab.x, min(lab.x * 0.54 + 0.12, 0.44), brightWeight);
-                targetL = clamp(targetL + colorGlow * 0.045, 0.14, 0.52);
-                dynVeil = clamp(baseVeilAlpha + brightWeight * adaptiveVeilBoost - colorGlow * 0.06, 0.28, 0.72);
-            }
-
-            float3 outLin = oklabToLinearSrgb(float3(clamp(targetL, 0.0, 1.0), boostedAb));
-            float grayLin = max(dot(clamp(outLin, 0.0, 2.0), float3(0.2126, 0.7152, 0.0722)), 0.0);
-            float maxCh = max(max(outLin.r, outLin.g), outLin.b);
-            if (maxCh > 1.0 && maxCh > grayLin + 0.0001) {
-                float scaleHi = (1.0 - min(grayLin, 1.0)) / (maxCh - min(grayLin, 1.0));
-                outLin = mix(float3(min(grayLin, 1.0)), outLin, clamp(scaleHi, 0.0, 1.0));
-            }
-            float minCh = min(min(outLin.r, outLin.g), outLin.b);
-            if (minCh < 0.0 && grayLin > minCh + 0.0001) {
-                float scaleLo = grayLin / (grayLin - minCh);
-                outLin = mix(float3(grayLin), outLin, clamp(scaleLo, 0.0, 1.0));
-            }
-
-            float3 vibrantSrgb = linearToSrgb(outLin);
-            float3 mixed = mix(vibrantSrgb, veilColor.rgb, dynVeil);
-            return half4(half3(clamp(mixed, 0.0, 1.0)), 1.0h);
-        }
-    """
+    private const val SHADER_SRC = """uniform shader content;
+uniform float chromaBoost;
+uniform float isDark;
+uniform float baseVeilAlpha;
+uniform float adaptiveVeilBoost;
+uniform float4 veilColor;
+float3 srgbToLinear(float3 c) {
+float3 cl = clamp(c, 0.0, 1.0);
+return cl * (cl * (cl * 0.305306011 + 0.682171111) + 0.012522878);
+}
+float3 linearToSrgb(float3 c) {
+float3 cl = clamp(c, 0.0, 1.0);
+float3 s1 = sqrt(cl);
+float3 s2 = sqrt(s1);
+float3 s3 = sqrt(s2);
+return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.022541147 * cl, 0.0, 1.0);
+}
+float3 approxCubeRoot3(float3 v) {
+float3 cx = max(v, float3(0.000001));
+float3 s1 = sqrt(cx);
+float3 s2 = sqrt(s1);
+float3 y = s1 * 0.33333334 + s2 * 0.66666666;
+y = (2.0 * y + cx / (y * y)) * 0.33333334;
+y = (2.0 * y + cx / (y * y)) * 0.33333334;
+return mix(float3(0.0), y, step(float3(0.000002), v));
+}
+float3 linearSrgbToOklab(float3 rgb) {
+float3 lms = float3(
+0.4122214708 * rgb.r + 0.5363325363 * rgb.g + 0.0514459929 * rgb.b,
+0.2119034982 * rgb.r + 0.6806995451 * rgb.g + 0.1073969566 * rgb.b,
+0.0883024619 * rgb.r + 0.2817188376 * rgb.g + 0.6299787005 * rgb.b
+);
+float3 r = approxCubeRoot3(lms);
+return float3(
+0.2104542553 * r.x + 0.7936177850 * r.y - 0.0040720468 * r.z,
+1.9779984951 * r.x - 2.4285922050 * r.y + 0.4505937099 * r.z,
+0.0259040371 * r.x + 0.7827717662 * r.y - 0.8086757660 * r.z
+);
+}
+float3 oklabToLinearSrgb(float3 lab) {
+float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+float l = l_ * l_ * l_;
+float m = m_ * m_ * m_;
+float s = s_ * s_ * s_;
+return float3(
+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+);
+}
+half4 main(float2 fragCoord) {
+half4 src = content.eval(fragCoord);
+float3 rgb = clamp(float3(src.rgb), 0.0, 1.0);
+float rec709Luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+float3 lin = srgbToLinear(rgb);
+float3 lab = linearSrgbToOklab(lin);
+float srcC = length(lab.yz);
+float2 boostedAb = lab.yz * chromaBoost;
+float maxC = isDark < 0.5 ? 0.235 : 0.245;
+float newC = length(boostedAb);
+if (newC > maxC) {
+boostedAb *= (maxC / newC);
+}
+float targetL = lab.x;
+float dynVeil = baseVeilAlpha;
+if (isDark < 0.5) {
+float darkWeight = smoothstep(0.58, 0.0, lab.x);
+float midWeight = smoothstep(0.94, 0.42, lab.x);
+targetL = max(lab.x + midWeight * 0.14, 0.76 * darkWeight + lab.x * (1.0 - darkWeight));
+targetL = mix(targetL, 0.968, smoothstep(0.88, 1.0, lab.x) * (1.0 - smoothstep(0.01, 0.08, srcC)));
+float colorRelieve = smoothstep(0.03, 0.14, srcC) * (1.0 - darkWeight * 0.65) * 0.07;
+dynVeil = clamp(baseVeilAlpha + darkWeight * adaptiveVeilBoost - colorRelieve, 0.18, 0.66);
+} else {
+float brightWeight = smoothstep(0.48, 1.0, max(lab.x, rec709Luma));
+float colorGlow = smoothstep(0.03, 0.14, srcC) * (1.0 - brightWeight * 0.5);
+targetL = mix(lab.x, min(lab.x * 0.54 + 0.12, 0.44), brightWeight);
+targetL = clamp(targetL + colorGlow * 0.045, 0.14, 0.52);
+dynVeil = clamp(baseVeilAlpha + brightWeight * adaptiveVeilBoost - colorGlow * 0.06, 0.28, 0.72);
+}
+float3 outLin = oklabToLinearSrgb(float3(clamp(targetL, 0.0, 1.0), boostedAb));
+float grayLin = max(dot(clamp(outLin, 0.0, 2.0), float3(0.2126, 0.7152, 0.0722)), 0.0);
+float maxCh = max(max(outLin.r, outLin.g), outLin.b);
+if (maxCh > 1.0 && maxCh > grayLin + 0.0001) {
+float scaleHi = (1.0 - min(grayLin, 1.0)) / (maxCh - min(grayLin, 1.0));
+outLin = mix(float3(min(grayLin, 1.0)), outLin, clamp(scaleHi, 0.0, 1.0));
+}
+float minCh = min(min(outLin.r, outLin.g), outLin.b);
+if (minCh < 0.0 && grayLin > minCh + 0.0001) {
+float scaleLo = grayLin / (grayLin - minCh);
+outLin = mix(float3(grayLin), outLin, clamp(scaleLo, 0.0, 1.0));
+}
+float3 vibrantSrgb = linearToSrgb(outLin);
+float3 mixed = mix(vibrantSrgb, veilColor.rgb, dynVeil);
+return half4(half3(clamp(mixed, 0.0, 1.0)), 1.0h);
+}"""
 
     @Volatile
     private var compilerFailed = false
