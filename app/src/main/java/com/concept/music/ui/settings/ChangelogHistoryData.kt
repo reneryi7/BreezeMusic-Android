@@ -32,6 +32,52 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.8.0",
+        date = "2026-12-29",
+        tag = "重大架构与交互体验正式版 · 无圆点凝光彗星进度条、日夜自适应微风声羽图标、全站 120Hz 连选与四梯队 Tag 动效、全仓模块化重构与三端包体再瘦身",
+        summary = "面向全站高刷交互手感、光学视觉细节、原生图标体系与工程可维护性的全面升级版本：重塑无圆点 AGSL 凝光彗星进度条（融合水滴彗尾、微风四芒星芒、指尖涟漪与 0-FPS 门控）；重绘支持原生浅色/深色自动切换与真镂空单色层的「微风声羽」自适应图标；全站 5 处多选页面落地 120Hz 手指滑动连选与边缘自滚，14 处 Tag 栏升级四梯队零 FBO 翻页动效并重构 3D 最近队列卡组物理甩卡手感；同步优化歌单右侧拖拽手柄 + 整行长按排序、详情顶栏解耦跑马灯、电台与可滚 Tag 视口居中及我的页已购实时同步；底层完成 22 个超大生产文件向 42 个高内聚子模块的彻底解耦、公共工具去重及纯音频 Media3 提取器/R8 裁剪驱动的三端 Release 包体进一步瘦身",
+        highlights = listOf(
+            "无圆点凝光彗星进度条重塑：融合原版微风水滴双 Path 彗尾星尘与 ColorOS 17 零 pow() AGSL 凝光导光管，引入硬件加色/滤色混合、克制四芒星芒与未播玻璃管微透射，保持精炼轨道高度与 0-FPS 门控零帧分配",
+            "全新日夜自适应「微风声羽」图标：重绘全套矢量自适应与传统位图启动图标，支持系统浅色/深色模式自动切换双套背景与前景配色，并补齐 evenOdd 真镂空 Android 13+ 主题单色层",
+            "全站 120Hz 手指滑动连选与四梯队零 FBO 切换动效：歌单、专辑、本地、云盘及云盘上传 5 处多选页面全面支持滑动连选、反向回撤与边缘加速滚动；14 处 Tag 栏统一升级零 FBO 分级翻页动效并重建 3D 最近队列卡组 VelocityTracker 惯性甩卡与橡皮筋回弹",
+            "高频交互体验与数据同步精修：歌单排序手柄迁至右侧并支持长按整行拖拽；详情页顶栏跑马灯与横向展开播放胶囊解耦防挤压；修复电台广场与可滚 Tag 视口居中偏移并补齐 1:1 拖拽预偏；「我的」页冷启动自动同步已购专辑与单曲并杜绝空结果锁死缓存",
+            "全仓模块化重构与三端包体再瘦身：将 22 个 1,500–4,600 行超大生产文件拆解为 42 个高内聚子模块（生产代码 0 个 ≥2,000 行大文件）并统一去重公共工具；引入纯音频 Media3 AudioOnlyExtractorsFactory、Release 非空断言与 Compose 追踪剥离、车机闲置小组件资源剔除及 WebP 预览重编码，三端正式签名包体再降 3.6%–5.1%"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、无圆点凝光彗星进度条与日夜自适应「微风声羽」图标",
+                points = listOf(
+                    "重塑播放页彗星进度条（CometTailProgressBarEngine）：保留微风水滴双 Path 彗尾与星尘灵魂，融合零 pow() AGSL 凝光导光管（CondensedLightWaveguideAgsl）、硬件 PLUS/SCREEN 光学混合、追光波束与指尖触控微涟漪，移除传统实体圆点改以微风四芒星芒与未播玻璃管微透射点缀，克制维持 4.4dp→6.8dp 精炼轨道并坚守 0-FPS 门控与零逐帧分配",
+                    "全面重绘「微风声羽」应用启动图标与开屏徽标：完整提供日间/夜间双套自适应前景背景与全密度 WebP 传统图标，原生响应系统浅色/深色自动切换，并为 Android 13+ 主题图标提供 evenOdd 真镂空单色层（ic_launcher_monochrome）"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、120Hz 手指滑动连选、全站 14 处四梯队 Tag 动效与 3D 队列物理重构",
+                points = listOf(
+                    "新增 120Hz 手指滑动范围连选宿主（ConceptDragRangeSelect），全面接入歌单详情、专辑详情、本地音乐、个人音乐云盘与云盘上传选曲 5 大多选场景，支持正反向划选、不松手反向回撤取消、不可选条目过滤与触边平滑加速自动滚屏",
+                    "建立四梯队零 FBO 翻页动效规范（ConceptPagerMotionStyle / conceptPagerPageMotion），覆盖新歌速递、搜索、灵感歌单、榜单、歌手详情、听歌排行、音效中心、本地/云盘及登录页等 14 处 Tag 栏，登录页同步替换旧 Material TabRow 为统一滑动胶囊",
+                    "重建发现页 3D 最近队列卡组（RecentQueuesDeckSection）触控物理：引入 VelocityTracker 惯性速度追踪、轻快甩卡翻页/高速顺滑跨 2 卡决策（resolveDeckFlingTarget）以及严守 ±0.28 卡位上限的首尾橡皮筋阻尼回弹（applyDeckRubberBand）"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、歌单排序手势、详情顶栏跑马灯、Tag 视口居中与已购同步精修",
+                points = listOf(
+                    "优化自建歌单拖拽排序交互：将排序手柄移至单曲行右侧并新增整行长按拖拽（detectDragGesturesAfterLongPress），同步提升单手操作可达性与排序防误触体验",
+                    "解耦歌单、专辑与每日推荐详情页顶栏跑马灯与折叠态播放胶囊（DetailTopBarCollapsedPlayPill），采用 expandHorizontally 与帧同步平滑展开，消除滚动过渡期标题跳动与宽度相互挤压",
+                    "重构可滚 Tag 居中定位算法（computeCenteredTabScrollTarget）取代脆弱的视口宽反推公式，修复电台广场与长 Tag 栏首尾项居中错位并接入 1:1 滑动预偏；「我的」页冷启动自动触发已购专辑/单曲同步并禁止空列表写入内存缓存锁死后续读取，新增 UxInteractionUpgradeRegressionTest 专项回归套件"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、全仓 22 个超大模块解耦重构、工具统一与三端 Release 包体再瘦身",
+                points = listOf(
+                    "系统性拆解 22 个 1,500–4,600 行超大生产文件，涵盖动态背景/AGSL、播放页组件、PlaybackService、64-bit DSP 与 PEQ、推荐引擎、发现策展/榜单、设置分区、库/云盘详情及核心 ViewModel，重构为 42 个职责单一的高内聚子模块（全仓生产代码 0 个 ≥2,000 行大文件），同步更新 TestSourceModuleReader 跨模块源码审计支持",
+                    "合并全仓重复工具函数（formatBytes、formatCompactCount、isResourceLevel1PreviewCandidate、sleepBackoffQuietly、normalizeSongKey），清理冗余局部变量与参数，优先命中零反射 FastModelTypeAdapters 序列化路径并压缩 AGSL 着色器字面量",
+                    "三端正式签名包体再降 3.62%–5.11%（手机约 5.98 MB、平板约 5.96 MB、车机约 4.55 MB）：自研纯音频 AudioOnlyExtractorsFactory（仅保留 8 款音频提取器并断开默认视频/字幕/图片解析器引用，由 R8 彻底裁剪）、仅在 Release 编译启用 Kotlin 非空断言剥离与 Compose/Intrinsics 精简规则、排除冗余 kotlin_builtins、在车机端通过 keep.xml 剔除闲置手机小组件资源并重编码 WebP 小组件预览图"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.7.0",
         date = "2026-12-27",
         tag = "重大功能正式版 · USB DAC 源码独占、官方音效中心与 64-bit FFT 卷积引擎、OKLab 3D 取色、独立详情页焕新与动态背景跃迁",

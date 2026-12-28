@@ -8,6 +8,44 @@
 
 ---
 
+## [1.8.0] - 2026-12-29
+
+### 新增 (Added)
+- **无圆点 AGSL 凝光彗星进度条重塑（`CometTailProgressBarEngine`）**：
+  - 保留原版微风水滴双 Path 彗尾与星尘灵魂，融合零 `pow()` AGSL 凝光导光管（`CondensedLightWaveguideAgsl`）、硬件 `PLUS` / `SCREEN` 光学混合、追光波束与指尖微涟漪。
+  - 移除传统实体头部圆点，改以克制微风四芒星芒（`buildFourPointMicroStarPath`）与未播玻璃管微透射（`forwardBleedShader`）点缀；拖动轨道高度保持精炼（`4.4dp → 6.8dp`），严守 `0-FPS` 门控与零逐帧对象分配。
+- **日夜自适应「微风声羽」全新启动图标与真镂空单色层**：
+  - 全面重绘「微风声羽」自适应矢量与全密度 WebP 传统图标（同步焕新开屏图标），新增完整 `drawable-night` 与 `mipmap-night-*` 夜间资源，原生响应系统浅色/深色自动切换。
+  - 为 Android 13+ 主题图标新增 `evenOdd` 真镂空单色层（`ic_launcher_monochrome`），适配系统取色与动态桌面图标。
+- **全站 5 处多选页面 120Hz 手指滑动范围连选（`ConceptDragRangeSelect`）**：
+  - 在歌单详情、专辑详情、本地音乐、个人音乐云盘与云盘上传选曲 5 大多选场景全面接入 `conceptDragRangeSelectHost`。
+  - 支持正向/反向滑选、不松手反向回撤取消、自动跳过不可选条目（如未入库云盘项）以及手指靠近列表上下边缘时的平滑加速自动滚屏。
+- **全站 14 处 Tag 栏四梯队零 FBO 翻页动效与 3D 队列惯性重构**：
+  - 新增分级翻页动效修饰符（`ConceptPagerMotionStyle` / `conceptPagerPageMotion`：`BREEZE_DEPTH`、`CONSOLE_PRECISION` 等四梯队零 FBO 方案），覆盖听歌排行、新歌速递、搜索、灵感歌单、巅峰榜、歌手详情、音效中心、本地/云盘及登录页（替换旧 Material `TabRow` 为统一 `ConceptSlidingCategoryTabs`）。
+  - 重构发现页 3D 最近队列卡组（`RecentQueuesDeckSection`）手势物理：引入 `VelocityTracker` 甩卡惯性（轻快甩翻 1 张、高速大甩顺滑跨 2 张、`resolveDeckFlingTarget`）及严守 `±0.28` 卡位上限的首尾橡皮筋阻尼（`applyDeckRubberBand`）。
+
+### 优化 (Changed)
+- **全仓 22 个超大生产文件模块化重构与公共辅助函数去重**：
+  - 将超过 `1,500–4,600` 行的 22 个核心大文件（覆盖动态背景/AGSL、播放页视觉与彗星进度条、`PlaybackService`、64-bit DSP/PEQ、推荐引擎、发现策展/榜单、设置分区、库/云盘详情及核心 ViewModel）系统性拆解为 **42 个职责单一的高内聚子模块**（全仓生产代码 `0` 个 `≥2,000` 行超大文件）。
+  - 合并统一多处重复工具函数（`formatBytes`、`formatCompactCount`、`isResourceLevel1PreviewCandidate`、`sleepBackoffQuietly`、`normalizeSongKey`），清理冗余局部变量与参数，优先命中零反射 `FastModelTypeAdapters` 查找并精简压缩 AGSL 着色器字面量。
+  - 升级 `TestSourceModuleReader` 跨拆分模块源码读取支持，并新增 `UxInteractionUpgradeRegressionTest` 专项回归套件（全仓共 43 组测试套件全量通过三端校验）。
+- **三端正式签名 Release APK 包体深度再瘦身（`-3.62% ~ -5.11%`）**：
+  - 引入纯音频 Media3 容器提取器工厂 `AudioOnlyExtractorsFactory`（仅实例化 8 款音频提取器并断开默认视频/字幕/图片解析器强引用，供 R8 完整裁剪无用解析器并加速起播嗅探）。
+  - 仅在 Release Kotlin 编译任务剥离参数/调用/接收者非空断言，并在 `proguard-rules.pro` 补齐 `ComposerKt` 追踪标记与 `kotlin.jvm.internal.Intrinsics` 精简规则；打包规则排除 `**/*.kotlin_builtins`、`META-INF/CHANGES` 与 `META-INF/README.md`。
+  - 车机独立版新增 `app/src/car/res/raw/keep.xml` 显式剔除闲置的 2×2 / 4×1 / 4×4 手机小组件布局与预览资源，并对 4 张桌面小组件 WebP 预览图重新有损/无损权衡编码（三端包体由 `v1.7.0` 进一步压缩至手机约 `5.98 MB`、平板约 `5.96 MB`、车机约 `4.55 MB`）。
+- **自建歌单拖拽排序手势升级**：
+  - 将歌单排序拖拽手柄移至单曲行右侧（更贴合单手握持操作）并新增整行长按拖拽（`detectDragGesturesAfterLongPress`），优化拖拽提示文案与防误触手感。
+
+### 修复 (Fixed)
+- **修复「我的」页已购专辑与单曲冷启动未同步及空缓存锁死**：
+  - 在 `LibraryViewModel` 新增 `purchasedAssetsLoading` 状态流与 `refreshPurchasedAssets(force)`，「我的」页冷启动自动拉取已购资产，并在 `PlaybackHistoryRepository` 禁止将空列表写入内存缓存以防止弱网首次空读锁死后续展示。
+- **修复详情页顶栏滚动过渡期间跑马灯与播放胶囊互相挤压跳动**：
+  - 拆分 `DetailTopBarCollapsedPlayPill`（采用 `expandHorizontally` + `withFrameNanos` 帧同步平滑展开）并与歌单、专辑及每日推荐页顶栏跑马灯标题宽度彻底解耦。
+- **修复电台广场与全站可滚 Tag 栏首尾项居中偏移**：
+  - 以 `computeCenteredTabScrollTarget` 替换旧版易错的 `rowWidthPx - scrollState.maxValue` 视口反推公式，修复零视口与首尾边界居中错位，并为电台广场与可滚 Tag 栏补齐 1:1 滑动预偏（`swipePreviewOffsetProvider`）。
+
+---
+
 ## [1.7.0] - 2026-12-27
 
 ### 新增 (Added)
@@ -481,7 +519,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...v1.7.0
 [1.6.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.1...v1.6.2
