@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 方案 A · 微风声羽 (独立手绘 Material You / Android 13-17 单色剪影层 · 真镂空 evenOdd 符心) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.93"
+        android:scaleY="0.93">
+
+        <!-- 半透微风丝带剪影 -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.66"
+            android:pathData="M24,65 C33.5,53.8 45,51.8 55.5,56.0 C65.8,60.2 74.5,57.2 84,46.2 C76,61.6 65,65.4 53.8,61.0 C43.2,56.8 33.5,58.2 24,65 Z" />
+
+        <!-- 微风音符剪影 + 符心真镂空圆孔 (fillType="evenOdd") -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M55.2,27.2 C55.2,25.0 57.0,23.4 59.2,23.6 C68.0,24.4 76.2,29.5 79.8,37.8 C80.6,39.7 78.8,41.6 76.9,40.7 C72.2,38.4 66.8,37.4 62.0,37.9 L62.0,63.4 C62.0,71.2 55.4,77.2 47.2,77.2 C39.2,77.2 32.8,71.2 32.8,63.4 C32.8,55.6 39.2,49.6 47.2,49.6 C50.3,49.6 53.0,50.5 55.2,52.1 Z M47.2,63.4m-5.2,0a5.2,5.2 0,1 1,10.4 0a5.2,5.2 0,1 1,-10.4 0 Z" />
+
+        <!-- 右上光点剪影 -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillAlpha="0.88"
+            android:pathData="M76.5,27.2m-2.5,0a2.5,2.5 0,1 1,5.0 0a2.5,2.5 0,1 1,-5.0 0" />
+    </group>
+</vector>

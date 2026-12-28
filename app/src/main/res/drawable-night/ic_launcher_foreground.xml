@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 方案 A · 微风声羽 (暗色模式夜间自发光凝光冰青前景层 · 严格收束于 66dp 安全圆内) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.93"
+        android:scaleY="0.93">
+
+        <!-- 发光翡翠微风丝带 -->
+        <path android:pathData="M23,66 C33,54 45,52 56,56.5 C66.5,60.8 75.5,57.5 85,46 C76.8,62.2 65.5,66.2 54,61.6 C43.2,57.2 33,58.6 23,66 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="22"
+                    android:startY="64"
+                    android:endX="86"
+                    android:endY="42"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#2E00E5A3" />
+                    <item android:offset="0.38" android:color="#FF00E5B8" />
+                    <item android:offset="0.78" android:color="#FF38D6FF" />
+                    <item android:offset="1.0" android:color="#382B8CFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- 高亮冰青凝光音符主体 -->
+        <path android:pathData="M55.2,27.2 C55.2,25.0 57.0,23.4 59.2,23.6 C68.0,24.4 76.2,29.5 79.8,37.8 C80.6,39.7 78.8,41.6 76.9,40.7 C72.2,38.4 66.8,37.4 62.0,37.9 L62.0,63.4 C62.0,71.2 55.4,77.2 47.2,77.2 C39.2,77.2 32.8,71.2 32.8,63.4 C32.8,55.6 39.2,49.6 47.2,49.6 C50.3,49.6 53.0,50.5 55.2,52.1 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="34"
+                    android:startY="24"
+                    android:endX="78"
+                    android:endY="78"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#FF7DF4FF" />
+                    <item android:offset="0.46" android:color="#FF38A8FF" />
+                    <item android:offset="1.0" android:color="#FF1E6BFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- 符头高光反射弧 -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="2.2"
+            android:strokeLineCap="round"
+            android:pathData="M36.5,62.5 A10.8,10.8 0,0 1,51.8 53.2">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:startX="36"
+                    android:startY="52"
+                    android:endX="54"
+                    android:endY="70"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#9EFFFFFF" />
+                    <item android:offset="1.0" android:color="#00FFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- 暗夜炭蓝内孔 -->
+        <path
+            android:fillColor="#FF101520"
+            android:pathData="M47.2,63.4m-5.0,0a5.0,5.0 0,1 1,10.0 0a5.0,5.0 0,1 1,-10.0 0" />
+
+        <!-- 右上荧青星点 -->
+        <path
+            android:fillColor="#FF58F6D8"
+            android:pathData="M76.5,27.2m-2.6,0a2.6,2.6 0,1 1,5.2 0a2.6,2.6 0,1 1,-5.2 0" />
+    </group>
+</vector>

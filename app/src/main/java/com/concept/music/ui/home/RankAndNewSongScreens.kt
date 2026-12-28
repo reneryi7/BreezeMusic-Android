@@ -3,6 +3,7 @@ package com.concept.music.ui.home
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -64,8 +67,8 @@ import com.concept.music.ui.theme.conceptSheetContainerColor
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
-import com.concept.music.ui.theme.conceptCategoryContentTransition
-import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.conceptBackdropSource
@@ -75,6 +78,7 @@ import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -108,7 +112,7 @@ private data class RankQueryState(
 /**
  * 巅峰排行榜独立全屏页面（开放式大视野头部 + 底部指示条快选栏，消除卡片堆叠）
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RankDetailScreen(
     viewModel: HomeViewModel,
@@ -489,6 +493,7 @@ fun RankDetailScreen(
             val latestRankSongs by rememberUpdatedState(rankSongs)
             val curRankPlayingId = currentSong?.id
             val curRankPlayingHash = currentSong?.hash.orEmpty()
+            val rankReducedMotion = LocalReducedMotionEnabled.current
             val rankSwitchAnimMod = rememberCategorySwitchGraphicModifier(
                 selectedIndex = currentQuickIndex
             )
@@ -810,12 +815,40 @@ fun RankDetailScreen(
                     }
                 }
             } else {
+            val rankPagerState = rememberPagerState(
+                initialPage = currentQuickIndex.coerceIn(0, (quickSwitchRanks.size - 1).coerceAtLeast(0)),
+                pageCount = { quickSwitchRanks.size.coerceAtLeast(1) }
+            )
+            LaunchedEffect(currentQuickIndex, quickSwitchRanks.size) {
+                val target = currentQuickIndex.coerceIn(0, (quickSwitchRanks.size - 1).coerceAtLeast(0))
+                if (rankPagerState.currentPage != target && !rankPagerState.isScrollInProgress) {
+                    if (rankReducedMotion) {
+                        rankPagerState.scrollToPage(target)
+                    } else {
+                        rankPagerState.animateScrollToPage(
+                            page = target,
+                            animationSpec = ConceptMotion.categoryContentSpring()
+                        )
+                    }
+                }
+            }
+            LaunchedEffect(rankPagerState, quickSwitchRanks) {
+                snapshotFlow { rankPagerState.settledPage }
+                    .distinctUntilChanged()
+                    .collect { settled ->
+                        quickSwitchRanks.getOrNull(settled)?.let { settledRank ->
+                            if (settledRank.rankId != selectedRankId) {
+                                selectRankById(settledRank.rankId)
+                            }
+                        }
+                    }
+            }
             Column(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxSize()
             ) {
-                // L1 固定横向榜单快选条（支持动态边缘淡出与居中滚屏，绝不随 L2 手势晃动）
+                // L1 固定横向榜单快选条（1:1 跟随 HorizontalPager 进度 + 居中滚屏）
                 if (quickSwitchRanks.size > 1) {
                     val quickRankTabs = remember(quickSwitchRanks) {
                         quickSwitchRanks.map { item ->
@@ -829,15 +862,33 @@ fun RankDetailScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         ConceptSlidingCategoryTabs(
                             tabs = quickRankTabs,
-                            selectedKey = currentRank.rankId.toString(),
+                            selectedKey = quickSwitchRanks.getOrElse(rankPagerState.targetPage) { currentRank }.rankId.toString(),
                             onSelectTab = { key ->
-                                key.toIntOrNull()?.let { selectRankById(it) }
+                                val id = key.toIntOrNull() ?: return@ConceptSlidingCategoryTabs
+                                val targetIdx = quickSwitchRanks.indexOfFirst { it.rankId == id }
+                                selectRankById(id)
+                                if (targetIdx >= 0) {
+                                    coroutineScope.launch {
+                                        if (rankReducedMotion) {
+                                            rankPagerState.scrollToPage(targetIdx)
+                                        } else {
+                                            rankPagerState.animateScrollToPage(
+                                                page = targetIdx,
+                                                animationSpec = ConceptMotion.categoryContentSpring()
+                                            )
+                                        }
+                                    }
+                                }
                             },
                             itemSpacing = 20.dp,
                             fontSize = 13.5.sp,
                             indicatorWidth = 20.dp,
                             fillWidth = true,
                             scrollable = true,
+                            pagerProgressProvider = {
+                                (rankPagerState.currentPage + rankPagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, (quickSwitchRanks.size - 1).coerceAtLeast(0).toFloat())
+                            },
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                         HorizontalDivider(
@@ -847,34 +898,44 @@ fun RankDetailScreen(
                     }
                 }
 
-                // L2 严格裁切的内容视口：榜单头部与曲目列表作为整体统一步调轻盈切页（零双重位移）
-                Box(
+                // L2 第一梯队 HorizontalPager（1:1 实时跟手 + BREEZE_DEPTH 零 FBO 微景深呼吸，仅预取邻页缓存零多余请求）
+                HorizontalPager(
+                    state = rankPagerState,
+                    beyondBoundsPageCount = 0,
+                    pageSpacing = 12.dp,
+                    key = { idx -> quickSwitchRanks.getOrNull(idx)?.rankId ?: idx },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .clipToBounds()
-                ) {
+                ) { pageIdx ->
+                    val pageRank = quickSwitchRanks.getOrNull(pageIdx) ?: currentRank
+                    val isSelectedRankPage = pageRank.rankId == currentRank.rankId
+                    val pageAccent = rankAccentColor(pageRank)
+                    val pageSongs = if (isSelectedRankPage) {
+                        displayedRankSongs
+                    } else {
+                        remember(pageRank.rankId) { viewModel.getCachedRankSongs(pageRank.rankId) }
+                    }
+                    val pageFullSongs = if (isSelectedRankPage) latestRankSongs else pageSongs
+                    val pageListState = if (isSelectedRankPage) rankListState else rememberLazyListState()
+
                     LazyColumn(
-                        state = rankListState,
+                        state = pageListState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .horizontalCategorySwipe(
-                                currentIndex = currentQuickIndex,
-                                itemCount = quickSwitchRanks.size,
-                                enableSwitchSoftBlur = false,
-                                onSelectIndex = { nextIdx ->
-                                    quickSwitchRanks.getOrNull(nextIdx)?.let { nextRank ->
-                                        selectRankById(nextRank.rankId)
-                                    }
-                                }
-                            )
-                            .then(rankSwitchAnimMod),
+                            .conceptPagerPageMotion(
+                                pagerState = rankPagerState,
+                                page = pageIdx,
+                                style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                                reducedMotion = rankReducedMotion
+                            ),
                         contentPadding = PaddingValues(bottom = 112.dp)
                     ) {
                         // 1. 大气宽幅榜单版头：左 112dp 大封面 + 中间高气势标题/定宽弹窗简介 + 右侧垂直居中 48dp 圆形播放键 + 底部全宽舒展操作行
-                        item(key = "rank_grand_header", contentType = "rank_header") {
-                            val activeRank = currentRank
-                            val activeAccent = accentColor
+                        item(key = "rank_grand_header_${pageRank.rankId}", contentType = "rank_header") {
+                            val activeRank = pageRank
+                            val activeAccent = pageAccent
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier
@@ -902,7 +963,7 @@ fun RankDetailScreen(
                                                     .background(Brush.linearGradient(listOf(activeAccent, ConceptPrimaryDark))),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                val cover = activeRank.coverUrl.ifBlank { rankSongs.firstOrNull()?.coverUrl.orEmpty() }
+                                                val cover = activeRank.coverUrl.ifBlank { pageFullSongs.firstOrNull()?.coverUrl.orEmpty() }
                                                 val coverModel = com.concept.music.ui.components.rememberOptimizedAsyncImageModel(
                                                     rawUrl = cover,
                                                     sizePx = 280,
@@ -1086,7 +1147,7 @@ fun RankDetailScreen(
 
                                         Spacer(modifier = Modifier.weight(1f))
 
-                                        val displayCount = if (rankSongs.isNotEmpty()) rankSongs.size else activeRank.totalSongs
+                                        val displayCount = if (pageFullSongs.isNotEmpty()) pageFullSongs.size else activeRank.totalSongs
                                         if (displayCount > 0) {
                                             Text(
                                                 text = "共 $displayCount 首",
@@ -1111,7 +1172,7 @@ fun RankDetailScreen(
                             }
                         }
 
-                if (loading) {
+                if (isSelectedRankPage && loading && pageSongs.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -1119,10 +1180,10 @@ fun RankDetailScreen(
                                 .padding(vertical = 48.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = accentColor)
+                            CircularProgressIndicator(color = pageAccent)
                         }
                     }
-                } else if (rankSongs.isEmpty()) {
+                } else if (pageSongs.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -1130,14 +1191,14 @@ fun RankDetailScreen(
                                 .padding(vertical = 48.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("暂无榜单歌曲", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (isSelectedRankPage) "暂无榜单歌曲" else "正在准备榜单曲目...", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else if (rankAdaptive.useTwoColumnSongOrCardGrid) {
-                    val rankPairs = displayedRankSongs.mapIndexed { idx, s -> idx to s }.chunked(2)
+                    val rankPairs = pageSongs.mapIndexed { idx, s -> idx to s }.chunked(2)
                     itemsIndexed(
                         items = rankPairs,
-                        key = { pIdx, pair -> "rank_pair_${pair.first().second.id}_$pIdx" },
+                        key = { pIdx, pair -> "rank_pair_${pageRank.rankId}_${pair.first().second.id}_$pIdx" },
                         contentType = { _, _ -> "song_pair_row" }
                     ) { _, pair ->
                         Row(
@@ -1145,13 +1206,13 @@ fun RankDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             pair.forEach { (index, song) ->
-                                val trend = rankTrends[song.hash.lowercase()] ?: rankTrends[song.id]
+                                val trend = if (isSelectedRankPage) (rankTrends[song.hash.lowercase()] ?: rankTrends[song.id]) else null
                                 Box(modifier = Modifier.weight(1f)) {
                                     SongItemRow(
                                         song = song,
                                         orderIndex = index + 1,
                                         isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                        onClick = { playFromRank(song, latestRankSongs) },
+                                        onClick = { playFromRank(song, pageFullSongs) },
                                         onMoreClick = { onSongMoreClick(song) }
                                     )
                                     if (trend != null && (trend.isNew || trend.delta != 0)) {
@@ -1178,17 +1239,17 @@ fun RankDetailScreen(
                     }
                 } else {
                     itemsIndexed(
-                        items = displayedRankSongs,
-                        key = { idx, s -> "rank_${s.id}_$idx" },
+                        items = pageSongs,
+                        key = { idx, s -> "rank_${pageRank.rankId}_${s.id}_$idx" },
                         contentType = { _, _ -> "song_row" }
                     ) { index, song ->
-                        val trend = rankTrends[song.hash.lowercase()] ?: rankTrends[song.id]
+                        val trend = if (isSelectedRankPage) (rankTrends[song.hash.lowercase()] ?: rankTrends[song.id]) else null
                         Box(modifier = Modifier.fillMaxWidth()) {
                             SongItemRow(
                                 song = song,
                                 orderIndex = index + 1,
                                 isPlaying = curRankPlayingId != null && (curRankPlayingId == song.id || (curRankPlayingHash.isNotEmpty() && curRankPlayingHash.equals(song.hash, ignoreCase = true))),
-                                onClick = { playFromRank(song, latestRankSongs) },
+                                onClick = { playFromRank(song, pageFullSongs) },
                                 onMoreClick = { onSongMoreClick(song) }
                             )
                             if (trend != null && (trend.isNew || trend.delta != 0)) {
@@ -1570,7 +1631,7 @@ private fun RankVolumePickerSheet(
 /**
  * 全量榜单分类宫格快选抽屉
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun RankGridPickerSheet(
     ranks: List<RankItem>,
@@ -1716,14 +1777,61 @@ internal fun RankGridPickerSheet(
                     ConceptCategoryTabItem(key = cat, label = cat, accentColor = rankCategoryAccentColor(cat))
                 }
             }
+            val sheetPagerScope = rememberCoroutineScope()
+            val sheetPagerState = rememberPagerState(
+                initialPage = categories.indexOf(selectedCategory).coerceAtLeast(0),
+                pageCount = { categories.size.coerceAtLeast(1) }
+            )
+            LaunchedEffect(selectedCategory, categories) {
+                val target = categories.indexOf(selectedCategory).coerceAtLeast(0)
+                if (sheetPagerState.currentPage != target && !sheetPagerState.isScrollInProgress) {
+                    if (reducedMotion) {
+                        sheetPagerState.scrollToPage(target)
+                    } else {
+                        sheetPagerState.animateScrollToPage(
+                            page = target,
+                            animationSpec = ConceptMotion.categoryContentSpring()
+                        )
+                    }
+                }
+            }
+            LaunchedEffect(sheetPagerState, categories) {
+                snapshotFlow { sheetPagerState.settledPage }
+                    .distinctUntilChanged()
+                    .collect { settled ->
+                        categories.getOrNull(settled)?.let { cat ->
+                            if (cat != selectedCategory) selectedCategory = cat
+                        }
+                    }
+            }
+
             ConceptSlidingCategoryTabs(
                 tabs = sheetTabItems,
-                selectedKey = selectedCategory,
-                onSelectTab = { selectedCategory = it },
+                selectedKey = categories.getOrElse(sheetPagerState.targetPage) { selectedCategory },
+                onSelectTab = { cat ->
+                    selectedCategory = cat
+                    val targetIdx = categories.indexOf(cat)
+                    if (targetIdx >= 0) {
+                        sheetPagerScope.launch {
+                            if (reducedMotion) {
+                                sheetPagerState.scrollToPage(targetIdx)
+                            } else {
+                                sheetPagerState.animateScrollToPage(
+                                    page = targetIdx,
+                                    animationSpec = ConceptMotion.categoryContentSpring()
+                                )
+                            }
+                        }
+                    }
+                },
                 itemSpacing = 18.dp,
                 fontSize = 13.5.sp,
                 indicatorWidth = 18.dp,
-                scrollable = true
+                scrollable = true,
+                pagerProgressProvider = {
+                    (sheetPagerState.currentPage + sheetPagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, (categories.size - 1).coerceAtLeast(0).toFloat())
+                }
             )
 
             HorizontalDivider(
@@ -1732,28 +1840,18 @@ internal fun RankGridPickerSheet(
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
-            // 固定 460.dp L2 内容视口 + 左右滑动切换分类（手势挂载于外层 L2 裁切容器，切页顺滑不中断）
-            val catIndex = categories.indexOf(selectedCategory).coerceAtLeast(0)
-            AnimatedContent(
-                targetState = selectedCategory,
-                transitionSpec = {
-                    val initIdx = categories.indexOf(initialState).coerceAtLeast(0)
-                    val tgtIdx = categories.indexOf(targetState).coerceAtLeast(0)
-                    conceptCategoryContentTransition(if (tgtIdx >= initIdx) 1 else -1)
-                },
+            // 固定 460.dp L2 内容视口 + HorizontalPager 1:1 实时跟手切分类
+            HorizontalPager(
+                state = sheetPagerState,
+                beyondBoundsPageCount = 1,
+                pageSpacing = 10.dp,
+                key = { idx -> categories.getOrElse(idx) { "全部" } },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(460.dp)
                     .clipToBounds()
-                    .horizontalCategorySwipe(
-                        currentIndex = catIndex,
-                        itemCount = categories.size,
-                        onSelectIndex = { nextIdx ->
-                            categories.getOrNull(nextIdx)?.let { selectedCategory = it }
-                        }
-                    ),
-                label = "rankSheetCategoryTransition"
-            ) { activeCat ->
+            ) { pageIdx ->
+                val activeCat = categories.getOrElse(pageIdx) { "全部" }
                 val catRanks = remember(ranks, activeCat, sheetSearchQuery) {
                     val q = sheetSearchQuery.trim()
                     val byCat = if (activeCat == "全部" || q.isNotBlank()) ranks
@@ -1764,7 +1862,14 @@ internal fun RankGridPickerSheet(
                 }
                 val rows = remember(catRanks) { catRanks.chunked(2) }
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .conceptPagerPageMotion(
+                            pagerState = sheetPagerState,
+                            page = pageIdx,
+                            style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                            reducedMotion = reducedMotion
+                        ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 16.dp)
                 ) {

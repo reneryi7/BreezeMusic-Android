@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -214,33 +215,48 @@ internal fun InlineDraggableSongRow(
                     onDragCancel = { reorderState.finishDrag() }
                 )
             },
-            trailingActionContent = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "#${(displayOrderIdx + 1).toString().padStart(2, '0')}",
-                        color = if (isDragged) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        fontSize = 11.5.sp,
-                        fontWeight = if (isDragged) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        modifier = Modifier.padding(end = 2.dp)
-                    )
-                    if (idx > 0 && !isActiveReorder) {
-                        IconButton(
-                            enabled = !saving,
-                            onClick = { onMoveItem(idx, 0) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VerticalAlignTop,
-                                contentDescription = "移至顶部",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(16.dp)
-                            )
+            rowLongPressDragModifier = Modifier.pointerInput(entry.stableKey, saving) {
+                if (saving) return@pointerInput
+                detectDragGesturesAfterLongPress(
+                    onDragStart = {
+                        if (!latestSaving) {
+                            val liveIdx = latestResolveLiveIndex(entry.stableKey)
+                            if (liveIdx >= 0) {
+                                latestOnHapticStart()
+                                reorderState.startDrag(liveIdx)
+                            }
                         }
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (!latestSaving) {
+                            change.consume()
+                            reorderState.onDragDelta(dragAmount.y)
+                        }
+                    },
+                    onDragEnd = { reorderState.finishDrag() },
+                    onDragCancel = { reorderState.finishDrag() }
+                )
+            },
+            trailingActionContent = if (idx > 0 && !isActiveReorder) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f))
+                            .softClickable(enabled = !saving, onClick = { onMoveItem(idx, 0) }),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerticalAlignTop,
+                            contentDescription = "移至顶部",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
+            } else {
+                null
             }
         )
     }

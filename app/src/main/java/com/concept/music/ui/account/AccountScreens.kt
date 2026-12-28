@@ -59,9 +59,13 @@ import com.concept.music.data.kugou.AuthState
 import com.concept.music.data.kugou.SavedAccount
 import com.concept.music.data.model.LoginDeviceItem
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
+import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
+import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
@@ -111,23 +115,31 @@ fun LoginScreen(viewModel: LibraryViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item { Text(if (isEnLoginBody) "Sign In to Kugou" else "登录酷狗账号", style = MaterialTheme.typography.headlineMedium) }
         item {
-            TabRow(state.tab) {
-                val loginTabs = if (isEnLoginBody) listOf("SMS", "Kugou QR", "QQ QR") else listOf("手机验证码", "酷狗扫码", "QQ 扫码")
-                loginTabs.forEachIndexed { index, label ->
-                    Tab(
-                        selected = state.tab == index,
-                        onClick = { viewModel.chooseTab(index) },
-                        enabled = !state.busy,
-                        text = {
-                            Text(
-                                text = label,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            val loginTabItems = remember(isEnLoginBody) {
+                listOf(
+                    ConceptCategoryTabItem("0", if (isEnLoginBody) "SMS" else "手机验证码", accentColor = ConceptPrimary),
+                    ConceptCategoryTabItem("1", if (isEnLoginBody) "Kugou QR" else "酷狗扫码", accentColor = ConceptMintAccent),
+                    ConceptCategoryTabItem("2", if (isEnLoginBody) "QQ QR" else "QQ 扫码", accentColor = ConceptVioletAccent)
+                )
+            }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                ConceptSlidingCategoryTabs(
+                    tabs = loginTabItems,
+                    selectedKey = state.tab.toString(),
+                    onSelectTab = { key ->
+                        if (!state.busy) {
+                            key.toIntOrNull()?.let { viewModel.chooseTab(it) }
                         }
-                    )
-                }
+                    },
+                    itemSpacing = 24.dp,
+                    fontSize = 14.5.sp,
+                    indicatorWidth = 22.dp,
+                    scrollable = true
+                )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                )
             }
         }
         item(key = "login_tab_content_stage") {

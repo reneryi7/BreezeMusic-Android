@@ -11,9 +11,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -27,11 +30,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import com.concept.music.data.kugou.AuthState
 import com.concept.music.data.model.CloudDiskQueryEngine
 import com.concept.music.data.model.LocalCloudDefaultTab
@@ -52,7 +62,7 @@ import com.concept.music.ui.viewmodel.LibraryViewModel
  * - 未登录酷狗账号也可直接进入本地音乐离线扫描、筛选、多选建单与播放；
  * - 集成 SAF 音乐文件夹选择、独立歌词目录导入、重新扫描与系统音频权限引导。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LocalAndCloudMusicScreen(
     viewModel: LibraryViewModel,
@@ -269,6 +279,41 @@ fun LocalAndCloudMusicScreen(
     val isCloudSelecting = activeTab == LocalCloudDefaultTab.CLOUD && cloudSelectionMode
     val isAnySelecting = isLocalSelecting || isCloudSelecting
     var isLocalCloudTopBarScrolled by remember { mutableStateOf(false) }
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val dualTabScope = rememberCoroutineScope()
+    val dualTabs = LocalCloudDefaultTab.entries
+    val dualPagerState = rememberPagerState(
+        initialPage = activeTab.ordinal,
+        pageCount = { dualTabs.size }
+    )
+    LaunchedEffect(activeTab) {
+        val target = activeTab.ordinal
+        if (dualPagerState.currentPage != target && !dualPagerState.isScrollInProgress) {
+            if (reducedMotion) {
+                dualPagerState.scrollToPage(target)
+            } else {
+                dualPagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = ConceptMotion.categoryContentSpring()
+                )
+            }
+        }
+    }
+    LaunchedEffect(dualPagerState) {
+        snapshotFlow { dualPagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                dualTabs.getOrNull(settled)?.let { tab ->
+                    if (tab != activeTab) {
+                        localSelectionMode = false
+                        localSelectedTrackIds = emptySet()
+                        cloudSelectionMode = false
+                        cloudSelectedKvIds = emptySet()
+                        activeTabName = tab.name
+                    }
+                }
+            }
+    }
 
     ConceptStageBackground(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -343,16 +388,30 @@ fun LocalAndCloudMusicScreen(
                                 }
                                 else -> {
                                     LocalCloudSegmentedPillSwitcher(
-                                        activeTab = activeTab,
+                                        activeTab = dualTabs.getOrElse(dualPagerState.targetPage) { activeTab },
                                         isDark = isDark,
                                         accentColor = cyanAccent,
+                                        pagerFractionProvider = {
+                                            (dualPagerState.currentPage + dualPagerState.currentPageOffsetFraction)
+                                                .coerceIn(0f, dualTabs.lastIndex.toFloat())
+                                        },
                                         onSelect = { next ->
-                                            if (next != activeTab) {
+                                            if (next != activeTab || dualPagerState.currentPage != next.ordinal) {
                                                 localSelectionMode = false
                                                 localSelectedTrackIds = emptySet()
                                                 cloudSelectionMode = false
                                                 cloudSelectedKvIds = emptySet()
                                                 activeTabName = next.name
+                                                dualTabScope.launch {
+                                                    if (reducedMotion) {
+                                                        dualPagerState.scrollToPage(next.ordinal)
+                                                    } else {
+                                                        dualPagerState.animateScrollToPage(
+                                                            page = next.ordinal,
+                                                            animationSpec = ConceptMotion.categoryContentSpring()
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     )
@@ -626,19 +685,29 @@ fun LocalAndCloudMusicScreen(
                     }
                 }
 
-                // 主内容双页丝滑同平面切换
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = {
-                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                        conceptCategoryContentTransition(direction)
-                    },
+                // 主内容双页升级为 HorizontalPager（第二梯队 CONSOLE_PRECISION 精密阻尼 + 顶栏分段胶囊 1:1 跟手，多选/钻取态自动锁定）
+                HorizontalPager(
+                    state = dualPagerState,
+                    beyondBoundsPageCount = 1,
+                    pageSpacing = 12.dp,
+                    userScrollEnabled = !isAnySelecting && localDrillDown == null,
+                    key = { idx -> dualTabs.getOrElse(idx) { LocalCloudDefaultTab.LOCAL }.name },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clipToBounds(),
-                    label = "localVsCloudPageTransition"
-                ) { tab ->
+                        .clipToBounds()
+                ) { pageIdx ->
+                    val tab = dualTabs.getOrElse(pageIdx) { LocalCloudDefaultTab.LOCAL }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .conceptPagerPageMotion(
+                                pagerState = dualPagerState,
+                                page = pageIdx,
+                                style = ConceptPagerMotionStyle.CONSOLE_PRECISION,
+                                reducedMotion = reducedMotion
+                            )
+                    ) {
                     when (tab) {
                         LocalCloudDefaultTab.LOCAL -> {
                             LocalMusicTabContent(
@@ -718,7 +787,11 @@ fun LocalAndCloudMusicScreen(
                                 onPlaySong = onPlaySong,
                                 onAddNextPlay = onAddNextPlay,
                                 onOpenSongActions = onOpenSongActions,
-                                onTopScrolledChanged = { isLocalCloudTopBarScrolled = it }
+                                onTopScrolledChanged = { scrolled ->
+                                    if (dualPagerState.currentPage == LocalCloudDefaultTab.LOCAL.ordinal) {
+                                        isLocalCloudTopBarScrolled = scrolled
+                                    }
+                                }
                             )
                         }
 
@@ -738,9 +811,14 @@ fun LocalAndCloudMusicScreen(
                                 onAddNextPlay = onAddNextPlay,
                                 onOpenSongActions = onOpenSongActions,
                                 onOpenDownloadSettings = onOpenDownloadSettings,
-                                onTopScrolledChanged = { isLocalCloudTopBarScrolled = it }
+                                onTopScrolledChanged = { scrolled ->
+                                    if (dualPagerState.currentPage == LocalCloudDefaultTab.CLOUD.ordinal) {
+                                        isLocalCloudTopBarScrolled = scrolled
+                                    }
+                                }
                             )
                         }
+                    }
                     }
                 }
             }
@@ -750,23 +828,27 @@ fun LocalAndCloudMusicScreen(
 
 /**
  * 顶栏无框分段胶囊切换器 `[ 本地音乐 | 音乐云盘 ]`：
- * 内置弹性滑块，纯色阶对比反馈，点击丝滑无闪烁切换双页。
+ * 内置 1:1 跟手弹性滑块（Draw-Phase `graphicsLayer` 平移与柔韧微拉伸），纯色阶对比反馈，零描边无闪烁。
  */
 @Composable
 private fun LocalCloudSegmentedPillSwitcher(
     activeTab: LocalCloudDefaultTab,
     isDark: Boolean,
     accentColor: Color,
+    pagerFractionProvider: (() -> Float)? = null,
     onSelect: (LocalCloudDefaultTab) -> Unit
 ) {
+    val reducedMotion = LocalReducedMotionEnabled.current
     val pillWidth = 196.dp
     val pillHeight = 36.dp
     val segmentWidth = 94.dp
-    val indicatorOffset by animateDpAsState(
-        targetValue = if (activeTab == LocalCloudDefaultTab.LOCAL) 4.dp else 98.dp,
-        animationSpec = ConceptMotion.expressiveSpring(),
-        label = "localCloudSwitcherOffset"
-    )
+    val fallbackOffsetDpState = if (pagerFractionProvider == null) {
+        animateDpAsState(
+            targetValue = if (activeTab == LocalCloudDefaultTab.LOCAL) 4.dp else 98.dp,
+            animationSpec = ConceptMotion.expressiveSpring(),
+            label = "localCloudSwitcherOffset"
+        )
+    } else null
     val trackBg = if (isDark) Color(0xFF141E30).copy(alpha = 0.88f) else Color(0xFFE7EFFA).copy(alpha = 0.92f)
     val thumbBg = if (isDark) accentColor.copy(alpha = 0.24f) else Color.White
 
@@ -778,16 +860,28 @@ private fun LocalCloudSegmentedPillSwitcher(
             .height(pillHeight)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 滑动高亮胶囊底托
+            // 滑动高亮胶囊底托（1:1 跟随 HorizontalPager 滑动进度）
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = thumbBg,
                 shadowElevation = if (isDark) 0.dp else 2.dp,
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
                     .align(Alignment.CenterStart)
                     .width(segmentWidth)
                     .height(28.dp)
+                    .graphicsLayer {
+                        val baseStartPx = 4.dp.toPx()
+                        val travelPx = 94.dp.toPx()
+                        val frac = pagerFractionProvider?.invoke()?.coerceIn(0f, 1f)
+                        if (frac != null) {
+                            translationX = baseStartPx + frac * travelPx
+                            val midProgress = abs(frac - frac.roundToInt().toFloat())
+                            scaleX = if (reducedMotion) 1f else 1f + 0.06f * sin(midProgress * PI.toFloat())
+                        } else {
+                            translationX = fallbackOffsetDpState?.value?.toPx() ?: baseStartPx
+                            scaleX = 1f
+                        }
+                    }
             ) {}
 
             Row(

@@ -187,6 +187,7 @@ fun LibraryScreen(
     val followedArtistsLoading by viewModel.followedArtistsLoading.collectAsStateWithLifecycle()
     val purchasedSongs by viewModel.purchasedSongs.collectAsStateWithLifecycle()
     val purchasedAlbums by viewModel.purchasedAlbums.collectAsStateWithLifecycle()
+    val purchasedAssetsLoading by viewModel.purchasedAssetsLoading.collectAsStateWithLifecycle()
     val cloudDiskSummary by viewModel.cloudDiskSummary.collectAsStateWithLifecycle()
     val localSummary by viewModel.localSummary.collectAsStateWithLifecycle()
     val localListenTotalCount by viewModel.totalListenPlayCount.collectAsStateWithLifecycle()
@@ -254,6 +255,7 @@ fun LibraryScreen(
         if (pullRefreshState.isRefreshing) {
             viewModel.refreshMusicLibrary()
             viewModel.refreshFollowedArtists(force = true)
+            viewModel.refreshPurchasedAssets(force = true)
             viewModel.refreshAccount()
             viewModel.refreshGradeInfo()
             kotlinx.coroutines.delay(600L)
@@ -287,8 +289,13 @@ fun LibraryScreen(
     val elevatedColor = conceptElevatedSurfaceColor()
 
     LaunchedEffect(isLoggedIn, account.currentId) {
-        if (isLoggedIn && followedArtists.isEmpty() && !followedArtistsLoading) {
-            viewModel.refreshFollowedArtists()
+        if (isLoggedIn) {
+            if (followedArtists.isEmpty() && !followedArtistsLoading) {
+                viewModel.refreshFollowedArtists()
+            }
+            if (purchasedSongs.isEmpty() && purchasedAlbums.isEmpty() && !purchasedAssetsLoading) {
+                viewModel.refreshPurchasedAssets()
+            }
         }
     }
 
@@ -303,7 +310,7 @@ fun LibraryScreen(
         viewModel.setSelectedAssetTab(clamped)
         if (clamped == 2 && isLoggedIn && followedArtists.isEmpty() && !followedArtistsLoading) {
             viewModel.refreshFollowedArtists()
-        } else if (clamped == 3 && isLoggedIn && purchasedSongs.isEmpty() && purchasedAlbums.isEmpty()) {
+        } else if (clamped == 3 && isLoggedIn && purchasedSongs.isEmpty() && purchasedAlbums.isEmpty() && !purchasedAssetsLoading) {
             viewModel.refreshPurchasedAssets()
         }
     }
@@ -600,6 +607,7 @@ fun LibraryScreen(
                         fontSize = 15.sp,
                         indicatorWidth = 20.dp,
                         scrollable = true,
+                        swipePreviewOffsetProvider = { libraryL2SwipeController.swipePreviewDelta() },
                         trailingContent = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -701,14 +709,20 @@ fun LibraryScreen(
                                         onClick = {
                                             assetRefreshSpin += 1
                                             if (selectedTab == 2) {
-                                                viewModel.refreshFollowedArtists()
-                                            } else if (selectedTab == 3) viewModel.refreshPurchasedAssets()
+                                                viewModel.refreshFollowedArtists(force = true)
+                                            } else if (selectedTab == 3) {
+                                                viewModel.refreshPurchasedAssets(force = true)
+                                            }
                                         },
                                         modifier = Modifier.size(44.dp)
                                     ) {
                                         ConceptFluidRefreshIcon(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            isRefreshing = libraryLoading,
+                                            isRefreshing = when (selectedTab) {
+                                                2 -> followedArtistsLoading
+                                                3 -> purchasedAssetsLoading
+                                                else -> libraryLoading
+                                            },
                                             spinTrigger = assetRefreshSpin,
                                             modifier = Modifier.size(17.dp)
                                         )
@@ -978,23 +992,61 @@ fun LibraryScreen(
                     // 已购专辑与单曲真懒加载列表（无外框开放式行排版 + 琥珀金点缀）
                     if (purchasedAlbums.isEmpty() && purchasedSongs.isEmpty()) {
                         item(key = "lib_empty_purchased", contentType = "lib_empty_state") {
-                            Box(
+                            val goldAccent = conceptGoldAccentColor()
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(libraryAssetItemMod)
                                     .padding(vertical = 40.dp),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = if (isLoggedIn) {
-                                        com.concept.music.util.breezeText("暂无已购数字专辑或单曲", "No purchased items")
-                                    } else {
-                                        com.concept.music.util.breezeText("请先登录同步已购音乐资产", "Sign in to view purchases")
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (isLoggedIn && purchasedAssetsLoading) {
+                                    CircularProgressIndicator(
+                                        color = goldAccent,
+                                        strokeWidth = 2.4.dp,
+                                        modifier = Modifier.size(22.dp)
                                     )
-                                )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = com.concept.music.util.breezeText("正在同步已购音乐资产...", "Syncing purchased items..."),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (isLoggedIn) {
+                                            com.concept.music.util.breezeText("暂无已购数字专辑或单曲", "No purchased items")
+                                        } else {
+                                            com.concept.music.util.breezeText("请先登录同步已购音乐资产", "Sign in to view purchases")
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                    if (isLoggedIn) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        var purchasedSyncSpin by remember { mutableIntStateOf(0) }
+                                        TextButton(onClick = {
+                                            purchasedSyncSpin += 1
+                                            viewModel.refreshPurchasedAssets(force = true)
+                                        }) {
+                                            ConceptFluidRefreshIcon(
+                                                tint = goldAccent,
+                                                isRefreshing = purchasedAssetsLoading,
+                                                spinTrigger = purchasedSyncSpin,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                com.concept.music.util.breezeText("重新同步", "Sync"),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = goldAccent
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {

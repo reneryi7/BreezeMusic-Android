@@ -21,6 +21,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.Interaction
@@ -48,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -81,6 +83,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.DrawModifierNode
@@ -97,11 +100,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -393,7 +399,7 @@ fun conceptCategoryContentTransition(direction: Int): ContentTransform {
 @Composable
 fun rememberCategorySwitchGraphicModifier(
     selectedIndex: Int,
-    applyMotionBlur: Boolean = true
+    applyMotionBlur: Boolean = false
 ): Modifier {
     val reducedMotion = LocalReducedMotionEnabled.current
     var prevIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -639,9 +645,21 @@ class CategoryL2SwipeController(
 ) {
     internal var containerTopInRootPx: Float = 0f
     internal var boundaryBottomInRootPx: Float = 0f
+    internal var maxFeedbackPx: Float = 1f
 
     fun markL1BoundaryBottom(): Modifier = Modifier.onPlaced { coords ->
         boundaryBottomInRootPx = coords.positionInRoot().y + coords.size.height
+    }
+
+    /**
+     * 绘制期读取的 1:1 拖拽预偏比例（范围 -0.42f..+0.42f）：
+     * 手指向左划 (`dragFeedbackX < 0`) 指向下一个 Tab (`+delta`)，向右划 (`dragFeedbackX > 0`) 指向上一个 Tab (`-delta`)。
+     * 传入 `ConceptSlidingCategoryTabs(swipePreviewOffsetProvider = ...)` 即可在不触发重组的前提下让上方横条 1:1 跟手预偏。
+     */
+    fun swipePreviewDelta(): Float {
+        val maxPx = maxFeedbackPx
+        if (maxPx <= 0.5f) return 0f
+        return (-dragFeedbackX.value / maxPx).coerceIn(-1f, 1f) * 0.42f
     }
 
     fun l2ContentVisualModifier(reducedMotion: Boolean): Modifier = Modifier
@@ -678,6 +696,7 @@ fun Modifier.categoryL2SwipeHost(
     val density = LocalDensity.current
     val effectiveThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
     val maxFeedbackPx = remember(density) { with(density) { 14.dp.toPx() } }
+    controller.maxFeedbackPx = maxFeedbackPx
     val touchSlopPx = remember(density) { with(density) { 10.dp.toPx() } }
     val scope = rememberCoroutineScope()
 
@@ -762,6 +781,61 @@ fun Modifier.categoryL2SwipeHost(
 }
 
 /**
+ * 全站 `HorizontalPager` 零 FBO 灵动微动效风格分级：
+ * - `BREEZE_DEPTH`（第一梯队 · 全屏内容流）：1:1 物理跟手 + 轻盈微景深呼吸（scale `0.968..1.0`）+ 微浮升（`8.dp`）+ 轻视差收束，赋予流式内容灵动层次感；
+ * - `CONSOLE_PRECISION`（第二梯队 · 精密控制台/工作台）：仪器面板般克制微收束（scale `0.988..1.0`）+ 极轻视差，无漂浮感、利落稳重。
+ * 严守零全屏离屏 FBO 红线：全程 `alpha = 1f`、零 `RenderEffect` 模糊、静止态（`abs(offset) < 0.001f`）严格归零单位矩阵。
+ */
+enum class ConceptPagerMotionStyle {
+    BREEZE_DEPTH,
+    CONSOLE_PRECISION
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.conceptPagerPageMotion(
+    pagerState: PagerState,
+    page: Int,
+    style: ConceptPagerMotionStyle = ConceptPagerMotionStyle.BREEZE_DEPTH,
+    reducedMotion: Boolean = false
+): Modifier = this.graphicsLayer {
+    if (reducedMotion) {
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        translationY = 0f
+        return@graphicsLayer
+    }
+    val rawOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+    val clamped = rawOffset.coerceIn(-1f, 1f)
+    val absOffset = abs(clamped)
+    if (absOffset < 0.001f) {
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        translationY = 0f
+        return@graphicsLayer
+    }
+    when (style) {
+        ConceptPagerMotionStyle.BREEZE_DEPTH -> {
+            val scale = 1f - 0.032f * absOffset
+            scaleX = scale
+            scaleY = scale
+            translationX = -clamped * size.width * 0.035f
+            translationY = absOffset * 8.dp.toPx()
+            transformOrigin = TransformOrigin(if (clamped > 0f) 0.72f else 0.28f, 0.45f)
+        }
+        ConceptPagerMotionStyle.CONSOLE_PRECISION -> {
+            val scale = 1f - 0.012f * absOffset
+            scaleX = scale
+            scaleY = scale
+            translationX = -clamped * size.width * 0.018f
+            translationY = 0f
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
+        }
+    }
+}
+
+/**
  * 开放式分类标题导航项数据模型
  */
 @Immutable
@@ -771,6 +845,21 @@ data class ConceptCategoryTabItem(
     val countText: String = "",
     val accentColor: Color = ConceptPrimary
 )
+
+/**
+ * 可滚动分类栏视口居中目标滚动像素纯函数：
+ * 直接基于真实可见视口宽度 `viewportWidthPx` 计算，彻底杜绝复用重挂载阶段 `rowWidthPx == 0` 导致反向偏移的问题。
+ */
+internal fun computeCenteredTabScrollTarget(
+    tabCenterPx: Float,
+    viewportWidthPx: Int,
+    maxScrollPx: Int
+): Int {
+    if (maxScrollPx <= 0 || viewportWidthPx <= 0 || tabCenterPx <= 0f) return 0
+    return (tabCenterPx - viewportWidthPx / 2f)
+        .roundToInt()
+        .coerceIn(0, maxScrollPx)
+}
 
 /**
  * 丝滑流体分类标题栏（支持左右滑动动画 + 多彩横条渐变过渡 + 120fps 零重排 GPU 缩放）
@@ -788,6 +877,7 @@ fun ConceptSlidingCategoryTabs(
     fillWidth: Boolean = true,
     scrollable: Boolean = false,
     pagerProgressProvider: (() -> Float)? = null,
+    swipePreviewOffsetProvider: (() -> Float)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     if (tabs.isEmpty()) return
@@ -795,24 +885,48 @@ fun ConceptSlidingCategoryTabs(
     val selectedIndex = remember(tabs, selectedKey) {
         tabs.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
     }
+    val currentSelectedIndexState = rememberUpdatedState(selectedIndex)
 
-    // 记录每个标题在父 Row 中的水平中心坐标 (px) 与行总宽度
+    // 记录每个标题在父 Row 中的水平中心坐标 (px)、行总宽度与外层真实可视视口宽
     val tabCentersPx = remember(tabs.size) { FloatArray(tabs.size) }
     var rowWidthPx by remember(tabs.size) { mutableIntStateOf(0) }
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
     var layoutVersion by remember(tabs.size) { mutableIntStateOf(0) }
     val scrollState = rememberScrollState()
 
-    // 可横向滚动模式下，选中项切换时自动平滑滚动到可见居中区域，避免窄屏/大字号下末尾 Tab 不可见
-    LaunchedEffect(selectedIndex, scrollable, layoutVersion) {
-        if (scrollable && selectedIndex in tabCentersPx.indices) {
-            val center = tabCentersPx[selectedIndex]
-            if (center > 0f && scrollState.maxValue > 0) {
-                val targetScroll = (center - (rowWidthPx - scrollState.maxValue) / 2f)
-                    .toInt()
-                    .coerceIn(0, scrollState.maxValue)
-                scrollState.animateScrollTo(targetScroll)
+    // 可横向滚动模式下，选中项切换或 LazyColumn 复用重挂载后自动平滑居中，避免复用归零错位与字重微抖打断
+    LaunchedEffect(scrollable, tabs.size) {
+        if (!scrollable) return@LaunchedEffect
+        var hasAlignedInitial = false
+        snapshotFlow {
+            val _ver = layoutVersion // 订阅坐标更新
+            val idx = currentSelectedIndexState.value
+            val center = if (idx in tabCentersPx.indices) tabCentersPx[idx] else 0f
+            val effectiveViewport = viewportWidthPx.takeIf { it > 0 } ?: scrollState.viewportSize
+            val maxScroll = scrollState.maxValue
+            // 仅在真实视口与条目坐标均就绪后产出有效居中目标
+            if (effectiveViewport > 0 && maxScroll > 0 && center > 0f && _ver >= 0) {
+                idx to computeCenteredTabScrollTarget(center, effectiveViewport, maxScroll)
+            } else {
+                null
             }
         }
+            .distinctUntilChanged { old, new ->
+                when {
+                    old == null && new == null -> true
+                    old == null || new == null -> false
+                    else -> old.first == new.first && abs(old.second - new.second) <= 6
+                }
+            }
+            .collectLatest { snapshot ->
+                val (_, targetScroll) = snapshot ?: return@collectLatest
+                if (!hasAlignedInitial) {
+                    hasAlignedInitial = true
+                    scrollState.scrollTo(targetScroll)
+                } else {
+                    scrollState.animateScrollTo(targetScroll)
+                }
+            }
     }
 
     // 判断是否为多色分类栏（如新歌速递为单色，排行榜/我的页/搜索页为多色）
@@ -899,6 +1013,11 @@ fun ConceptSlidingCategoryTabs(
         Column(
             modifier = Modifier
                 .then(if (trailingContent != null) Modifier.weight(1f, fill = false) else Modifier)
+                .onSizeChanged { sz ->
+                    if (sz.width != viewportWidthPx) {
+                        viewportWidthPx = sz.width
+                    }
+                }
                 .then(fadeEdgeModifier)
                 .then(
                     if (scrollable) {
@@ -951,7 +1070,7 @@ fun ConceptSlidingCategoryTabs(
                         modifier = Modifier
                             .onPlaced { coords ->
                                 val center = coords.positionInParent().x + coords.size.width / 2f
-                                if (abs(tabCentersPx[index] - center) > 0.5f) {
+                                if (abs(tabCentersPx[index] - center) > 1.5f) {
                                     tabCentersPx[index] = center
                                     layoutVersion++
                                 }
@@ -1014,7 +1133,13 @@ fun ConceptSlidingCategoryTabs(
             ) {
                 val _ver = layoutVersion // 订阅坐标测量更新
                 if (tabs.isEmpty()) return@Canvas
-                val animatedIndex = pagerProgressProvider?.invoke() ?: animatedIndexState.value
+                val baseIndex = pagerProgressProvider?.invoke() ?: animatedIndexState.value
+                val previewDelta = if (pagerProgressProvider == null) {
+                    (swipePreviewOffsetProvider?.invoke() ?: 0f).coerceIn(-0.48f, 0.48f)
+                } else {
+                    0f
+                }
+                val animatedIndex = baseIndex + previewDelta
                 val clamped = animatedIndex.coerceIn(0f, tabs.lastIndex.toFloat())
                 val lowerIdx = clamped.toInt().coerceIn(0, tabs.lastIndex)
                 val upperIdx = (lowerIdx + 1).coerceIn(0, tabs.lastIndex)

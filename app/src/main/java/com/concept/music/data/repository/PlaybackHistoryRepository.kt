@@ -892,7 +892,9 @@ class DiscoverLocalCache(context: Context? = null) {
             memoryPurchasedAlbumList[key]?.let { return@synchronized it }
             runCatching {
                 val list: List<PurchasedAlbumItem> = readDedicatedJson(key, purchasedAlbumListType) ?: emptyList()
-                memoryPurchasedAlbumList[key] = list
+                if (list.isNotEmpty()) {
+                    memoryPurchasedAlbumList[key] = list
+                }
                 list
             }.getOrDefault(emptyList())
         }
@@ -913,7 +915,9 @@ class DiscoverLocalCache(context: Context? = null) {
             memoryPurchasedSongList[key]?.let { return@synchronized it }
             runCatching {
                 val list: List<PurchasedSongItem> = readDedicatedJson(key, purchasedSongListType) ?: emptyList()
-                memoryPurchasedSongList[key] = list
+                if (list.isNotEmpty()) {
+                    memoryPurchasedSongList[key] = list
+                }
                 list
             }.getOrDefault(emptyList())
         }

@@ -204,9 +204,9 @@ class ComprehensiveOptimizationRegressionTest {
         assertFalse("音效页已移除搜索入口与搜索容器", soundCenterSrc.contains("Icons.Rounded.Search") || soundCenterSrc.contains("SoundCenterSearchHost"))
         assertFalse("音效中心不应使用 BorderStroke", soundCenterSrc.contains("BorderStroke"))
         assertTrue(
-            "音效中心主三栏应使用 HorizontalPager 纯水平物理跟手 + L2 零离屏 FBO 纯推滑，杜绝全屏动态模糊与 fadeIn/fadeOut 离屏显存暴涨",
+            "音效中心主三栏与音效库二级 5 栏均应采用零 FBO HorizontalPager + CONSOLE_PRECISION 精密阻尼微动效，杜绝全屏动态模糊与 fadeIn/fadeOut 离屏显存暴涨",
             soundCenterSrc.contains("HorizontalPager(") &&
-                soundCenterSrc.contains("soundCenterZeroFboSlideTransition(") &&
+                soundCenterSrc.contains("ConceptPagerMotionStyle.CONSOLE_PRECISION") &&
                 !soundCenterSrc.contains("horizontalCategorySwipe(") &&
                 !soundCenterSrc.contains("conceptCategoryContentTransition(")
         )

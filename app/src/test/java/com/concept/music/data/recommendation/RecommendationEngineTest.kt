@@ -1659,9 +1659,10 @@ class RecommendationEngineTest {
                 curationCode.contains("Icons.Rounded.ArrowOutward")
         )
         assertTrue(
-            "灵感歌单独立页应接入流体分类栏、平滑过渡动效、锚点排序菜单、分类与主题抽屉及局部磨砂回顶按钮",
+            "灵感歌单独立页应接入流体分类栏、HorizontalPager 零 FBO 灵动过渡、锚点排序菜单、分类与主题抽屉及局部磨砂回顶按钮",
             standaloneInspirationCode.contains("ConceptSlidingCategoryTabs(") &&
-                standaloneInspirationCode.contains("conceptCategoryContentTransition(") &&
+                standaloneInspirationCode.contains("HorizontalPager(") &&
+                standaloneInspirationCode.contains("conceptPagerPageMotion(") &&
                 standaloneInspirationCode.contains("DiscoverSmoothCollapsibleContainer(") &&
                 standaloneInspirationCode.contains("ConceptAnchoredPopup(") &&
                 standaloneInspirationCode.contains("DiscoverPlaylistTagPickerSheet(") &&

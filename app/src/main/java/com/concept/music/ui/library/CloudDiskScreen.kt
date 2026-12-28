@@ -43,6 +43,8 @@ import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BatchSongDownloadDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.SongDownloadDialog
+import com.concept.music.ui.components.conceptDragRangeSelectHost
+import com.concept.music.ui.components.rememberConceptDragRangeSelectState
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
 import com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer
 import com.concept.music.ui.theme.ConceptStageBackground
@@ -351,6 +353,10 @@ fun CloudDiskScreen(
             }
         ) { innerPadding ->
             val cloudPageBackdropState = rememberConceptBackdropState()
+            val cloudDragSelectState = rememberConceptDragRangeSelectState()
+            val displayedCloudKvIds = remember(displayedItems) {
+                displayedItems.map { it.kvId }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -360,12 +366,32 @@ fun CloudDiskScreen(
                 val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
                 LazyColumn(
                     state = listState,
+                    userScrollEnabled = !cloudDragSelectState.isDragSelecting,
                     modifier = Modifier
                         .widthIn(max = 880.dp)
                         .fillMaxSize()
                         .conceptBackdropSource(
                             state = cloudPageBackdropState,
                             enabled = selectionMode
+                        )
+                        .conceptDragRangeSelectHost(
+                            state = cloudDragSelectState,
+                            listState = listState,
+                            enabled = displayedCloudKvIds.isNotEmpty(),
+                            isMultiSelectMode = selectionMode,
+                            orderedKeys = displayedCloudKvIds,
+                            selectedKeys = selectedKvIds,
+                            onSelectionChange = { selectedKvIds = it },
+                            itemInfoToDataIndex = { info ->
+                                if (info.contentType == "cloud_song_row") {
+                                    (info.key as? String)?.substringAfterLast('_')?.toIntOrNull() ?: -1
+                                } else -1
+                            },
+                            onEnterMultiSelect = { key ->
+                                selectionMode = true
+                                selectedKvIds = setOf(key)
+                            },
+                            isKeySelectable = { it > 0L }
                         ),
                     contentPadding = PaddingValues(
                         start = horizontalPad,

@@ -47,7 +47,9 @@ import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.conceptDragRangeSelectHost
 import com.concept.music.ui.components.conceptSoftPopupShadow
+import com.concept.music.ui.components.rememberConceptDragRangeSelectState
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.*
 import java.util.Locale
@@ -381,6 +383,10 @@ internal fun LocalMusicTabContent(
             val showTrackList = activeDrillDown != null || primaryTab == LocalPrimaryTab.ALL_SONGS
             val canShowMultiSelectBtn = showTrackList && pageDisplayedTracks.isNotEmpty() && !selectionMode
             val listState = if (activeDrillDown == null) rootListState else rememberLazyListState()
+            val localDragSelectState = rememberConceptDragRangeSelectState()
+            val displayedLocalTrackKeys = remember(pageDisplayedTracks) {
+                pageDisplayedTracks.map { it.id }
+            }
             LaunchedEffect(listState, activeDrillDown) {
                 snapshotFlow { listState.canScrollBackward }
                     .collect { onTopScrolledChanged(it) }
@@ -400,6 +406,7 @@ internal fun LocalMusicTabContent(
             ) {
                 LazyColumn(
                     state = listState,
+                    userScrollEnabled = !localDragSelectState.isDragSelecting,
                     modifier = Modifier
                         .widthIn(max = 880.dp)
                         .fillMaxSize()
@@ -407,12 +414,31 @@ internal fun LocalMusicTabContent(
                             controller = localL2SwipeController,
                             currentIndex = primaryTab.ordinal,
                             itemCount = LocalPrimaryTab.entries.size,
-                            enabled = activeDrillDown == null && !selectionMode,
+                            enabled = activeDrillDown == null && !selectionMode && !localDragSelectState.isDragSelecting,
                             onSelectIndex = { nextIdx ->
                                 LocalPrimaryTab.entries.getOrNull(nextIdx)?.let { target ->
                                     activePopup = ActiveSecondaryPopup.NONE
                                     onSelectPrimaryTab(target)
                                 }
+                            }
+                        )
+                        .conceptDragRangeSelectHost(
+                            state = localDragSelectState,
+                            listState = listState,
+                            enabled = showTrackList && displayedLocalTrackKeys.isNotEmpty(),
+                            isMultiSelectMode = selectionMode,
+                            orderedKeys = displayedLocalTrackKeys,
+                            selectedKeys = selectedTrackIds,
+                            onSelectionChange = onSelectedTrackIdsChange,
+                            itemInfoToDataIndex = { info ->
+                                if (info.contentType == "local_track_row") {
+                                    (info.key as? String)?.substringAfterLast('_')?.toIntOrNull() ?: -1
+                                } else -1
+                            },
+                            onEnterMultiSelect = { key ->
+                                activePopup = ActiveSecondaryPopup.NONE
+                                onSelectionModeChange(true)
+                                onSelectedTrackIdsChange(setOf(key))
                             }
                         ),
                     contentPadding = PaddingValues(
@@ -479,7 +505,8 @@ internal fun LocalMusicTabContent(
                                     itemSpacing = 20.dp,
                                     fontSize = 15.sp,
                                     indicatorWidth = 22.dp,
-                                    scrollable = true
+                                    scrollable = true,
+                                    swipePreviewOffsetProvider = { localL2SwipeController.swipePreviewDelta() }
                                 )
                                 HorizontalDivider(
                                     thickness = 0.5.dp,

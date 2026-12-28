@@ -48,10 +48,14 @@ import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Playlist
 import com.concept.music.data.model.Song
 import com.concept.music.data.vip.VipManager
+import com.concept.music.ui.components.ConceptMultiSelectCheckboxIcon
 import com.concept.music.ui.components.DetailCoverPaletteState
 import com.concept.music.ui.components.DetailScrollRevealedMarqueeTitle
+import com.concept.music.ui.components.DetailTopBarCollapsedPlayPill
+import com.concept.music.ui.components.conceptDragRangeSelectHost
 import com.concept.music.ui.components.detailAmbientHeaderWash
 import com.concept.music.ui.components.formatSongsTotalDurationLabel
+import com.concept.music.ui.components.rememberConceptDragRangeSelectState
 import com.concept.music.ui.components.rememberDetailAmbientAccentColor
 import com.concept.music.ui.components.rememberDetailCoverPalette
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
@@ -638,8 +642,8 @@ fun PlaylistDetailScreen(
 
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val useImmersiveSinglePane = isOrdinaryPlaylist && !adaptiveInfo.useTwoPaneDetailLayout && !isInlineReorderMode
-    val immersiveTitleRevealThresholdPx = with(density) { (statusBarTopDp + 210.dp).toPx() }
-    val immersivePlayRevealThresholdPx = with(density) { (statusBarTopDp + 340.dp).toPx() }
+    val immersiveTitleRevealThresholdPx = with(density) { (statusBarTopDp + 225.dp).toPx() }
+    val immersivePlayRevealThresholdPx = with(density) { (statusBarTopDp + 305.dp).toPx() }
     val specialPlayRevealThresholdPx = with(density) { 248.dp.toPx() }
 
     val isPlaylistTopBarScrolled by remember {
@@ -696,6 +700,28 @@ fun PlaylistDetailScreen(
         initialBatchSize = 20,
         microBatchSize = 15,
         minVisibleCount = minVisiblePlaylistSongs
+    )
+    val dragSelectState = rememberConceptDragRangeSelectState()
+    val displayedPlaylistSelectionKeys = remember(displayedPlaylistSongs) {
+        displayedPlaylistSongs.map { it.selectionKey() }
+    }
+    val playlistDragSelectModifier = Modifier.conceptDragRangeSelectHost(
+        state = dragSelectState,
+        listState = listState,
+        enabled = !isInlineReorderMode && displayedPlaylistSelectionKeys.isNotEmpty(),
+        isMultiSelectMode = isMultiSelectMode,
+        orderedKeys = displayedPlaylistSelectionKeys,
+        selectedKeys = selectedSongIds,
+        onSelectionChange = { selectedSongIds = it },
+        itemInfoToDataIndex = { info ->
+            if (info.contentType == "song_row") {
+                (info.key as? String)?.substringAfterLast('_')?.toIntOrNull() ?: -1
+            } else -1
+        },
+        onEnterMultiSelect = { key ->
+            isMultiSelectMode = true
+            selectedSongIds = setOf(key)
+        }
     )
     Box(modifier = modifier.fillMaxSize()) {
         ConceptStageBackground(
@@ -793,10 +819,11 @@ fun PlaylistDetailScreen(
 
                         LazyColumn(
                             state = listState,
-                            userScrollEnabled = !(isInlineReorderMode && inlineReorderState.isDragging),
+                            userScrollEnabled = !(isInlineReorderMode && inlineReorderState.isDragging) && !dragSelectState.isDragSelecting,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .then(playlistDragSelectModifier),
                             contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 172.dp else 128.dp)
                         ) {
                             if (!isInlineReorderMode) {
@@ -917,10 +944,9 @@ fun PlaylistDetailScreen(
                                                 onClick = toggleSongSelection,
                                                 modifier = Modifier.size(40.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                                    contentDescription = if (isSelected) "取消选中" else "选中",
-                                                    tint = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                ConceptMultiSelectCheckboxIcon(
+                                                    selected = isSelected,
+                                                    accentColor = ConceptPrimary,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
@@ -971,14 +997,15 @@ fun PlaylistDetailScreen(
                     ) {
                         LazyColumn(
                             state = listState,
-                            userScrollEnabled = !(isInlineReorderMode && inlineReorderState.isDragging),
+                            userScrollEnabled = !(isInlineReorderMode && inlineReorderState.isDragging) && !dragSelectState.isDragSelecting,
                             modifier = Modifier
                                 .then(
                                     if (adaptiveInfo.singleColumnMaxWidth != Dp.Unspecified) {
                                         Modifier.widthIn(max = adaptiveInfo.singleColumnMaxWidth)
                                     } else Modifier
                                 )
-                                .fillMaxSize(),
+                                .fillMaxSize()
+                                .then(playlistDragSelectModifier),
                             contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 176.dp else 128.dp)
                         ) {
                             // 1. 歌单头部 Header：普通歌单采用沉浸封面+定宽简介弹窗+左中右方案 A 新按钮；我喜欢/最近播放保持原经典布局
@@ -1177,10 +1204,9 @@ fun PlaylistDetailScreen(
                                                 onClick = toggleSongSelection,
                                                 modifier = Modifier.size(40.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                                    contentDescription = if (isSelected) "取消选中" else "选中",
-                                                    tint = if (isSelected) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                ConceptMultiSelectCheckboxIcon(
+                                                    selected = isSelected,
+                                                    accentColor = ConceptPrimary,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
@@ -1288,7 +1314,7 @@ fun PlaylistDetailScreen(
                                             text = if (hasInlineOrderChanges) {
                                                 if (isPureLocalPlaylist) "顺序已修改 · 点击完成保存至本机" else "顺序已修改 · 点击完成同步云端"
                                             } else {
-                                                "按住左侧手柄上下拖动 · 共 ${workingReorderEntries.size} 首"
+                                                "按住右侧手柄或长按行上下拖动 · 共 ${workingReorderEntries.size} 首"
                                             },
                                             fontSize = 11.sp,
                                             color = if (hasInlineOrderChanges) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1306,7 +1332,7 @@ fun PlaylistDetailScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "共 ${filteredAndSortedSongs.size} 首 · 点击歌曲行即可勾选",
+                                            text = "共 ${filteredAndSortedSongs.size} 首 · 点击或沿左侧滑动连选",
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -1416,43 +1442,15 @@ fun PlaylistDetailScreen(
                                 )
                             }
                         } else {
-                            AnimatedVisibility(
+                            DetailTopBarCollapsedPlayPill(
                                 visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
-                                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
-                                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
-                            ) {
-                                val miniInk = resolveContrastInkOnAccent(activeAccentColor)
-                                Surface(
-                                    shape = CircleShape,
-                                    color = activeAccentColor,
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .softCardClickable(shape = CircleShape) {
-                                            if (filteredAndSortedSongs.isNotEmpty()) {
-                                                playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
-                                            }
-                                        }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "播放全部",
-                                            tint = miniInk,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "播放",
-                                            color = miniInk,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
+                                accentColor = activeAccentColor,
+                                onClick = {
+                                    if (filteredAndSortedSongs.isNotEmpty()) {
+                                        playFromPlaylist(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                     }
                                 }
-                            }
+                            )
 
                             if (songs.isNotEmpty()) {
                                 IconButton(

@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -55,7 +56,9 @@ import com.concept.music.data.model.DailyHistoryEntry
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.ConceptAnchoredPopup
 import com.concept.music.ui.components.DetailPrimaryPlayAllPill
+import com.concept.music.ui.components.DetailScrollRevealedMarqueeTitle
 import com.concept.music.ui.components.DetailShuffleIconButton
+import com.concept.music.ui.components.DetailTopBarCollapsedPlayPill
 import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.SongItemRow
@@ -167,14 +170,24 @@ fun DailyRecommendScreen(
     val dailyListState = rememberLazyListState()
     val dailyScope = rememberCoroutineScope()
     val dailyAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+    val dailyDensity = LocalDensity.current
     val isDarkDaily = LocalIsDarkTheme.current
     val reducedMotion = LocalReducedMotionEnabled.current
 
+    val dailyTitleRevealThresholdPx = with(dailyDensity) { 165.dp.toPx() }
+    val dailyPlayRevealThresholdPx = with(dailyDensity) { 245.dp.toPx() }
     val isDailyTopBarScrolled by remember { derivedStateOf { dailyListState.canScrollBackward } }
-    val showCollapsedDailyHero by remember(dailyAdaptive.useTwoPaneDetailLayout) {
+    val showDailyTopBarTitle by remember(dailyAdaptive.useTwoPaneDetailLayout, dailyTitleRevealThresholdPx) {
+        derivedStateOf {
+            dailyAdaptive.useTwoPaneDetailLayout ||
+                dailyListState.firstVisibleItemIndex > 0 ||
+                dailyListState.firstVisibleItemScrollOffset > dailyTitleRevealThresholdPx
+        }
+    }
+    val showCollapsedDailyHero by remember(dailyAdaptive.useTwoPaneDetailLayout, dailyPlayRevealThresholdPx) {
         derivedStateOf {
             !dailyAdaptive.useTwoPaneDetailLayout &&
-                (dailyListState.firstVisibleItemIndex > 0 || dailyListState.firstVisibleItemScrollOffset > 380)
+                (dailyListState.firstVisibleItemIndex > 0 || dailyListState.firstVisibleItemScrollOffset > dailyPlayRevealThresholdPx)
         }
     }
     val curDailyPlayingId = currentSong?.id
@@ -248,20 +261,14 @@ fun DailyRecommendScreen(
                     ) {
                         TopAppBar(
                             title = {
-                                AnimatedVisibility(
-                                    visible = showCollapsedDailyHero || dailyAdaptive.useTwoPaneDetailLayout,
-                                    enter = fadeIn(tween(if (reducedMotion) 90 else 180)),
-                                    exit = fadeOut(tween(if (reducedMotion) 80 else 140))
-                                ) {
-                                    Text(
-                                        text = if (selectedDailyHistory != null) "历史日推" else "今日推荐",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 18.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                DetailScrollRevealedMarqueeTitle(
+                                    title = heroTitle,
+                                    visible = showDailyTopBarTitle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 6.dp)
+                                )
                             },
                             navigationIcon = {
                                 IconButton(onClick = onBack) {
@@ -275,43 +282,16 @@ fun DailyRecommendScreen(
                             actions = {
                                 val topBarAccent = dailyAmbientState.value
                                 val topBarReadableAccent = resolveDailyReadableAccent(topBarAccent, isDarkDaily)
-                                AnimatedVisibility(
+                                DetailTopBarCollapsedPlayPill(
                                     visible = showCollapsedDailyHero && dailySongs.isNotEmpty(),
-                                    enter = fadeIn(tween(if (reducedMotion) 90 else 180)),
-                                    exit = fadeOut(tween(if (reducedMotion) 80 else 140))
-                                ) {
-                                    val miniInk = resolveContrastInkOnAccent(topBarAccent)
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = topBarAccent,
-                                        modifier = Modifier
-                                            .padding(end = 6.dp)
-                                            .softCardClickable(shape = CircleShape) {
-                                                if (dailySongs.isNotEmpty()) {
-                                                    onSongClick(dailySongs.first(), dailySongs)
-                                                }
-                                            }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "播放全部",
-                                                tint = miniInk,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(2.dp))
-                                            Text(
-                                                text = "播放",
-                                                color = miniInk,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
+                                    accentColor = topBarAccent,
+                                    onClick = {
+                                        if (dailySongs.isNotEmpty()) {
+                                            onSongClick(dailySongs.first(), dailySongs)
                                         }
-                                    }
-                                }
+                                    },
+                                    modifier = Modifier.padding(end = 2.dp)
+                                )
 
                                 if (dailyHistoryEntries.isNotEmpty()) {
                                     DailyHistoryDateSelectorButton(

@@ -252,8 +252,8 @@ fun AlbumDetailScreen(
 
     val listState = rememberLazyListState()
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val albumTitleRevealThresholdPx = with(density) { (statusBarTopDp + 185.dp).toPx() }
-    val albumPlayRevealThresholdPx = with(density) { (statusBarTopDp + 295.dp).toPx() }
+    val albumTitleRevealThresholdPx = with(density) { (statusBarTopDp + 195.dp).toPx() }
+    val albumPlayRevealThresholdPx = with(density) { (statusBarTopDp + 285.dp).toPx() }
 
     val showAlbumTopBarTitle by remember(adaptiveInfo.useTwoPaneDetailLayout, albumTitleRevealThresholdPx) {
         derivedStateOf {
@@ -367,6 +367,28 @@ fun AlbumDetailScreen(
         initialBatchSize = 20,
         microBatchSize = 15,
         minVisibleCount = minVisibleAlbumSongs
+    )
+    val dragSelectState = rememberConceptDragRangeSelectState()
+    val displayedAlbumSelectionKeys = remember(displayedAlbumSongs) {
+        displayedAlbumSongs.map { it.albumSelectionKey() }
+    }
+    val albumDragSelectModifier = Modifier.conceptDragRangeSelectHost(
+        state = dragSelectState,
+        listState = listState,
+        enabled = displayedAlbumSelectionKeys.isNotEmpty(),
+        isMultiSelectMode = isMultiSelectMode,
+        orderedKeys = displayedAlbumSelectionKeys,
+        selectedKeys = selectedSongKeys,
+        onSelectionChange = { selectedSongKeys = it },
+        itemInfoToDataIndex = { info ->
+            if (info.contentType == "song_row") {
+                (info.key as? String)?.substringAfterLast('_')?.toIntOrNull() ?: -1
+            } else -1
+        },
+        onEnterMultiSelect = { key ->
+            isMultiSelectMode = true
+            selectedSongKeys = setOf(key)
+        }
     )
     Box(modifier = modifier.fillMaxSize()) {
         // 背景渐变严格限定于标题区内部（albumHeaderOnlyGradientBackdrop），页面主舞台保持纯净主题底色
@@ -518,10 +540,9 @@ fun AlbumDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = toggle, modifier = Modifier.size(40.dp)) {
-                                Icon(
-                                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                    contentDescription = if (isSelected) "取消选中" else "选中",
-                                    tint = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                ConceptMultiSelectCheckboxIcon(
+                                    selected = isSelected,
+                                    accentColor = accentColor,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -724,7 +745,10 @@ fun AlbumDetailScreen(
                         ) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                userScrollEnabled = !dragSelectState.isDragSelecting,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(albumDragSelectModifier),
                                 contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 172.dp else 116.dp)
                             ) {
                                 item(key = "album_toolbar", contentType = "album_toolbar") {
@@ -786,13 +810,15 @@ fun AlbumDetailScreen(
                     ) {
                         LazyColumn(
                             state = listState,
+                            userScrollEnabled = !dragSelectState.isDragSelecting,
                             modifier = Modifier
                                 .then(
                                     if (adaptiveInfo.singleColumnMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
                                         Modifier.widthIn(max = adaptiveInfo.singleColumnMaxWidth)
                                     } else Modifier
                                 )
-                                .fillMaxSize(),
+                                .fillMaxSize()
+                                .then(albumDragSelectModifier),
                             contentPadding = PaddingValues(bottom = if (isMultiSelectMode) 172.dp else 116.dp)
                         ) {
                             // 1. 独家专辑唱片盒 + 封面主色炫彩唱片 + 仅限标题区渐变 + 定宽简介弹窗 + 方案 A 双键栏
@@ -1060,7 +1086,7 @@ fun AlbumDetailScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "共 ${filteredAndSortedSongs.size} 首 · 点击曲目勾选",
+                                        text = "共 ${filteredAndSortedSongs.size} 首 · 点击或沿左侧滑动连选",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
@@ -1095,43 +1121,15 @@ fun AlbumDetailScreen(
                                 )
                             }
                         } else {
-                            AnimatedVisibility(
+                            DetailTopBarCollapsedPlayPill(
                                 visible = showCollapsedPlayInTopBar && filteredAndSortedSongs.isNotEmpty(),
-                                enter = fadeIn(tween(180)),
-                                exit = fadeOut(tween(140))
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = accentColor,
-                                    modifier = Modifier
-                                        .padding(end = 4.dp)
-                                        .softCardClickable(shape = CircleShape) {
-                                            if (filteredAndSortedSongs.isNotEmpty()) {
-                                                onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
-                                            }
-                                        }
-                                ) {
-                                    val miniPlayInk = resolveContrastInkOnAccent(accentColor)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "播放全部",
-                                            tint = miniPlayInk,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "播放",
-                                            color = miniPlayInk,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
+                                accentColor = accentColor,
+                                onClick = {
+                                    if (filteredAndSortedSongs.isNotEmpty()) {
+                                        onSongClick(filteredAndSortedSongs.first(), filteredAndSortedSongs)
                                     }
                                 }
-                            }
+                            )
 
                             if (songs.isNotEmpty()) {
                                 IconButton(

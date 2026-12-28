@@ -6,112 +6,73 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 黑胶唱片深邃圆盘 -->
-    <path android:pathData="M54,54m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="24"
-                android:startY="24"
-                android:endX="84"
-                android:endY="84"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#F2122848" />
-                <item android:offset="0.5" android:color="#F50A1526" />
-                <item android:offset="1.0" android:color="#F216365E" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- 方案 A · 微风声羽 (日间透明前景层 · 严格收束于 66dp 安全圆内) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.93"
+        android:scaleY="0.93">
 
-    <!-- 唱片外圈流光渐变环 -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeWidth="1.8"
-        android:pathData="M54,54m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:startX="24"
-                android:startY="24"
-                android:endX="84"
-                android:endY="84"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#EE00E5FF" />
-                <item android:offset="0.5" android:color="#883898FF" />
-                <item android:offset="1.0" android:color="#EE00E5A3" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- 柔滑微风流体丝带 -->
+        <path android:pathData="M23,66 C33,54 45,52 56,56.5 C66.5,60.8 75.5,57.5 85,46 C76.8,62.2 65.5,66.2 54,61.6 C43.2,57.2 33,58.6 23,66 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="22"
+                    android:startY="64"
+                    android:endX="86"
+                    android:endY="42"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#3300C4A7" />
+                    <item android:offset="0.38" android:color="#FF00C4A7" />
+                    <item android:offset="0.78" android:color="#FF1E88FF" />
+                    <item android:offset="1.0" android:color="#2E2B8CFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- 黑胶唱片对角高光精细声轨弧线 -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#407CE8FF"
-        android:strokeWidth="1.1"
-        android:strokeLineCap="round"
-        android:pathData="M30,54 A24,24 0 0,1 54,30" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#3600E5A3"
-        android:strokeWidth="1.1"
-        android:strokeLineCap="round"
-        android:pathData="M78,54 A24,24 0 0,1 54,78" />
+        <!-- 立体通透「微风音符」主体 -->
+        <path android:pathData="M55.2,27.2 C55.2,25.0 57.0,23.4 59.2,23.6 C68.0,24.4 76.2,29.5 79.8,37.8 C80.6,39.7 78.8,41.6 76.9,40.7 C72.2,38.4 66.8,37.4 62.0,37.9 L62.0,63.4 C62.0,71.2 55.4,77.2 47.2,77.2 C39.2,77.2 32.8,71.2 32.8,63.4 C32.8,55.6 39.2,49.6 47.2,49.6 C50.3,49.6 53.0,50.5 55.2,52.1 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="34"
+                    android:startY="24"
+                    android:endX="78"
+                    android:endY="78"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#FF00BFA6" />
+                    <item android:offset="0.48" android:color="#FF1D82F5" />
+                    <item android:offset="1.0" android:color="#FF1A5CE0" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- 流线型两端收尖微风丝带 1（冰青色流体叶片状丝带） -->
-    <path android:pathData="M21,59 C31,45 43,45 54,52 C65,59 75,56 86,43 C76,61 64,64 53,57 C42,50 31,50 21,59 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="21"
-                android:startY="59"
-                android:endX="86"
-                android:endY="43"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#2200E5FF" />
-                <item android:offset="0.35" android:color="#EE00E5FF" />
-                <item android:offset="0.75" android:color="#EE3898FF" />
-                <item android:offset="1.0" android:color="#3300E5A3" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- 符头凝光光学高光弧 -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="2.2"
+            android:strokeLineCap="round"
+            android:pathData="M36.5,62.5 A10.8,10.8 0,0 1,51.8 53.2">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:startX="36"
+                    android:startY="52"
+                    android:endX="54"
+                    android:endY="70"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#85FFFFFF" />
+                    <item android:offset="1.0" android:color="#00FFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- 流线型两端收尖微风丝带 2（薄荷翠绿伴生微风轨） -->
-    <path android:pathData="M25,67 C35,57 46,57 56,63 C66,68 75,65 84,54 C76,69 65,72 55,66 C45,61 35,61 25,67 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="25"
-                android:startY="67"
-                android:endX="84"
-                android:endY="54"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#2200E5A3" />
-                <item android:offset="0.4" android:color="#D900E5A3" />
-                <item android:offset="0.85" android:color="#CC00E5FF" />
-                <item android:offset="1.0" android:color="#223898FF" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- 音符中心霜白内孔 -->
+        <path
+            android:fillColor="#FFF0F6FE"
+            android:pathData="M47.2,63.4m-5.0,0a5.0,5.0 0,1 1,10.0 0a5.0,5.0 0,1 1,-10.0 0" />
 
-    <!-- 现代流线型微风音符主体（圆润音符头 + 优雅弧形飘翼音旗） -->
-    <path android:pathData="M56,26.5 C56,25.1 57.1,24 58.5,24 C65.8,24 73.2,27.8 76.8,34.5 C77.6,36.0 76.2,37.6 74.6,36.9 C70.5,35.1 65.8,34.2 61.2,34.6 L61.2,60.2 C61.2,67.0 55.3,72.4 48.0,72.4 C40.8,72.4 35.0,67.0 35.0,60.2 C35.0,53.4 40.8,48.0 48.0,48.0 C51.2,48.0 54.0,49.0 56.0,50.8 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="35"
-                android:startY="24"
-                android:endX="76"
-                android:endY="72"
-                android:type="linear">
-                <item android:offset="0.0" android:color="#FFFFFFFF" />
-                <item android:offset="0.48" android:color="#FF9CF0FF" />
-                <item android:offset="1.0" android:color="#FF3898FF" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- 音符中心深海黑胶内孔 -->
-    <path
-        android:fillColor="#FF0B182E"
-        android:pathData="M48.0,60.2m-4.4,0a4.4,4.4 0,1 1,8.8 0a4.4,4.4 0,1 1,-8.8 0" />
-
-    <!-- 右上角 Hi-Res 金色璀璨高光圆点 -->
-    <path
-        android:fillColor="#FFFFD54F"
-        android:pathData="M74.5,25.5m-2.5,0a2.5,2.5 0,1 1,5.0 0a2.5,2.5 0,1 1,-5.0 0" />
+        <!-- 右上翡翠灵动光点 -->
+        <path
+            android:fillColor="#FF00C4A7"
+            android:pathData="M76.5,27.2m-2.6,0a2.6,2.6 0,1 1,5.2 0a2.6,2.6 0,1 1,-5.2 0" />
+    </group>
 </vector>

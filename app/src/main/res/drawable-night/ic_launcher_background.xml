@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 方案 A · 微风声羽 (暗色模式夜间底板 · 契合 ColorOS 17 日落暗色桌面深炭夜蓝基调) -->
+    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF171C26" />
+                <item android:offset="0.55" android:color="#FF111620" />
+                <item android:offset="1.0" android:color="#FF0B1019" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 深海冰青凝光氛围辉光 -->
+    <path android:pathData="M56,52m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="56"
+                android:centerY="52"
+                android:gradientRadius="42"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#3D00D9FF" />
+                <item android:offset="0.60" android:color="#1A2B8CFF" />
+                <item android:offset="1.0" android:color="#000B1019" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

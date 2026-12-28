@@ -1046,6 +1046,13 @@ class HomeViewModel : ViewModel() {
         }
     }
 
+    fun peekCachedNewSongs(periodKey: String): List<Song> {
+        newSongCache[periodKey]?.let { if (it.isNotEmpty()) return it }
+        return VipManager.discoverCache.getNewSongs(periodKey).also {
+            if (it.isNotEmpty()) newSongCache[periodKey] = it
+        }
+    }
+
     fun selectNewSongPeriod(periodKey: String, forceRefresh: Boolean = false) {
         _selectedNewSongPeriod.value = periodKey
         newSongJob?.cancel()

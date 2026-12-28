@@ -88,7 +88,7 @@ class LibraryViewModel(
         _selectedAssetTab.value = coerced
         if (coerced == 2 && _followedArtists.value.isEmpty() && !_followedArtistsLoading.value) {
             refreshFollowedArtists()
-        } else if (coerced == 3 && _purchasedAlbums.value.isEmpty() && _purchasedSongs.value.isEmpty()) {
+        } else if (coerced == 3 && _purchasedAlbums.value.isEmpty() && _purchasedSongs.value.isEmpty() && !_purchasedAssetsLoading.value) {
             refreshPurchasedAssets()
         }
     }
@@ -106,6 +106,9 @@ class LibraryViewModel(
 
     internal val _purchasedAlbums = MutableStateFlow<List<PurchasedAlbumItem>>(emptyList())
     val purchasedAlbums = _purchasedAlbums.asStateFlow()
+
+    internal val _purchasedAssetsLoading = MutableStateFlow(false)
+    val purchasedAssetsLoading = _purchasedAssetsLoading.asStateFlow()
 
     internal val _followedArtists = MutableStateFlow<List<FollowedArtist>>(emptyList())
     val followedArtists = _followedArtists.asStateFlow()
@@ -201,6 +204,8 @@ class LibraryViewModel(
     internal var rankArtistEnrichJob: Job? = null
     internal var followedArtistsJob: Job? = null
     internal var purchasedAssetsJob: Job? = null
+    @Volatile
+    internal var purchasedAssetsSyncedUserId: String? = null
     internal var cloudDiskJob: Job? = null
     internal var cloudDiskPreloadJob: Job? = null
     internal var cloudDiskCoverFillJob: Job? = null
@@ -352,6 +357,8 @@ class LibraryViewModel(
                             _followedArtistsLoading.value = false
                             _purchasedSongs.value = emptyList()
                             _purchasedAlbums.value = emptyList()
+                            _purchasedAssetsLoading.value = false
+                            purchasedAssetsSyncedUserId = null
                             _userGrade.value = UserGradeInfo()
                             _libraryLoading.value = false
                             _libraryError.value = null
@@ -392,6 +399,15 @@ class LibraryViewModel(
                         loadMusicLibrary()
                         if (!isActive || !viewModelScope.isActive || !isSameAccountContext(targetUid, targetGen)) return@collect
                         if (state.auth == AuthState.READY) {
+                            // 静默同步已购数字专辑与单曲，保证无论默认处于「我喜欢」还是其他分区，「我的」页已购计数均实时准确
+                            if (libraryHydrationWakeSignal.isCompleted) {
+                                refreshPurchasedAssets(force = false)
+                            } else {
+                                delay(350L)
+                                if (isActive && viewModelScope.isActive && isSameAccountContext(targetUid, targetGen)) {
+                                    refreshPurchasedAssets(force = false)
+                                }
+                            }
                             delay(2_200L)
                             if (isActive && viewModelScope.isActive && isSameAccountContext(targetUid, targetGen)) {
                                 preloadCloudDiskSummarySilently()
@@ -975,28 +991,51 @@ class LibraryViewModel(
         }
     }
 
-    fun refreshPurchasedAssets() {
+    fun refreshPurchasedAssets(force: Boolean = false) {
         val userId = accountState.value.currentId ?: return
         val gen = accountGeneration.get()
         if (accountState.value.auth != AuthState.READY) return
-        purchasedAssetsJob?.cancel()
-        purchasedAssetsJob = viewModelScope.launch {
-            val songsDef = async { suspendRunCatching { VipManager.music.userPurchasedSongs() }.getOrNull() }
-            val albumsDef = async { suspendRunCatching { VipManager.music.userPurchasedAlbums() }.getOrNull() }
-            val pSongs = songsDef.await()
-            val pAlbums = albumsDef.await()
-            if (isSameAccountContext(userId, gen)) {
-                if (!pSongs.isNullOrEmpty()) {
-                    _purchasedSongs.value = pSongs
-                    VipManager.discoverCache.savePurchasedSongs(userId, pSongs)
-                } else if (_purchasedSongs.value.isEmpty()) {
-                    _purchasedSongs.value = VipManager.discoverCache.getPurchasedSongs(userId)
+        if (!force && purchasedAssetsJob?.isActive == true) return
+        if (!force && purchasedAssetsSyncedUserId == userId) return
+        if (force) {
+            purchasedAssetsJob?.cancel()
+        }
+        purchasedAssetsJob = viewModelScope.launch(Dispatchers.IO) {
+            val selfJob = coroutineContext[Job]
+            _purchasedAssetsLoading.value = true
+            try {
+                val songsDef = async { suspendRunCatching { VipManager.music.userPurchasedSongs() } }
+                val albumsDef = async { suspendRunCatching { VipManager.music.userPurchasedAlbums() } }
+                val songsResult = songsDef.await()
+                val albumsResult = albumsDef.await()
+                val pSongs = songsResult.getOrNull()
+                val pAlbums = albumsResult.getOrNull()
+                if (isSameAccountContext(userId, gen)) {
+                    if (!pSongs.isNullOrEmpty()) {
+                        _purchasedSongs.value = pSongs
+                        VipManager.discoverCache.savePurchasedSongs(userId, pSongs)
+                    } else if (_purchasedSongs.value.isEmpty()) {
+                        val cachedSongs = VipManager.discoverCache.getPurchasedSongs(userId)
+                        if (cachedSongs.isNotEmpty()) {
+                            _purchasedSongs.value = cachedSongs
+                        }
+                    }
+                    if (!pAlbums.isNullOrEmpty()) {
+                        _purchasedAlbums.value = pAlbums
+                        VipManager.discoverCache.savePurchasedAlbums(userId, pAlbums)
+                    } else if (_purchasedAlbums.value.isEmpty()) {
+                        val cachedAlbums = VipManager.discoverCache.getPurchasedAlbums(userId)
+                        if (cachedAlbums.isNotEmpty()) {
+                            _purchasedAlbums.value = cachedAlbums
+                        }
+                    }
+                    if (songsResult.isSuccess && albumsResult.isSuccess) {
+                        purchasedAssetsSyncedUserId = userId
+                    }
                 }
-                if (!pAlbums.isNullOrEmpty()) {
-                    _purchasedAlbums.value = pAlbums
-                    VipManager.discoverCache.savePurchasedAlbums(userId, pAlbums)
-                } else if (_purchasedAlbums.value.isEmpty()) {
-                    _purchasedAlbums.value = VipManager.discoverCache.getPurchasedAlbums(userId)
+            } finally {
+                if (purchasedAssetsJob === selfJob) {
+                    _purchasedAssetsLoading.value = false
                 }
             }
         }

@@ -12,9 +12,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +43,7 @@ import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.components.SongItemRow
 import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalIsDarkTheme
@@ -47,14 +51,14 @@ import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
-import com.concept.music.ui.theme.horizontalCategorySwipe
-import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.conceptBackdropSource
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -183,36 +187,44 @@ fun NewSongExpressScreen(
     }
 
     val reducedMotion = LocalReducedMotionEnabled.current
-    val collapsedDates = remember(selectedPeriod) { mutableStateMapOf<String, Boolean>() }
-    val mountedExpandedDates = remember(selectedPeriod) { mutableStateMapOf<String, Boolean>() }
-    val expandingDates = remember(selectedPeriod) { mutableStateMapOf<String, Boolean>() }
-    val animatingRowCaps = remember(selectedPeriod) { mutableStateMapOf<String, Int>() }
-    val groupProgressMap = remember(selectedPeriod) { mutableMapOf<String, Animatable<Float, AnimationVector1D>>() }
-    val groupAnimJobs = remember(selectedPeriod) { mutableMapOf<String, Job>() }
-    val groupAnimTokens = remember(selectedPeriod) { mutableMapOf<String, Long>() }
-
-    DisposableEffect(selectedPeriod) {
-        onDispose {
-            groupAnimJobs.values.forEach { it.cancel() }
-            groupAnimJobs.clear()
+    val periodKeys = remember { NEW_SONG_PERIOD_TABS.map { it.key } }
+    val periodListStates = remember { List(NEW_SONG_PERIOD_TABS.size) { LazyListState() } }
+    val newSongScope = rememberCoroutineScope()
+    val periodPagerState = rememberPagerState(
+        initialPage = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0),
+        pageCount = { periodKeys.size }
+    )
+    LaunchedEffect(selectedPeriod) {
+        val target = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0)
+        if (periodPagerState.currentPage != target && !periodPagerState.isScrollInProgress) {
+            if (reducedMotion) {
+                periodPagerState.scrollToPage(target)
+            } else {
+                periodPagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = ConceptMotion.categoryContentSpring()
+                )
+            }
         }
     }
+    LaunchedEffect(periodPagerState) {
+        snapshotFlow { periodPagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                periodKeys.getOrNull(settled)?.let { key ->
+                    if (key != selectedPeriod) {
+                        viewModel.selectNewSongPeriod(key, forceRefresh = false)
+                    }
+                }
+            }
+    }
 
-    fun progressForDate(pubDate: String): Animatable<Float, AnimationVector1D> =
-        groupProgressMap.getOrPut(pubDate) {
-            Animatable(
-                initialValue = if (collapsedDates[pubDate] == true && mountedExpandedDates[pubDate] == false) 0f else 1f,
-                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-            )
-        }
-
-    val newSongListState = rememberLazyListState()
-    val newSongScope = rememberCoroutineScope()
-    val isNewSongTopBarScrolled by remember { derivedStateOf { newSongListState.canScrollBackward } }
-    val showNewSongScrollTop by remember(songs.size) {
+    val activeNewSongListState = periodListStates.getOrElse(periodPagerState.currentPage) { periodListStates.first() }
+    val isNewSongTopBarScrolled by remember(activeNewSongListState) { derivedStateOf { activeNewSongListState.canScrollBackward } }
+    val showNewSongScrollTop by remember(activeNewSongListState, songs.size) {
         derivedStateOf {
-            newSongListState.firstVisibleItemIndex > 0 ||
-                (newSongListState.firstVisibleItemIndex == 0 && newSongListState.firstVisibleItemScrollOffset > 140)
+            activeNewSongListState.firstVisibleItemIndex > 0 ||
+                (activeNewSongListState.firstVisibleItemIndex == 0 && activeNewSongListState.firstVisibleItemScrollOffset > 140)
         }
     }
     val newSongBackdropState = rememberConceptBackdropState()
@@ -277,253 +289,17 @@ fun NewSongExpressScreen(
                 }
             }
         ) { innerPadding ->
-            val periodKeys = remember { NEW_SONG_PERIOD_TABS.map { it.key } }
-            val curPeriodIdx = periodKeys.indexOf(selectedPeriod).coerceAtLeast(0)
-            // 歌曲已拆回真正惰性 LazyColumn items()，直接基于全量 songs 一次性分组预计算，
-            // 彻底消除旧版每 96ms 追加微批次导致华语首日整块非惰性 Column 反复重算卡顿转场的顽疾
-            val dateGroups = remember(songs, endDay) {
-                var orderCounter = 1
-                songs.groupBy { it.publishDate.ifBlank { endDay.toString() } }
-                    .map { (date, list) ->
-                        val indexed = list.map { song ->
-                            val displaySong = if (song.publishDate.isNotBlank()) {
-                                song.copy(
-                                    album = if (song.album.isNotBlank()) "${song.album} · ${song.publishDate}" else song.publishDate
-                                )
-                            } else song
-                            IndexedNewSong(
-                                orderIndex = orderCounter++,
-                                rawSong = song,
-                                displaySong = displaySong
-                            )
-                        }
-                        DateSongGroup(
-                            date = date,
-                            indexedSongs = indexed,
-                            songPairs = indexed.chunked(2)
-                        )
-                    }
-            }
-            val latestFullSongs by rememberUpdatedState(songs)
             val curPlayingId = currentSong?.id
             val curPlayingHash = currentSong?.hash.orEmpty()
+            val nsAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-            val nsAdaptive = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
-            val periodSwitchAnimMod = rememberCategorySwitchGraphicModifier(
-                selectedIndex = curPeriodIdx
-            )
-
-            fun rowCountOf(group: DateSongGroup): Int =
-                if (nsAdaptive.useTwoColumnSongOrCardGrid) group.songPairs.size else group.indexedSongs.size
-
-            val maxAnimatedRowsBudget = if (nsAdaptive.useTwoColumnSongOrCardGrid) {
-                NEW_SONG_MAX_ANIMATED_TWO_COL_ROWS
-            } else {
-                NEW_SONG_MAX_ANIMATED_SINGLE_COL_ROWS
-            }
-
-            fun toggleSingleDateCollapsed(group: DateSongGroup, targetCollapse: Boolean) {
-                val pubDate = group.date
-                val totalRows = rowCountOf(group)
-                groupAnimJobs.remove(pubDate)?.cancel()
-                val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
-                groupAnimTokens[pubDate] = token
-                val anim = progressForDate(pubDate)
-
-                if (targetCollapse) {
-                    collapsedDates[pubDate] = true
-                    expandingDates[pubDate] = false
-                    if (mountedExpandedDates[pubDate] == false || totalRows == 0) {
-                        mountedExpandedDates[pubDate] = false
-                        animatingRowCaps.remove(pubDate)
-                        groupAnimJobs[pubDate] = newSongScope.launch { anim.snapTo(0f) }
-                        return
-                    }
-                    // 若当前列表停在靠前区域，仅保留视口覆盖上限内的行参与卷帘，防止屏外几十行拖慢帧率
-                    val visibleDateKeys = newSongListState.layoutInfo.visibleItemsInfo
-                        .mapNotNull { it.key as? String }
-                    val isGroupHeaderVisible = visibleDateKeys.any { it == "header_${selectedPeriod}_$pubDate" }
-                    if (isGroupHeaderVisible && totalRows > maxAnimatedRowsBudget) {
-                        animatingRowCaps[pubDate] = maxAnimatedRowsBudget
-                    }
-                    groupAnimJobs[pubDate] = newSongScope.launch {
-                        anim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = if (reducedMotion) {
-                                tween(NEW_SONG_REDUCED_COLLAPSE_DURATION_MS, easing = ConceptMotion.EmphasizedAccelerate)
-                            } else {
-                                tween(NEW_SONG_SINGLE_COLLAPSE_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            }
-                        )
-                        if (groupAnimTokens[pubDate] == token && collapsedDates[pubDate] == true) {
-                            mountedExpandedDates[pubDate] = false
-                            animatingRowCaps.remove(pubDate)
-                        }
-                    }
-                } else {
-                    collapsedDates[pubDate] = false
-                    expandingDates[pubDate] = true
-                    val wasUnmounted = mountedExpandedDates[pubDate] == false
-                    if (wasUnmounted && totalRows > maxAnimatedRowsBudget) {
-                        animatingRowCaps[pubDate] = maxAnimatedRowsBudget
-                    }
-                    groupAnimJobs[pubDate] = newSongScope.launch {
-                        if (wasUnmounted && anim.value > 0.001f) {
-                            anim.snapTo(0f)
-                        }
-                        mountedExpandedDates[pubDate] = true
-                        anim.animateTo(
-                            targetValue = 1f,
-                            animationSpec = if (reducedMotion) {
-                                tween(NEW_SONG_REDUCED_EXPAND_DURATION_MS, easing = ConceptMotion.EmphasizedDecelerate)
-                            } else {
-                                tween(NEW_SONG_SINGLE_EXPAND_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                            }
-                        )
-                        if (groupAnimTokens[pubDate] == token && collapsedDates[pubDate] != true) {
-                            animatingRowCaps.remove(pubDate)
-                        }
-                    }
-                }
-            }
-
-            fun toggleAllDatesCollapsed(targetCollapse: Boolean) {
-                groupAnimJobs.values.forEach { it.cancel() }
-                groupAnimJobs.clear()
-
-                if (targetCollapse) {
-                    var remainingBudget = maxAnimatedRowsBudget
-                    val animatedDates = mutableListOf<Pair<String, Long>>()
-                    val instantDates = mutableListOf<String>()
-
-                    for (group in dateGroups) {
-                        val pubDate = group.date
-                        val totalRows = rowCountOf(group)
-                        val isCurrentlyMounted = mountedExpandedDates[pubDate] != false
-                        val anim = progressForDate(pubDate)
-                        collapsedDates[pubDate] = true
-                        expandingDates[pubDate] = false
-
-                        if (isCurrentlyMounted && totalRows > 0 && anim.value > 0.01f && remainingBudget > 0) {
-                            val cap = minOf(totalRows, remainingBudget)
-                            if (cap < totalRows) {
-                                animatingRowCaps[pubDate] = cap
-                            } else {
-                                animatingRowCaps.remove(pubDate)
-                            }
-                            remainingBudget -= cap
-                            val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
-                            groupAnimTokens[pubDate] = token
-                            animatedDates.add(pubDate to token)
-                        } else {
-                            val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
-                            groupAnimTokens[pubDate] = token
-                            mountedExpandedDates[pubDate] = false
-                            animatingRowCaps.remove(pubDate)
-                            instantDates.add(pubDate)
-                        }
-                    }
-
-                    instantDates.forEach { d ->
-                        val a = progressForDate(d)
-                        groupAnimJobs[d] = newSongScope.launch { a.snapTo(0f) }
-                    }
-                    animatedDates.forEach { (d, token) ->
-                        val a = progressForDate(d)
-                        groupAnimJobs[d] = newSongScope.launch {
-                            a.animateTo(
-                                targetValue = 0f,
-                                animationSpec = if (reducedMotion) {
-                                    tween(NEW_SONG_REDUCED_COLLAPSE_DURATION_MS, easing = ConceptMotion.EmphasizedAccelerate)
-                                } else {
-                                    tween(NEW_SONG_BATCH_COLLAPSE_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                }
-                            )
-                            if (groupAnimTokens[d] == token && collapsedDates[d] == true) {
-                                mountedExpandedDates[d] = false
-                                animatingRowCaps.remove(d)
-                            }
-                        }
-                    }
-                } else {
-                    var remainingBudget = maxAnimatedRowsBudget
-                    val animatedDates = mutableListOf<Pair<String, Long>>()
-                    val deferredDates = mutableListOf<Pair<String, Long>>()
-
-                    for (group in dateGroups) {
-                        val pubDate = group.date
-                        val totalRows = rowCountOf(group)
-                        collapsedDates[pubDate] = false
-                        expandingDates[pubDate] = true
-                        val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
-                        groupAnimTokens[pubDate] = token
-
-                        if (totalRows > 0 && remainingBudget > 0) {
-                            val cap = minOf(totalRows, remainingBudget)
-                            if (mountedExpandedDates[pubDate] == false && cap < totalRows) {
-                                animatingRowCaps[pubDate] = cap
-                            } else if (cap < totalRows && progressForDate(pubDate).value < 0.05f) {
-                                animatingRowCaps[pubDate] = cap
-                            } else {
-                                animatingRowCaps.remove(pubDate)
-                            }
-                            remainingBudget -= cap
-                            animatedDates.add(pubDate to token)
-                        } else {
-                            // 屏外分组在首屏 420ms 卷帘展开期间暂缓挂载，杜绝 0px 虚拟化雪崩，动画稳停后立即无缝就位
-                            if (mountedExpandedDates[pubDate] == false) {
-                                animatingRowCaps.remove(pubDate)
-                            }
-                            deferredDates.add(pubDate to token)
-                        }
-                    }
-
-                    val expandJobs = animatedDates.map { (d, token) ->
-                        val a = progressForDate(d)
-                        val wasUnmounted = mountedExpandedDates[d] == false
-                        val job = newSongScope.launch {
-                            if (wasUnmounted && a.value > 0.001f) {
-                                a.snapTo(0f)
-                            }
-                            mountedExpandedDates[d] = true
-                            a.animateTo(
-                                targetValue = 1f,
-                                animationSpec = if (reducedMotion) {
-                                    tween(NEW_SONG_REDUCED_EXPAND_DURATION_MS, easing = ConceptMotion.EmphasizedDecelerate)
-                                } else {
-                                    tween(NEW_SONG_BATCH_EXPAND_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
-                                }
-                            )
-                            if (groupAnimTokens[d] == token && collapsedDates[d] != true) {
-                                animatingRowCaps.remove(d)
-                            }
-                        }
-                        groupAnimJobs[d] = job
-                        job
-                    }
-
-                    if (deferredDates.isNotEmpty()) {
-                        val batchFinalizeKey = "__batch_expand_finalize__"
-                        groupAnimJobs[batchFinalizeKey] = newSongScope.launch {
-                            expandJobs.joinAll()
-                            deferredDates.forEach { (d, token) ->
-                                if (groupAnimTokens[d] == token && collapsedDates[d] != true) {
-                                    progressForDate(d).snapTo(1f)
-                                    animatingRowCaps.remove(d)
-                                    mountedExpandedDates[d] = true
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             Column(modifier = Modifier.fillMaxSize()) {
-                // L1 固定极简五维语种导航栏（与 L2 内容区严格隔离，绝不随左右切页手势晃动）
+                // L1 固定极简语种导航栏（与 HorizontalPager 1:1 实时跟手联动）
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -540,11 +316,28 @@ fun NewSongExpressScreen(
                     }
                     ConceptSlidingCategoryTabs(
                         tabs = fullPeriodTabs,
-                        selectedKey = selectedPeriod,
-                        onSelectTab = { key -> viewModel.selectNewSongPeriod(key, forceRefresh = false) },
+                        selectedKey = periodKeys.getOrElse(periodPagerState.targetPage) { selectedPeriod },
+                        onSelectTab = { key ->
+                            val targetIdx = periodKeys.indexOf(key).coerceAtLeast(0)
+                            viewModel.selectNewSongPeriod(key, forceRefresh = false)
+                            newSongScope.launch {
+                                if (reducedMotion) {
+                                    periodPagerState.scrollToPage(targetIdx)
+                                } else {
+                                    periodPagerState.animateScrollToPage(
+                                        page = targetIdx,
+                                        animationSpec = ConceptMotion.categoryContentSpring()
+                                    )
+                                }
+                            }
+                        },
                         itemSpacing = 24.dp,
                         fontSize = 14.5.sp,
-                        indicatorWidth = 20.dp
+                        indicatorWidth = 20.dp,
+                        pagerProgressProvider = {
+                            (periodPagerState.currentPage + periodPagerState.currentPageOffsetFraction)
+                                .coerceIn(0f, periodKeys.lastIndex.toFloat())
+                        }
                     )
                     HorizontalDivider(
                         thickness = 0.5.dp,
@@ -552,32 +345,287 @@ fun NewSongExpressScreen(
                     )
                 }
 
-                // L2 严格裁切的内容视口（左右手势与轻盈切换动效仅作用于 Tag 栏下方内容）
-                Box(
+                // L2 第一梯队 HorizontalPager（四语种独立滚动位置与卷帘状态 + BREEZE_DEPTH 零 FBO 微景深呼吸）
+                HorizontalPager(
+                    state = periodPagerState,
+                    beyondBoundsPageCount = 1,
+                    pageSpacing = 12.dp,
+                    key = { idx -> periodKeys.getOrElse(idx) { "CHINESE" } },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .clipToBounds()
-                ) {
-                    LazyColumn(
-                        state = newSongListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .horizontalCategorySwipe(
-                                currentIndex = curPeriodIdx,
-                                itemCount = periodKeys.size,
-                                enableSwitchSoftBlur = false,
-                                onSelectIndex = { nextIdx ->
-                                    periodKeys.getOrNull(nextIdx)?.let { key ->
-                                        viewModel.selectNewSongPeriod(key, forceRefresh = false)
+                ) { pageIdx ->
+                    val pageKey = periodKeys.getOrElse(pageIdx) { "CHINESE" }
+                    val pageListState = periodListStates.getOrElse(pageIdx) { periodListStates.first() }
+                    val pageSongs = remember(pageKey, selectedPeriod, songs) {
+                        if (pageKey == selectedPeriod) songs else viewModel.peekCachedNewSongs(pageKey)
+                    }
+                    val pageLoading = loading && pageKey == selectedPeriod
+                    val dateGroups = remember(pageSongs, endDay) {
+                        var orderCounter = 1
+                        pageSongs.groupBy { it.publishDate.ifBlank { endDay.toString() } }
+                            .map { (date, list) ->
+                                val indexed = list.map { song ->
+                                    val displaySong = if (song.publishDate.isNotBlank()) {
+                                        song.copy(
+                                            album = if (song.album.isNotBlank()) "${song.album} · ${song.publishDate}" else song.publishDate
+                                        )
+                                    } else song
+                                    IndexedNewSong(
+                                        orderIndex = orderCounter++,
+                                        rawSong = song,
+                                        displaySong = displaySong
+                                    )
+                                }
+                                DateSongGroup(
+                                    date = date,
+                                    indexedSongs = indexed,
+                                    songPairs = indexed.chunked(2)
+                                )
+                            }
+                    }
+                    val latestPageSongs by rememberUpdatedState(pageSongs)
+                    val collapsedDates = remember(pageKey) { mutableStateMapOf<String, Boolean>() }
+                    val mountedExpandedDates = remember(pageKey) { mutableStateMapOf<String, Boolean>() }
+                    val expandingDates = remember(pageKey) { mutableStateMapOf<String, Boolean>() }
+                    val animatingRowCaps = remember(pageKey) { mutableStateMapOf<String, Int>() }
+                    val groupProgressMap = remember(pageKey) { mutableMapOf<String, Animatable<Float, AnimationVector1D>>() }
+                    val groupAnimJobs = remember(pageKey) { mutableMapOf<String, Job>() }
+                    val groupAnimTokens = remember(pageKey) { mutableMapOf<String, Long>() }
+
+                    DisposableEffect(pageKey) {
+                        onDispose {
+                            groupAnimJobs.values.forEach { it.cancel() }
+                            groupAnimJobs.clear()
+                        }
+                    }
+
+                    fun progressForDate(pubDate: String): Animatable<Float, AnimationVector1D> =
+                        groupProgressMap.getOrPut(pubDate) {
+                            Animatable(
+                                initialValue = if (collapsedDates[pubDate] == true && mountedExpandedDates[pubDate] == false) 0f else 1f,
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                            )
+                        }
+
+                    fun rowCountOf(group: DateSongGroup): Int =
+                        if (nsAdaptive.useTwoColumnSongOrCardGrid) group.songPairs.size else group.indexedSongs.size
+
+                    val maxAnimatedRowsBudget = if (nsAdaptive.useTwoColumnSongOrCardGrid) {
+                        NEW_SONG_MAX_ANIMATED_TWO_COL_ROWS
+                    } else {
+                        NEW_SONG_MAX_ANIMATED_SINGLE_COL_ROWS
+                    }
+
+                    fun toggleSingleDateCollapsed(group: DateSongGroup, targetCollapse: Boolean) {
+                        val pubDate = group.date
+                        val totalRows = rowCountOf(group)
+                        groupAnimJobs.remove(pubDate)?.cancel()
+                        val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
+                        groupAnimTokens[pubDate] = token
+                        val anim = progressForDate(pubDate)
+
+                        if (targetCollapse) {
+                            collapsedDates[pubDate] = true
+                            expandingDates[pubDate] = false
+                            if (mountedExpandedDates[pubDate] == false || totalRows == 0) {
+                                mountedExpandedDates[pubDate] = false
+                                animatingRowCaps.remove(pubDate)
+                                groupAnimJobs[pubDate] = newSongScope.launch { anim.snapTo(0f) }
+                                return
+                            }
+                            val visibleDateKeys = pageListState.layoutInfo.visibleItemsInfo
+                                .mapNotNull { it.key as? String }
+                            val isGroupHeaderVisible = visibleDateKeys.any { it == "header_${pageKey}_$pubDate" }
+                            if (isGroupHeaderVisible && totalRows > maxAnimatedRowsBudget) {
+                                animatingRowCaps[pubDate] = maxAnimatedRowsBudget
+                            }
+                            groupAnimJobs[pubDate] = newSongScope.launch {
+                                anim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = if (reducedMotion) {
+                                        tween(NEW_SONG_REDUCED_COLLAPSE_DURATION_MS, easing = ConceptMotion.EmphasizedAccelerate)
+                                    } else {
+                                        tween(NEW_SONG_SINGLE_COLLAPSE_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                    }
+                                )
+                                if (groupAnimTokens[pubDate] == token && collapsedDates[pubDate] == true) {
+                                    mountedExpandedDates[pubDate] = false
+                                    animatingRowCaps.remove(pubDate)
+                                }
+                            }
+                        } else {
+                            collapsedDates[pubDate] = false
+                            expandingDates[pubDate] = true
+                            val wasUnmounted = mountedExpandedDates[pubDate] == false
+                            if (wasUnmounted && totalRows > maxAnimatedRowsBudget) {
+                                animatingRowCaps[pubDate] = maxAnimatedRowsBudget
+                            }
+                            groupAnimJobs[pubDate] = newSongScope.launch {
+                                if (wasUnmounted && anim.value > 0.001f) {
+                                    anim.snapTo(0f)
+                                }
+                                mountedExpandedDates[pubDate] = true
+                                anim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = if (reducedMotion) {
+                                        tween(NEW_SONG_REDUCED_EXPAND_DURATION_MS, easing = ConceptMotion.EmphasizedDecelerate)
+                                    } else {
+                                        tween(NEW_SONG_SINGLE_EXPAND_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                    }
+                                )
+                                if (groupAnimTokens[pubDate] == token && collapsedDates[pubDate] != true) {
+                                    animatingRowCaps.remove(pubDate)
+                                }
+                            }
+                        }
+                    }
+
+                    fun toggleAllDatesCollapsed(targetCollapse: Boolean) {
+                        groupAnimJobs.values.forEach { it.cancel() }
+                        groupAnimJobs.clear()
+
+                        if (targetCollapse) {
+                            var remainingBudget = maxAnimatedRowsBudget
+                            val animatedDates = mutableListOf<Pair<String, Long>>()
+                            val instantDates = mutableListOf<String>()
+
+                            for (group in dateGroups) {
+                                val pubDate = group.date
+                                val totalRows = rowCountOf(group)
+                                val isCurrentlyMounted = mountedExpandedDates[pubDate] != false
+                                val anim = progressForDate(pubDate)
+                                collapsedDates[pubDate] = true
+                                expandingDates[pubDate] = false
+
+                                if (isCurrentlyMounted && totalRows > 0 && anim.value > 0.01f && remainingBudget > 0) {
+                                    val cap = minOf(totalRows, remainingBudget)
+                                    if (cap < totalRows) {
+                                        animatingRowCaps[pubDate] = cap
+                                    } else {
+                                        animatingRowCaps.remove(pubDate)
+                                    }
+                                    remainingBudget -= cap
+                                    val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
+                                    groupAnimTokens[pubDate] = token
+                                    animatedDates.add(pubDate to token)
+                                } else {
+                                    val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
+                                    groupAnimTokens[pubDate] = token
+                                    mountedExpandedDates[pubDate] = false
+                                    animatingRowCaps.remove(pubDate)
+                                    instantDates.add(pubDate)
+                                }
+                            }
+
+                            instantDates.forEach { d ->
+                                val a = progressForDate(d)
+                                groupAnimJobs[d] = newSongScope.launch { a.snapTo(0f) }
+                            }
+                            animatedDates.forEach { (d, token) ->
+                                val a = progressForDate(d)
+                                groupAnimJobs[d] = newSongScope.launch {
+                                    a.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = if (reducedMotion) {
+                                            tween(NEW_SONG_REDUCED_COLLAPSE_DURATION_MS, easing = ConceptMotion.EmphasizedAccelerate)
+                                        } else {
+                                            tween(NEW_SONG_BATCH_COLLAPSE_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                        }
+                                    )
+                                    if (groupAnimTokens[d] == token && collapsedDates[d] == true) {
+                                        mountedExpandedDates[d] = false
+                                        animatingRowCaps.remove(d)
                                     }
                                 }
-                            )
-                            .then(periodSwitchAnimMod),
+                            }
+                        } else {
+                            var remainingBudget = maxAnimatedRowsBudget
+                            val animatedDates = mutableListOf<Pair<String, Long>>()
+                            val deferredDates = mutableListOf<Pair<String, Long>>()
+
+                            for (group in dateGroups) {
+                                val pubDate = group.date
+                                val totalRows = rowCountOf(group)
+                                collapsedDates[pubDate] = false
+                                expandingDates[pubDate] = true
+                                val token = (groupAnimTokens[pubDate] ?: 0L) + 1L
+                                groupAnimTokens[pubDate] = token
+
+                                if (totalRows > 0 && remainingBudget > 0) {
+                                    val cap = minOf(totalRows, remainingBudget)
+                                    if (mountedExpandedDates[pubDate] == false && cap < totalRows) {
+                                        animatingRowCaps[pubDate] = cap
+                                    } else if (cap < totalRows && progressForDate(pubDate).value < 0.05f) {
+                                        animatingRowCaps[pubDate] = cap
+                                    } else {
+                                        animatingRowCaps.remove(pubDate)
+                                    }
+                                    remainingBudget -= cap
+                                    animatedDates.add(pubDate to token)
+                                } else {
+                                    if (mountedExpandedDates[pubDate] == false) {
+                                        animatingRowCaps.remove(pubDate)
+                                    }
+                                    deferredDates.add(pubDate to token)
+                                }
+                            }
+
+                            val expandJobs = animatedDates.map { (d, token) ->
+                                val a = progressForDate(d)
+                                val wasUnmounted = mountedExpandedDates[d] == false
+                                val job = newSongScope.launch {
+                                    if (wasUnmounted && a.value > 0.001f) {
+                                        a.snapTo(0f)
+                                    }
+                                    mountedExpandedDates[d] = true
+                                    a.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = if (reducedMotion) {
+                                            tween(NEW_SONG_REDUCED_EXPAND_DURATION_MS, easing = ConceptMotion.EmphasizedDecelerate)
+                                        } else {
+                                            tween(NEW_SONG_BATCH_EXPAND_DURATION_MS, easing = ConceptMotion.ExpressivePageEasing)
+                                        }
+                                    )
+                                    if (groupAnimTokens[d] == token && collapsedDates[d] != true) {
+                                        animatingRowCaps.remove(d)
+                                    }
+                                }
+                                groupAnimJobs[d] = job
+                                job
+                            }
+
+                            if (deferredDates.isNotEmpty()) {
+                                val batchFinalizeKey = "__batch_expand_finalize__"
+                                groupAnimJobs[batchFinalizeKey] = newSongScope.launch {
+                                    expandJobs.joinAll()
+                                    deferredDates.forEach { (d, token) ->
+                                        if (groupAnimTokens[d] == token && collapsedDates[d] != true) {
+                                            progressForDate(d).snapTo(1f)
+                                            animatingRowCaps.remove(d)
+                                            mountedExpandedDates[d] = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    LazyColumn(
+                        state = pageListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .conceptPagerPageMotion(
+                                pagerState = periodPagerState,
+                                page = pageIdx,
+                                style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                                reducedMotion = reducedMotion
+                            ),
                         contentPadding = PaddingValues(bottom = 112.dp)
                     ) {
                         // 1. 开放式操作栏：全部播放 + 折叠/展开全部日期
-                        item(key = "ns_action_bar", contentType = "ns_action") {
+                        item(key = "ns_action_bar_$pageKey", contentType = "ns_action") {
                             val allCollapsed = dateGroups.isNotEmpty() && dateGroups.all { collapsedDates[it.date] == true }
                             val batchToggleArrowRotation by animateFloatAsState(
                                 targetValue = if (allCollapsed) -90f else 0f,
@@ -601,8 +649,8 @@ fun NewSongExpressScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .softClickable(enabled = songs.isNotEmpty()) {
-                                    if (latestFullSongs.isNotEmpty()) onSongClick(latestFullSongs.first(), latestFullSongs)
+                                .softClickable(enabled = pageSongs.isNotEmpty()) {
+                                    if (latestPageSongs.isNotEmpty()) onSongClick(latestPageSongs.first(), latestPageSongs)
                                 }
                                 .padding(vertical = 4.dp)
                         ) {
@@ -630,7 +678,7 @@ fun NewSongExpressScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (loading) {
+                            if (pageLoading) {
                                 CircularProgressIndicator(
                                     color = violetAccent,
                                     strokeWidth = 2.dp,
@@ -683,7 +731,7 @@ fun NewSongExpressScreen(
                     }
                 }
 
-                // 3. 开放式时间轴日期分组（搭载 stickyHeader 滑动吸顶停留：当前日期栏在滑动浏览时暂时固定于顶部，直到滑至下一日期分组时被新日期栏平滑顶替）
+                // 3. 开放式时间轴日期分组（搭载 stickyHeader 滑动吸顶停留）
                 val stickyDateHeaderBg = if (isDark) {
                     Color(0xFF0B101D).copy(alpha = 0.96f)
                 } else {
@@ -697,7 +745,7 @@ fun NewSongExpressScreen(
                     val groupAnim = progressForDate(pubDate)
                     val rowCap = animatingRowCaps[pubDate]
 
-                    stickyHeader(key = "header_${selectedPeriod}_$pubDate", contentType = "date_header") {
+                    stickyHeader(key = "header_${pageKey}_$pubDate", contentType = "date_header") {
                         val arrowRotation by animateFloatAsState(
                             targetValue = if (isCollapsed) -90f else 0f,
                             animationSpec = if (reducedMotion) {
@@ -781,7 +829,7 @@ fun NewSongExpressScreen(
                             val visiblePairs = if (rowCap != null) group.songPairs.take(rowCap) else group.songPairs
                             itemsIndexed(
                                 items = visiblePairs,
-                                key = { pairIdx, pair -> "ns_pair_${selectedPeriod}_${pubDate}_${pair.first().rawSong.id}_$pairIdx" },
+                                key = { pairIdx, pair -> "ns_pair_${pageKey}_${pubDate}_${pair.first().rawSong.id}_$pairIdx" },
                                 contentType = { _, _ -> "ns_song_pair_row" }
                             ) { pairIdx, pair ->
                                 Row(
@@ -803,7 +851,7 @@ fun NewSongExpressScreen(
                                                 song = item.displaySong,
                                                 orderIndex = item.orderIndex,
                                                 isPlaying = curPlayingId != null && (curPlayingId == rawSong.id || (curPlayingHash.isNotEmpty() && curPlayingHash.equals(rawSong.hash, ignoreCase = true))),
-                                                onClick = { onSongClick(rawSong, latestFullSongs) },
+                                                onClick = { onSongClick(rawSong, latestPageSongs) },
                                                 onMoreClick = { onSongMoreClick(rawSong) }
                                             )
                                         }
@@ -815,7 +863,7 @@ fun NewSongExpressScreen(
                             val visibleSongs = if (rowCap != null) group.indexedSongs.take(rowCap) else group.indexedSongs
                             itemsIndexed(
                                 items = visibleSongs,
-                                key = { _, item -> "ns_song_${selectedPeriod}_${pubDate}_${item.rawSong.id}_${item.orderIndex}" },
+                                key = { _, item -> "ns_song_${pageKey}_${pubDate}_${item.rawSong.id}_${item.orderIndex}" },
                                 contentType = { _, _ -> "ns_song_row" }
                             ) { rowIdx, item ->
                                 val rawSong = item.rawSong
@@ -834,7 +882,7 @@ fun NewSongExpressScreen(
                                         song = item.displaySong,
                                         orderIndex = item.orderIndex,
                                         isPlaying = curPlayingId != null && (curPlayingId == rawSong.id || (curPlayingHash.isNotEmpty() && curPlayingHash.equals(rawSong.hash, ignoreCase = true))),
-                                        onClick = { onSongClick(rawSong, latestFullSongs) },
+                                        onClick = { onSongClick(rawSong, latestPageSongs) },
                                         onMoreClick = { onSongMoreClick(rawSong) }
                                     )
                                 }
@@ -855,7 +903,7 @@ fun NewSongExpressScreen(
         backdropState = newSongBackdropState,
         onClick = {
             newSongScope.launch {
-                newSongListState.smoothFastScrollToItem(0)
+                activeNewSongListState.smoothFastScrollToItem(0)
             }
         },
         modifier = Modifier

@@ -137,6 +137,7 @@ fun SongItemRow(
     isReorderMode: Boolean = false,
     isDraggingRow: Boolean = false,
     dragHandleModifier: Modifier = Modifier,
+    rowLongPressDragModifier: Modifier = Modifier,
     trailingActionContent: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null
@@ -191,14 +192,18 @@ fun SongItemRow(
                 if (isDraggingRow || isPlaying) {
                     val r = 16.dp.toPx()
                     drawRoundRect(
-                        color = if (isDraggingRow) ConceptPrimary.copy(alpha = 0.18f) else ActiveRowBgColor,
+                        color = if (isDraggingRow) {
+                            ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.14f)
+                        } else {
+                            ActiveRowBgColor
+                        },
                         cornerRadius = CornerRadius(r, r)
                     )
                 }
             }
             .then(
                 if (isReorderMode) {
-                    Modifier
+                    rowLongPressDragModifier
                 } else {
                     Modifier.softClickable(
                         pressScale = 0.985f,
@@ -211,46 +216,25 @@ fun SongItemRow(
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (isReorderMode) {
-            Box(
-                modifier = Modifier
-                    .width(38.dp)
-                    .padding(end = 6.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (isDraggingRow) ConceptPrimary.copy(alpha = 0.24f)
-                            else ConceptPrimary.copy(alpha = 0.10f)
-                        )
-                        .then(dragHandleModifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragHandle,
-                        contentDescription = "拖动调整顺序",
-                        tint = if (isDraggingRow) ConceptPrimary else ConceptPrimary.copy(alpha = 0.88f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-        } else if (orderIndex != null) {
+        if (orderIndex != null) {
             Box(
                 modifier = Modifier.width(32.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                if (isPlaying) {
+                if (!isReorderMode && isPlaying) {
                     PlayingAudioWaveIndicator()
                 } else {
-                    val isTopThree = orderIndex in 1..3
+                    val isHighlightIndex = if (isReorderMode) isDraggingRow else orderIndex in 1..3
                     Text(
                         text = orderLabel,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (isTopThree) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isTopThree) ConceptPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            fontWeight = if (isHighlightIndex) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                            color = if (isHighlightIndex) {
+                                ConceptPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isReorderMode) 0.72f else 1f)
+                            }
                         )
                     )
                 }
@@ -371,6 +355,40 @@ fun SongItemRow(
         if (trailingActionContent != null) {
             Spacer(modifier = Modifier.width(6.dp))
             trailingActionContent()
+        }
+
+        if (isReorderMode) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .then(dragHandleModifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (isDraggingRow) {
+                                ConceptPrimary.copy(alpha = if (isDark) 0.28f else 0.20f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.085f else 0.055f)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragHandle,
+                        contentDescription = "按住右侧手柄拖动调整顺序",
+                        tint = if (isDraggingRow) {
+                            ConceptPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f)
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
 
         if (onMoreClick != null && !isReorderMode) {

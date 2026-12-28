@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -99,18 +102,18 @@ import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
+import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
-import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptBackdropSource
-import com.concept.music.ui.theme.conceptCategoryContentTransition
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.rememberCategoryL2SwipeController
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -230,7 +233,7 @@ private fun AutoLoadMoreEffect(
  * 3. L1/L2 横滑边界动态覆盖筛选控制条底缘，横向拖动频道/专区/子标签绝不误触切 Tab；
  * 4. 严格零描边无边框美学，局部挂载 `rememberConceptBackdropState()` 驱动实时磨砂回顶按钮。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InspirationPlaylistScreen(
     viewModel: HomeViewModel,
@@ -403,29 +406,41 @@ fun InspirationPlaylistScreen(
     val themeColumns = if (adaptive.isLargeScreenDevice || screenWidthDp >= 620) 2 else 1
 
     val tabsOrder = remember { DiscoverCurationTab.entries }
-    val l2SwipeController = rememberCategoryL2SwipeController()
-    var topTabsBottomPx by remember { mutableFloatStateOf(0f) }
-    val syncControlsBottomPx: (Float) -> Unit = remember(l2SwipeController) {
-        { bottomPx ->
-            l2SwipeController.boundaryBottomInRootPx = maxOf(topTabsBottomPx, bottomPx)
-        }
-    }
-    val resetControlsBottomToTabs: () -> Unit = remember(l2SwipeController) {
-        {
-            l2SwipeController.boundaryBottomInRootPx = topTabsBottomPx
-        }
-    }
+    val inspirationPagerState = rememberPagerState(
+        initialPage = state.activeTab.ordinal,
+        pageCount = { tabsOrder.size }
+    )
     LaunchedEffect(state.activeTab) {
-        l2SwipeController.boundaryBottomInRootPx = topTabsBottomPx
+        val target = state.activeTab.ordinal
+        if (inspirationPagerState.currentPage != target && !inspirationPagerState.isScrollInProgress) {
+            if (reducedMotion) {
+                inspirationPagerState.scrollToPage(target)
+            } else {
+                inspirationPagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = ConceptMotion.categoryContentSpring()
+                )
+            }
+        }
+    }
+    LaunchedEffect(inspirationPagerState) {
+        snapshotFlow { inspirationPagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                tabsOrder.getOrNull(settled)?.let { tab ->
+                    if (tab != state.activeTab) {
+                        state.selectTab(tab)
+                    }
+                }
+            }
     }
 
     val switchAnimMod = rememberDiscoverCurationSwitchModifier(
         switchSeq = state.contentSwitchSeq,
         direction = state.contentSwitchDirection
     )
-    val contentL2Mod = l2SwipeController
-        .l2ContentVisualModifier(reducedMotion)
-        .then(switchAnimMod)
+    val noopControlsBottom: (Float) -> Unit = remember { {} }
+    val noopControlsReset: () -> Unit = remember { {} }
 
     val inspirationBackdropState = rememberConceptBackdropState()
     val orderedSceneIds = remember(state.sceneCategories) { state.sceneCategories.map { it.id } }
@@ -509,7 +524,7 @@ fun InspirationPlaylistScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    // L1 顶部双栏切换（精选 ↔ 场景）
+                    // L1 顶部双栏切换（精选 ↔ 场景 · 第一梯队 HorizontalPager 1:1 实时跟手）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -518,28 +533,33 @@ fun InspirationPlaylistScreen(
                     ) {
                         ConceptSlidingCategoryTabs(
                             tabs = topTabs,
-                            selectedKey = state.activeTab.name,
+                            selectedKey = tabsOrder.getOrElse(inspirationPagerState.targetPage) { state.activeTab }.name,
                             onSelectTab = { key ->
                                 val next = DiscoverCurationTab.fromKey(key)
-                                if (next != state.activeTab) {
+                                if (next != state.activeTab || inspirationPagerState.currentPage != next.ordinal) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.selectTab(next)
+                                    coroutineScope.launch {
+                                        if (reducedMotion) {
+                                            inspirationPagerState.scrollToPage(next.ordinal)
+                                        } else {
+                                            inspirationPagerState.animateScrollToPage(
+                                                page = next.ordinal,
+                                                animationSpec = ConceptMotion.categoryContentSpring()
+                                            )
+                                        }
+                                    }
                                 }
                             },
                             itemSpacing = 26.dp,
                             fontSize = 14.5.sp,
                             indicatorWidth = 22.dp,
                             scrollable = false,
-                            modifier = Modifier
-                                .padding(bottom = 2.dp)
-                                .then(l2SwipeController.markL1BoundaryBottom())
-                                .onPlaced { coords ->
-                                    val bottom = coords.positionInRoot().y + coords.size.height
-                                    topTabsBottomPx = bottom
-                                    if (l2SwipeController.boundaryBottomInRootPx < bottom) {
-                                        l2SwipeController.boundaryBottomInRootPx = bottom
-                                    }
-                                }
+                            pagerProgressProvider = {
+                                (inspirationPagerState.currentPage + inspirationPagerState.currentPageOffsetFraction)
+                                    .coerceIn(0f, tabsOrder.lastIndex.toFloat())
+                            },
+                            modifier = Modifier.padding(bottom = 2.dp)
                         )
                     }
                     HorizontalDivider(
@@ -568,29 +588,28 @@ fun InspirationPlaylistScreen(
                         )
                     }
 
-                    // L2 内容承载区（仅在筛选控制条正下方响应横滑切换「精选 ↔ 场景」）
-                    AnimatedContent(
-                        targetState = state.activeTab,
-                        transitionSpec = {
-                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                            conceptCategoryContentTransition(dir)
-                        },
+                    // L2 内容承载区（HorizontalPager 1:1 实时跟手 + BREEZE_DEPTH 零 FBO 微景深呼吸，内部 LazyRow 自动优先消费横向滚动）
+                    HorizontalPager(
+                        state = inspirationPagerState,
+                        beyondBoundsPageCount = 1,
+                        pageSpacing = 12.dp,
+                        userScrollEnabled = !useTwoPaneScenes || state.activeTab == DiscoverCurationTab.PLAYLISTS,
+                        key = { idx -> tabsOrder.getOrElse(idx) { DiscoverCurationTab.PLAYLISTS }.name },
                         modifier = Modifier
                             .fillMaxSize()
                             .clipToBounds()
-                            .categoryL2SwipeHost(
-                                controller = l2SwipeController,
-                                currentIndex = state.activeTab.ordinal,
-                                itemCount = tabsOrder.size,
-                                enabled = !useTwoPaneScenes || state.activeTab == DiscoverCurationTab.PLAYLISTS,
-                                onSelectIndex = { nextIdx ->
-                                    tabsOrder.getOrNull(nextIdx)?.let { nextTab ->
-                                        state.selectTab(nextTab)
-                                    }
-                                }
-                            ),
-                        label = "inspirationStandaloneTabContent"
-                    ) { tab ->
+                    ) { pageIdx ->
+                        val tab = tabsOrder.getOrElse(pageIdx) { DiscoverCurationTab.PLAYLISTS }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .conceptPagerPageMotion(
+                                    pagerState = inspirationPagerState,
+                                    page = pageIdx,
+                                    style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                                    reducedMotion = reducedMotion
+                                )
+                        ) {
                         when (tab) {
                             DiscoverCurationTab.PLAYLISTS -> {
                                 InspirationPlaylistsTabBody(
@@ -600,9 +619,9 @@ fun InspirationPlaylistScreen(
                                     themeColumns = themeColumns,
                                     accent = playlistAccent,
                                     isDark = isDark,
-                                    contentModifier = contentL2Mod,
-                                    onControlsBottomChanged = syncControlsBottomPx,
-                                    onControlsDisposed = resetControlsBottomToTabs,
+                                    contentModifier = switchAnimMod,
+                                    onControlsBottomChanged = noopControlsBottom,
+                                    onControlsDisposed = noopControlsReset,
                                     onOpenPlaylist = onOpenPlaylist,
                                     onOpenTheme = openThemeSheet,
                                     onOpenTagPicker = { showTagPicker = true }
@@ -627,15 +646,16 @@ fun InspirationPlaylistScreen(
                                         columns = sceneGridColumns,
                                         accent = sceneAccent,
                                         isDark = isDark,
-                                        contentModifier = contentL2Mod,
-                                        onControlsBottomChanged = syncControlsBottomPx,
-                                        onControlsDisposed = resetControlsBottomToTabs,
+                                        contentModifier = switchAnimMod,
+                                        onControlsBottomChanged = noopControlsBottom,
+                                        onControlsDisposed = noopControlsReset,
                                         onOpenPlaylist = onOpenPlaylist,
                                         onOpenScenePicker = { showScenePicker = true },
                                         onOpenSubTagPicker = { showSceneSubTagPicker = true }
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

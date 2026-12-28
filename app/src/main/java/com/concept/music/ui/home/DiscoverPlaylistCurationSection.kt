@@ -1318,6 +1318,7 @@ private fun DiscoverCurationPreviewHeaderBlock(
             fontSize = 14.sp,
             indicatorWidth = 20.dp,
             scrollable = false,
+            swipePreviewOffsetProvider = { l2SwipeController.swipePreviewDelta() },
             modifier = Modifier
                 .padding(bottom = 2.dp)
                 .then(l2SwipeController.markL1BoundaryBottom())

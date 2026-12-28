@@ -38,9 +38,12 @@ import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
@@ -67,12 +70,13 @@ internal fun ListenRankContentStage(
     onTopScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val scopes = ListenRankScope.entries
+    val reducedMotion = LocalReducedMotionEnabled.current
     // 切换「常听歌曲 / 最常听歌手」维度时，仅轻移下方领奖台与列表，绝不把 Hero 卡及其内部的胶囊按钮本身滑走
     val dimensionSwitchAnimMod = rememberCategorySwitchGraphicModifier(
         selectedIndex = dimension.ordinal
     )
 
-    // 原生 HorizontalPager 1:1 实时跟手滑动（零离屏 FBO、零全屏动态糊屏、三周期独立快照互不串数据、切页保留各自滚动位置）
+    // 原生 HorizontalPager 1:1 实时跟手滑动 + 第一梯队微景深呼吸动效（零离屏 FBO、三周期独立快照互不串数据）
     HorizontalPager(
         state = pagerState,
         beyondBoundsPageCount = 1,
@@ -104,7 +108,14 @@ internal fun ListenRankContentStage(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .conceptPagerPageMotion(
+                    pagerState = pagerState,
+                    page = pageIndex,
+                    style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                    reducedMotion = reducedMotion
+                ),
             contentPadding = PaddingValues(bottom = 128.dp)
         ) {
             if (showHeroInsideList) {

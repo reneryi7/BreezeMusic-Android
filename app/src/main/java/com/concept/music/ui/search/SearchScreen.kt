@@ -3,6 +3,7 @@ package com.concept.music.ui.search
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,14 +26,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.concept.music.data.kugou.SearchSongVersionGroup
 import com.concept.music.data.model.*
@@ -39,22 +49,24 @@ import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptMintAccent
+import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.LocalGlobalOverlayCoversNavContent
+import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softRowClickable
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
-import com.concept.music.ui.theme.conceptCategoryContentTransition
-import com.concept.music.ui.theme.horizontalCategorySwipe
 import com.concept.music.ui.theme.softClickable
 import com.concept.music.ui.viewmodel.SearchViewModel
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
@@ -304,10 +316,43 @@ fun SearchScreen(
             }
             }
 
-            // 开放式极简分类导航栏（综合 / 单曲 / 歌手 / 专辑 / 歌单）
+            // 开放式极简分类导航栏（综合 / 单曲 / 歌手 / 专辑 / 歌单 · HorizontalPager 1:1 实时跟手）
+            val searchReducedMotion = LocalReducedMotionEnabled.current
+            val searchDensity = LocalDensity.current
+            val searchPagerScope = rememberCoroutineScope()
+            val searchTabsOrder = SearchTab.entries
+            val searchPagerState = rememberPagerState(
+                initialPage = selectedTab.ordinal,
+                pageCount = { searchTabsOrder.size }
+            )
+            LaunchedEffect(selectedTab) {
+                val target = selectedTab.ordinal
+                if (searchPagerState.currentPage != target && !searchPagerState.isScrollInProgress) {
+                    if (searchReducedMotion) {
+                        searchPagerState.scrollToPage(target)
+                    } else {
+                        searchPagerState.animateScrollToPage(
+                            page = target,
+                            animationSpec = ConceptMotion.categoryContentSpring()
+                        )
+                    }
+                }
+            }
+            LaunchedEffect(searchPagerState) {
+                snapshotFlow { searchPagerState.settledPage }
+                    .distinctUntilChanged()
+                    .collect { settled ->
+                        searchTabsOrder.getOrNull(settled)?.let { tab ->
+                            if (tab != selectedTab) {
+                                viewModel.selectTab(tab)
+                            }
+                        }
+                    }
+            }
+
             if (hasSearched && query.isNotEmpty()) {
                 val searchTabItems = remember(isEn) {
-                    SearchTab.entries.map { tab ->
+                    searchTabsOrder.map { tab ->
                         val tabAccent = when (tab) {
                             SearchTab.COMPLEX -> ConceptPrimary
                             SearchTab.SONG -> ConceptMintAccent
@@ -334,14 +379,29 @@ fun SearchScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     ConceptSlidingCategoryTabs(
                         tabs = searchTabItems,
-                        selectedKey = selectedTab.name,
+                        selectedKey = searchTabsOrder.getOrElse(searchPagerState.targetPage) { selectedTab }.name,
                         onSelectTab = { name ->
-                            runCatching { SearchTab.valueOf(name) }.getOrNull()?.let { viewModel.selectTab(it) }
+                            val targetTab = runCatching { SearchTab.valueOf(name) }.getOrNull() ?: return@ConceptSlidingCategoryTabs
+                            viewModel.selectTab(targetTab)
+                            searchPagerScope.launch {
+                                if (searchReducedMotion) {
+                                    searchPagerState.scrollToPage(targetTab.ordinal)
+                                } else {
+                                    searchPagerState.animateScrollToPage(
+                                        page = targetTab.ordinal,
+                                        animationSpec = ConceptMotion.categoryContentSpring()
+                                    )
+                                }
+                            }
                         },
                         itemSpacing = 18.dp,
                         fontSize = 14.5.sp,
                         indicatorWidth = 20.dp,
                         scrollable = true,
+                        pagerProgressProvider = {
+                            (searchPagerState.currentPage + searchPagerState.currentPageOffsetFraction)
+                                .coerceIn(0f, searchTabsOrder.lastIndex.toFloat())
+                        },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                     )
                     HorizontalDivider(
@@ -428,30 +488,68 @@ fun SearchScreen(
                         }
                     }
 
-                    // 3. 搜索结果展示（带平滑分类切换过渡动画）
+                    // 3. 搜索结果展示（第一梯队 HorizontalPager 1:1 实时跟手 + BREEZE_DEPTH 微景深呼吸 + 首栏右滑清空返回）
                     2 -> {
                         val displayKw = lastSearchedKeyword.ifBlank { query }
-                        AnimatedContent(
-                            targetState = selectedTab,
-                            transitionSpec = {
-                                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                conceptCategoryContentTransition(direction)
-                            },
-                            label = "searchTabContentTransition",
+                        val clearEdgeThresholdPx = remember(searchDensity) { with(searchDensity) { 78.dp.toPx() } }
+                        val searchEdgeClearConnection = remember(searchPagerState, clearEdgeThresholdPx) {
+                            object : NestedScrollConnection {
+                                private var rightOverscrollPx = 0f
+                                private var triggered = false
+
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource
+                                ): Offset {
+                                    if (source == NestedScrollSource.Drag &&
+                                        searchPagerState.currentPage == 0 &&
+                                        searchPagerState.currentPageOffsetFraction <= 0.001f
+                                    ) {
+                                        if (available.x > 0f && !triggered) {
+                                            rightOverscrollPx += available.x
+                                            if (rightOverscrollPx >= clearEdgeThresholdPx) {
+                                                triggered = true
+                                                rightOverscrollPx = 0f
+                                                viewModel.clearQuery()
+                                            }
+                                        } else if (available.x < 0f) {
+                                            rightOverscrollPx = 0f
+                                        }
+                                    } else {
+                                        rightOverscrollPx = 0f
+                                    }
+                                    return Offset.Zero
+                                }
+
+                                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                                    rightOverscrollPx = 0f
+                                    triggered = false
+                                    return Velocity.Zero
+                                }
+                            }
+                        }
+                        HorizontalPager(
+                            state = searchPagerState,
+                            beyondBoundsPageCount = 1,
+                            pageSpacing = 12.dp,
+                            key = { idx -> searchTabsOrder.getOrElse(idx) { SearchTab.COMPLEX }.name },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clipToBounds()
-                                .horizontalCategorySwipe(
-                                    currentIndex = selectedTab.ordinal,
-                                    itemCount = SearchTab.entries.size,
-                                    onSelectIndex = { nextIdx ->
-                                        SearchTab.entries.getOrNull(nextIdx)?.let { viewModel.selectTab(it) }
-                                    },
-                                    onSwipeRightAtStart = {
-                                        viewModel.clearQuery()
-                                    }
-                                )
-                        ) { activeTab ->
+                                .nestedScroll(searchEdgeClearConnection)
+                        ) { pageIdx ->
+                            val activeTab = searchTabsOrder.getOrElse(pageIdx) { SearchTab.COMPLEX }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .conceptPagerPageMotion(
+                                        pagerState = searchPagerState,
+                                        page = pageIdx,
+                                        style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                                        reducedMotion = searchReducedMotion
+                                    )
+                            ) {
                             when (activeTab) {
                                 SearchTab.COMPLEX -> {
                                     val isComplexEmpty = complexResult.songs.isEmpty() &&
@@ -723,6 +821,7 @@ fun SearchScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

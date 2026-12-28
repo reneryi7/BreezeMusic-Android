@@ -2,13 +2,17 @@ package com.concept.music.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,16 +39,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextMotion
@@ -52,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.isActive
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.*
 import java.util.Locale
@@ -542,12 +553,12 @@ internal fun rememberDetailCoverPalette(
 }
 
 /**
- * 左上角滚动渐显 + 超长横向丝滑跑马灯标题（歌单/专辑共用）：
+ * 左上角滚动渐显 + 宽度解耦连续丝滑跑马灯标题（歌单/专辑/每日推荐共用）：
  * - 封面尚在视野内时完全隐身（`visible = false`）；下滑后以零重组 `graphicsLayer` 柔顺上浮淡显；
- * - 通过 `rememberTextMeasurer` 精确判定是否真正溢出可用宽度：短标题零遮罩静止呈现，长标题启用
- *   `basicMarquee` + `CompositingStrategy.Offscreen` + `BlendMode.DstIn` 双侧柔化淡出，并在后台/减弱动画时自动停帧。
+ * - 通过 `rememberTextMeasurer` 单次测量单行文本自然宽度，并以帧驱动偏移在 `drawWithContent` 绘制期平移，
+ *   彻底解耦容器可用宽度变化：当右侧 `[▶ 播放]` 胶囊平滑展开或收拢挤占标题宽度时，跑马灯滚动相位 100% 连续不跳回原点；
+ * - 仅在可见且发生真实溢出或处于滚动回正期间启用微面积 `Offscreen` + `DstIn` 边缘羽化，后台/遮挡/减弱动效严格 0 FPS。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun DetailScrollRevealedMarqueeTitle(
     title: String,
@@ -568,96 +579,238 @@ internal fun DetailScrollRevealedMarqueeTitle(
         label = "detailTopBarMarqueeReveal"
     )
 
-    val textStyle = MaterialTheme.typography.titleMedium.copy(
+    val measureStyle = MaterialTheme.typography.titleMedium.copy(
         fontWeight = FontWeight.ExtraBold,
         fontSize = 17.sp,
-        color = color,
         textMotion = TextMotion.Animated
     )
     val textMeasurer = rememberTextMeasurer()
+    val textLayoutResult = remember(title, measureStyle.fontSize, measureStyle.fontWeight, density) {
+        textMeasurer.measure(
+            text = title,
+            style = measureStyle,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+    val textWidthPx = textLayoutResult.size.width
+    val textHeightDp = with(density) { textLayoutResult.size.height.coerceAtLeast(1).toDp() }
+    val gapPx = with(density) { 36.dp.toPx() }
+    val velocityPxPerSec = with(density) { 30.dp.toPx() }
 
-    BoxWithConstraints(
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    var scrollOffsetPx by remember(title) { mutableFloatStateOf(0f) }
+
+    val isOverflowing by remember(textWidthPx) {
+        derivedStateOf { viewportWidthPx > 0 && textWidthPx > viewportWidthPx + 1 }
+    }
+    val shouldScroll = visible && isOverflowing && isScreenActive && !isCoveredByGlobalOverlay && !reducedMotion
+
+    LaunchedEffect(title, shouldScroll) {
+        val cycle = textWidthPx + gapPx
+        if (!shouldScroll) {
+            if (scrollOffsetPx > 0.5f) {
+                if (visible && !reducedMotion && cycle > 0f) {
+                    val target = if (scrollOffsetPx > cycle * 0.65f) cycle else 0f
+                    val settleAnim = Animatable(scrollOffsetPx)
+                    settleAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(
+                            durationMillis = 240,
+                            easing = ConceptMotion.EmphasizedDecelerate
+                        )
+                    ) {
+                        scrollOffsetPx = if (value >= cycle) 0f else value
+                    }
+                }
+                scrollOffsetPx = 0f
+            }
+            return@LaunchedEffect
+        }
+        if (cycle <= 0f) return@LaunchedEffect
+        // 仅当从原点静止起步时停顿 850ms；右侧播放按钮展开缩窄容器时不停顿、不归零
+        if (scrollOffsetPx < 0.5f) {
+            kotlinx.coroutines.delay(850L)
+        }
+        while (isActive) {
+            var lastFrameNanos = 0L
+            while (isActive && scrollOffsetPx < cycle) {
+                withFrameNanos { frameNanos ->
+                    if (lastFrameNanos != 0L) {
+                        val dtSec = ((frameNanos - lastFrameNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                        scrollOffsetPx += velocityPxPerSec * dtSec
+                    }
+                    lastFrameNanos = frameNanos
+                }
+            }
+            scrollOffsetPx = 0f
+            kotlinx.coroutines.delay(1500L)
+        }
+    }
+
+    LaunchedEffect(visible) {
+        if (!visible) {
+            kotlinx.coroutines.delay(240L)
+            if (revealProgressState.value < 0.01f) {
+                scrollOffsetPx = 0f
+            }
+        }
+    }
+
+    Box(
         modifier = modifier
+            .heightIn(min = textHeightDp)
+            .onSizeChanged { sz ->
+                if (sz.width != viewportWidthPx) {
+                    viewportWidthPx = sz.width
+                }
+            }
+            .semantics { text = AnnotatedString(title) }
             .graphicsLayer {
                 val p = revealProgressState.value.coerceIn(0f, 1f)
                 alpha = p
                 translationY = if (reducedMotion) 0f else (1f - p) * 10.dp.toPx()
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val availableWidthPx = constraints.maxWidth
-        val measuredWidthPx = remember(title, textStyle.fontSize, textStyle.fontWeight, density) {
-            if (title.isEmpty()) 0
-            else textMeasurer.measure(
-                text = title,
-                style = textStyle,
-                maxLines = 1,
-                softWrap = false
-            ).size.width
-        }
-        val isOverflowing = availableWidthPx > 0 && measuredWidthPx > availableWidthPx
-        val marqueeActive = visible && isOverflowing && isScreenActive && !isCoveredByGlobalOverlay && !reducedMotion
+                val needsEdgeMask = p > 0.01f && (textWidthPx > size.width + 1f || scrollOffsetPx > 0.5f)
+                compositingStrategy = if (needsEdgeMask) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            }
+            .drawWithContent {
+                val width = size.width
+                val height = size.height
+                if (width <= 1f || height <= 1f || title.isEmpty()) return@drawWithContent
+                val offset = scrollOffsetPx
+                val cycle = textWidthPx + gapPx
+                val y = ((height - textLayoutResult.size.height) / 2f).coerceAtLeast(0f)
 
-        if (!isOverflowing) {
-            Text(
-                text = title,
-                style = textStyle,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val isShown = visible || revealProgressState.value > 0.01f
-                        compositingStrategy = if (isShown) {
-                            CompositingStrategy.Offscreen
-                        } else {
-                            CompositingStrategy.Auto
-                        }
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        val leftFadePx = minOf(10.dp.toPx(), size.width * 0.14f)
-                        val rightFadePx = minOf(18.dp.toPx(), size.width * 0.22f)
-                        if (leftFadePx > 0f && marqueeActive) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black),
-                                    startX = 0f,
-                                    endX = leftFadePx
-                                ),
-                                topLeft = Offset.Zero,
-                                size = androidx.compose.ui.geometry.Size(leftFadePx, size.height),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
-                        if (rightFadePx > 0f) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(Color.Black, Color.Transparent),
-                                    startX = size.width - rightFadePx,
-                                    endX = size.width
-                                ),
-                                topLeft = Offset(size.width - rightFadePx, 0f),
-                                size = androidx.compose.ui.geometry.Size(rightFadePx, size.height),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
-                    }
-            ) {
-                Text(
-                    text = title,
-                    style = textStyle,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.basicMarquee(
-                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
-                        delayMillis = 1500,
-                        initialDelayMillis = 850,
-                        velocity = 30.dp
+                clipRect(left = 0f, top = 0f, right = width, bottom = height) {
+                    drawText(
+                        textLayoutResult = textLayoutResult,
+                        color = color,
+                        topLeft = Offset(-offset, y)
                     )
+                    if (offset > 0.5f && (-offset + cycle) < width) {
+                        drawText(
+                            textLayoutResult = textLayoutResult,
+                            color = color,
+                            topLeft = Offset(-offset + cycle, y)
+                        )
+                    }
+                }
+
+                val maxLeftFadePx = minOf(12.dp.toPx(), width * 0.14f)
+                val leftFadeFraction = (offset / maxLeftFadePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val leftFadePx = maxLeftFadePx * leftFadeFraction
+                if (leftFadePx > 0.5f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, Color.Black),
+                            startX = 0f,
+                            endX = leftFadePx
+                        ),
+                        topLeft = Offset.Zero,
+                        size = androidx.compose.ui.geometry.Size(leftFadePx, height),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+
+                val overflowPx = (textWidthPx - width).coerceAtLeast(0f)
+                val maxRightFadePx = minOf(18.dp.toPx(), width * 0.22f)
+                val rightFadeFraction = if (offset > 0.5f) {
+                    1f
+                } else {
+                    (overflowPx / maxRightFadePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                }
+                val rightFadePx = maxRightFadePx * rightFadeFraction
+                if (rightFadePx > 0.5f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = width - rightFadePx,
+                            endX = width
+                        ),
+                        topLeft = Offset(width - rightFadePx, 0f),
+                        size = androidx.compose.ui.geometry.Size(rightFadePx, height),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            }
+    )
+}
+
+/**
+ * 详情页顶栏折叠播放胶囊（歌单/专辑/每日推荐共享）：
+ * - 以右侧为锚点执行临界阻尼平滑横向展开/收拢 + 轻柔缩放淡入，配合宽幅解耦的 `DetailScrollRevealedMarqueeTitle`
+ *   实现「标题顺滑让位、跑马灯连续不跳回原点」的自然联动。
+ */
+@Composable
+internal fun DetailTopBarCollapsedPlayPill(
+    visible: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "播放全部",
+    label: String = "播放"
+) {
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val enterMs = if (reducedMotion) 90 else 240
+    val exitMs = if (reducedMotion) 80 else 190
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = expandHorizontally(
+            animationSpec = tween(durationMillis = enterMs, easing = ConceptMotion.EmphasizedDecelerate),
+            expandFrom = Alignment.End
+        ) + fadeIn(
+            animationSpec = tween(
+                durationMillis = if (reducedMotion) 80 else 180,
+                delayMillis = if (reducedMotion) 0 else 35,
+                easing = ConceptMotion.EmphasizedDecelerate
+            )
+        ) + scaleIn(
+            initialScale = if (reducedMotion) 1f else 0.88f,
+            transformOrigin = TransformOrigin(1f, 0.5f),
+            animationSpec = tween(durationMillis = enterMs, easing = ConceptMotion.EmphasizedDecelerate)
+        ),
+        exit = shrinkHorizontally(
+            animationSpec = tween(durationMillis = exitMs, easing = ConceptMotion.EmphasizedAccelerate),
+            shrinkTowards = Alignment.End
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = if (reducedMotion) 70 else 130, easing = ConceptMotion.EmphasizedAccelerate)
+        ) + scaleOut(
+            targetScale = if (reducedMotion) 1f else 0.88f,
+            transformOrigin = TransformOrigin(1f, 0.5f),
+            animationSpec = tween(durationMillis = exitMs, easing = ConceptMotion.EmphasizedAccelerate)
+        )
+    ) {
+        val miniInk = resolveContrastInkOnAccent(accentColor)
+        Surface(
+            shape = CircleShape,
+            color = accentColor,
+            modifier = Modifier
+                .padding(end = 4.dp)
+                .softCardClickable(shape = CircleShape, onClick = onClick)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = contentDescription,
+                    tint = miniInk,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = label,
+                    color = miniInk,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

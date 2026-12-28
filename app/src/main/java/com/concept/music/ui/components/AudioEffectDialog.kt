@@ -278,7 +278,14 @@ fun ViperSoundEffectScreen(
                         .nestedScroll(edgeBackConnection)
                 ) { page ->
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .conceptPagerPageMotion(
+                                pagerState = pagerState,
+                                page = page,
+                                style = ConceptPagerMotionStyle.CONSOLE_PRECISION,
+                                reducedMotion = reducedMotion
+                            ),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         Box(
@@ -726,44 +733,9 @@ private fun CompactAcousticSummaryStrip(
 }
 
 /**
- * 音效中心 L2 子分类纯水平整幅无缝推滑过渡（全程 `alpha = 1f`）：
- * - 不使用 `fadeIn/fadeOut`（避免 Compose 对整屏 `LazyColumn` 自动分配全屏 `Offscreen` FBO），
- *   亦不使用会产生卡片重叠脏透的 `ModulateAlpha`；
- * - 两页如实体画纸首尾无缝沿临界阻尼弹簧接轨推滑，零文字重影、零离屏显存开销；
- * - 尊重系统「移除动画」(`LocalReducedMotionEnabled`)，开启时即时切换。
+ * 专区一：音效库（L1 灵动滑动子分类条：精选 / 内置风格 / 社区广场 / 耳机适配 / 我的 + L2 嵌套 HorizontalPager 内容区）
  */
-private fun soundCenterZeroFboSlideTransition(
-    direction: Int,
-    reducedMotion: Boolean
-): ContentTransform {
-    if (reducedMotion) {
-        return ContentTransform(
-            targetContentEnter = EnterTransition.None,
-            initialContentExit = ExitTransition.None,
-            sizeTransform = SizeTransform(
-                clip = false,
-                sizeAnimationSpec = { _, _ -> snap() }
-            )
-        )
-    }
-    val dir = if (direction >= 0) 1 else -1
-    return ContentTransform(
-        targetContentEnter = slideInHorizontally(
-            animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> dir * fullWidth },
-        initialContentExit = slideOutHorizontally(
-            animationSpec = ConceptMotion.categoryContentSpring()
-        ) { fullWidth -> -dir * fullWidth },
-        sizeTransform = SizeTransform(
-            clip = false,
-            sizeAnimationSpec = { _, _ -> snap() }
-        )
-    )
-}
-
-/**
- * 专区一：音效库（L1 灵动滑动子分类条：精选 / 内置风格 / 社区广场 / 耳机适配 / 我的 + L2 严格隔离内容区）
- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EffectLibraryHost(
     state: AudioEffectState,
@@ -778,8 +750,40 @@ private fun EffectLibraryHost(
     onJumpToEq: () -> Unit
 ) {
     val isEn = LocalIsEnglishUi.current
+    val reducedMotion = LocalReducedMotionEnabled.current
+    val subScope = rememberCoroutineScope()
+    val subEntries = EffectLibrarySubTab.entries
+    val subPagerState = rememberPagerState(
+        initialPage = selectedSub.ordinal,
+        pageCount = { subEntries.size }
+    )
+    LaunchedEffect(selectedSub) {
+        val target = selectedSub.ordinal
+        if (subPagerState.currentPage != target && !subPagerState.isScrollInProgress) {
+            if (reducedMotion) {
+                subPagerState.scrollToPage(target)
+            } else {
+                subPagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = ConceptMotion.categoryContentSpring()
+                )
+            }
+        }
+    }
+    LaunchedEffect(subPagerState) {
+        snapshotFlow { subPagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                subEntries.getOrNull(settled)?.let { tab ->
+                    if (tab != selectedSub) {
+                        onSelectSub(tab)
+                    }
+                }
+            }
+    }
+
     val subTabs = remember(isEn) {
-        EffectLibrarySubTab.entries.map { tab ->
+        subEntries.map { tab ->
             ConceptCategoryTabItem(
                 key = tab.key,
                 label = if (isEn) tab.labelEn else tab.labelZh,
@@ -789,18 +793,33 @@ private fun EffectLibraryHost(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // L1 固定子分类滑动条（复刻原版 d4c1feb 边缘淡出与流派点缀色）
+        // L1 固定子分类滑动条（1:1 实时跟手指示条 + 边缘淡出与流派点缀色）
         ConceptSlidingCategoryTabs(
             tabs = subTabs,
-            selectedKey = selectedSub.key,
+            selectedKey = subEntries.getOrElse(subPagerState.targetPage) { selectedSub }.key,
             onSelectTab = { key ->
-                EffectLibrarySubTab.entries.firstOrNull { it.key == key }?.let(onSelectSub)
+                val target = subEntries.firstOrNull { it.key == key } ?: return@ConceptSlidingCategoryTabs
+                onSelectSub(target)
+                subScope.launch {
+                    if (reducedMotion) {
+                        subPagerState.scrollToPage(target.ordinal)
+                    } else {
+                        subPagerState.animateScrollToPage(
+                            page = target.ordinal,
+                            animationSpec = ConceptMotion.categoryContentSpring()
+                        )
+                    }
+                }
             },
             itemSpacing = 18.dp,
             fontSize = 13.sp,
             indicatorWidth = 18.dp,
             fillWidth = true,
             scrollable = true,
+            pagerProgressProvider = {
+                (subPagerState.currentPage + subPagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, subEntries.lastIndex.toFloat())
+            },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
         HorizontalDivider(
@@ -809,55 +828,70 @@ private fun EffectLibraryHost(
             modifier = Modifier.padding(horizontal = 16.dp)
         )
 
-        // L2 子分类内容区（纯水平整幅无缝推滑，全程 alpha = 1f 零离屏 FBO、零文字重影与叠透）
-        val reducedMotion = LocalReducedMotionEnabled.current
-        AnimatedContent(
-            targetState = selectedSub,
-            transitionSpec = {
-                soundCenterZeroFboSlideTransition(
-                    direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1,
-                    reducedMotion = reducedMotion
-                )
-            },
+        // L2 子分类内容区（嵌套 HorizontalPager：二级 5 栏 1:1 跟手 + CONSOLE_PRECISION 精密阻尼微收束，首末栏超滑无缝移交外层三栏）
+        HorizontalPager(
+            state = subPagerState,
+            beyondBoundsPageCount = 0,
+            pageSpacing = 10.dp,
+            key = { idx -> subEntries.getOrElse(idx) { EffectLibrarySubTab.FEATURED }.key },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clipToBounds(),
-            label = "soundLibrarySubCategoryTransition"
-        ) { activeSub ->
-            when (activeSub) {
-                EffectLibrarySubTab.FEATURED -> FeaturedEffectsList(
-                    state = state,
-                    columns = columns,
-                    onJumpToAcoustic = onJumpToAcoustic,
-                    onSeeAllCommunity = { onSelectSub(EffectLibrarySubTab.COMMUNITY) }
-                )
-                EffectLibrarySubTab.STYLES -> BuiltinStylesList(
-                    state = state,
-                    columns = columns,
-                    onJumpToAcoustic = onJumpToAcoustic
-                )
-                EffectLibrarySubTab.COMMUNITY -> CommunityEffectsList(
-                    state = state,
-                    columns = columns,
-                    selectedTag = selectedCommunityTag,
-                    onSelectTag = onSelectCommunityTag,
-                    onJumpToAcoustic = onJumpToAcoustic
-                )
-                EffectLibrarySubTab.EARPHONES -> EarphoneEffectsHost(
-                    state = state,
-                    columns = columns,
-                    selectedBrandId = selectedEarphoneBrandId,
-                    onSelectBrandId = onSelectEarphoneBrandId,
-                    onJumpToAcoustic = onJumpToAcoustic
-                )
-                EffectLibrarySubTab.MINE -> MyEffectsList(
-                    state = state,
-                    columns = columns,
-                    onCreateCustomEffect = onJumpToEq,
-                    onEditCustomEffect = onJumpToEq,
-                    onJumpToAcoustic = onJumpToAcoustic
-                )
+                .clipToBounds()
+        ) { pageIdx ->
+            val activeSub = subEntries.getOrElse(pageIdx) { EffectLibrarySubTab.FEATURED }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .conceptPagerPageMotion(
+                        pagerState = subPagerState,
+                        page = pageIdx,
+                        style = ConceptPagerMotionStyle.CONSOLE_PRECISION,
+                        reducedMotion = reducedMotion
+                    )
+            ) {
+                when (activeSub) {
+                    EffectLibrarySubTab.FEATURED -> FeaturedEffectsList(
+                        state = state,
+                        columns = columns,
+                        onJumpToAcoustic = onJumpToAcoustic,
+                        onSeeAllCommunity = {
+                            onSelectSub(EffectLibrarySubTab.COMMUNITY)
+                            subScope.launch {
+                                subPagerState.animateScrollToPage(
+                                    page = EffectLibrarySubTab.COMMUNITY.ordinal,
+                                    animationSpec = ConceptMotion.categoryContentSpring()
+                                )
+                            }
+                        }
+                    )
+                    EffectLibrarySubTab.STYLES -> BuiltinStylesList(
+                        state = state,
+                        columns = columns,
+                        onJumpToAcoustic = onJumpToAcoustic
+                    )
+                    EffectLibrarySubTab.COMMUNITY -> CommunityEffectsList(
+                        state = state,
+                        columns = columns,
+                        selectedTag = selectedCommunityTag,
+                        onSelectTag = onSelectCommunityTag,
+                        onJumpToAcoustic = onJumpToAcoustic
+                    )
+                    EffectLibrarySubTab.EARPHONES -> EarphoneEffectsHost(
+                        state = state,
+                        columns = columns,
+                        selectedBrandId = selectedEarphoneBrandId,
+                        onSelectBrandId = onSelectEarphoneBrandId,
+                        onJumpToAcoustic = onJumpToAcoustic
+                    )
+                    EffectLibrarySubTab.MINE -> MyEffectsList(
+                        state = state,
+                        columns = columns,
+                        onCreateCustomEffect = onJumpToEq,
+                        onEditCustomEffect = onJumpToEq,
+                        onJumpToAcoustic = onJumpToAcoustic
+                    )
+                }
             }
         }
     }

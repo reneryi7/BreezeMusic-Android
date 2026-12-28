@@ -389,7 +389,13 @@ fun RadioScreen(
             LaunchedEffect(selectedCategory) {
                 if (selectedCategory != prevObservedCategory) {
                     prevObservedCategory = selectedCategory
-                    if (showAllStationsGrid && radioListState.firstVisibleItemIndex > 1) {
+                    if (
+                        showAllStationsGrid &&
+                        (
+                            radioListState.firstVisibleItemIndex > 1 ||
+                                (radioListState.firstVisibleItemIndex == 1 && radioListState.firstVisibleItemScrollOffset > 0)
+                            )
+                    ) {
                         radioListState.animateScrollToItem(index = 1)
                     }
                 }
@@ -680,7 +686,8 @@ fun RadioScreen(
                             itemSpacing = 24.dp,
                             fontSize = 14.sp,
                             indicatorWidth = 18.dp,
-                            scrollable = true
+                            scrollable = true,
+                            swipePreviewOffsetProvider = { radioL2SwipeController.swipePreviewDelta() }
                         )
                         HorizontalDivider(
                             thickness = 0.5.dp,

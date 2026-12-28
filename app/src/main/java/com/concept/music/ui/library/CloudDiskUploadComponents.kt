@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,9 @@ import com.concept.music.data.model.CloudUploadTaskItem
 import com.concept.music.data.model.LocalAudioQualityTier
 import com.concept.music.data.model.LocalAudioTrack
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.ConceptMultiSelectCheckboxIcon
+import com.concept.music.ui.components.conceptDragRangeSelectHost
+import com.concept.music.ui.components.rememberConceptDragRangeSelectState
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.*
 import java.util.Locale
@@ -503,7 +507,7 @@ internal fun LocalTracksCloudUploadPickerSheet(
                                     text = if (selectedTracks.isNotEmpty()) {
                                         "已选 ${selectedTracks.size} 首 · ${CloudDiskQueryEngine.formatBytes(selectedBytes)}"
                                     } else {
-                                        "共 ${localTracks.size} 首本地曲目 · 勾选后点击底部确认上传"
+                                        "共 ${localTracks.size} 首本地曲目 · 点击或沿左侧滑动连选"
                                     },
                                     fontSize = 11.5.sp,
                                     color = if (selectedTracks.isNotEmpty()) cyanAccent else subText
@@ -560,11 +564,30 @@ internal fun LocalTracksCloudUploadPickerSheet(
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
-                    // 无框沉浸式本地曲目勾选列表（权重自适应填满中间区域，不挤出底部确认栏）
+                    // 无框沉浸式本地曲目勾选列表（支持沿左侧勾选列滑动连选，权重自适应填满中间区域，不挤出底部确认栏）
+                    val pickerListState = rememberLazyListState()
+                    val pickerDragSelectState = rememberConceptDragRangeSelectState()
+                    val filteredTrackKeys = remember(filteredTracks) { filteredTracks.map { it.id } }
                     LazyColumn(
+                        state = pickerListState,
+                        userScrollEnabled = !pickerDragSelectState.isDragSelecting,
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .conceptDragRangeSelectHost(
+                                state = pickerDragSelectState,
+                                listState = pickerListState,
+                                enabled = filteredTrackKeys.isNotEmpty(),
+                                isMultiSelectMode = true,
+                                orderedKeys = filteredTrackKeys,
+                                selectedKeys = selectedIds,
+                                onSelectionChange = { selectedIds = it },
+                                itemInfoToDataIndex = { info ->
+                                    if (info.contentType == "upload_pick_row") {
+                                        (info.key as? String)?.substringAfterLast('_')?.toIntOrNull() ?: -1
+                                    } else -1
+                                }
+                            ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -586,7 +609,8 @@ internal fun LocalTracksCloudUploadPickerSheet(
                         } else {
                             itemsIndexed(
                                 items = filteredTracks,
-                                key = { idx, track -> "upload_pick_${track.id}_$idx" }
+                                key = { idx, track -> "upload_pick_${track.id}_$idx" },
+                                contentType = { _, _ -> "upload_pick_row" }
                             ) { _, track ->
                                 val isSelected = track.id in selectedIds
                                 val badgeTint = when (track.qualityTier) {
@@ -612,10 +636,10 @@ internal fun LocalTracksCloudUploadPickerSheet(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                        contentDescription = if (isSelected) "已选" else "未选",
-                                        tint = if (isSelected) cyanAccent else subText.copy(alpha = 0.55f),
+                                    ConceptMultiSelectCheckboxIcon(
+                                        selected = isSelected,
+                                        accentColor = cyanAccent,
+                                        unselectedTint = subText.copy(alpha = 0.55f),
                                         modifier = Modifier.size(21.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))

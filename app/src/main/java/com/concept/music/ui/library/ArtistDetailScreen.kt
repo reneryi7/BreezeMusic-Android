@@ -1,11 +1,14 @@
 package com.concept.music.ui.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +52,8 @@ import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptCategoryTabItem
 import com.concept.music.ui.theme.ConceptCoralAccent
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
+import com.concept.music.ui.theme.ConceptMotion
+import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptPrimaryDark
 import com.concept.music.ui.theme.ConceptSlidingCategoryTabs
@@ -60,7 +65,7 @@ import com.concept.music.ui.theme.LocalReducedMotionEnabled
 import com.concept.music.ui.theme.categoryL2SwipeHost
 import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
-import com.concept.music.ui.theme.horizontalCategorySwipe
+import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberCategoryL2SwipeController
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
 import com.concept.music.ui.theme.rememberConceptBackdropState
@@ -71,6 +76,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -119,6 +125,7 @@ private data class ArtistPageSessionSnapshot(
 
 private val artistPageSessionCache = com.concept.music.util.BoundedLruCache<String, ArtistPageSessionSnapshot>(20)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ArtistDetailScreen(
     artistId: String,
@@ -796,6 +803,34 @@ fun ArtistDetailScreen(
                             }
                         }
 
+                        val twoPanePagerScope = rememberCoroutineScope()
+                        val twoPanePagerState = rememberPagerState(
+                            initialPage = selectedTab.coerceIn(0, 2),
+                            pageCount = { 3 }
+                        )
+                        LaunchedEffect(selectedTab) {
+                            val target = selectedTab.coerceIn(0, 2)
+                            if (twoPanePagerState.currentPage != target && !twoPanePagerState.isScrollInProgress) {
+                                if (artistReducedMotion) {
+                                    twoPanePagerState.scrollToPage(target)
+                                } else {
+                                    twoPanePagerState.animateScrollToPage(
+                                        page = target,
+                                        animationSpec = ConceptMotion.categoryContentSpring()
+                                    )
+                                }
+                            }
+                        }
+                        LaunchedEffect(twoPanePagerState) {
+                            snapshotFlow { twoPanePagerState.settledPage }
+                                .distinctUntilChanged()
+                                .collect { settled ->
+                                    if (settled != selectedTab) {
+                                        selectedTab = settled
+                                    }
+                                }
+                        }
+
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -803,11 +838,28 @@ fun ArtistDetailScreen(
                         ) {
                             ConceptSlidingCategoryTabs(
                                 tabs = artistTabItems,
-                                selectedKey = selectedTab.toString(),
-                                onSelectTab = { keyStr -> selectedTab = keyStr.toIntOrNull() ?: 0 },
+                                selectedKey = twoPanePagerState.targetPage.toString(),
+                                onSelectTab = { keyStr ->
+                                    val target = (keyStr.toIntOrNull() ?: 0).coerceIn(0, 2)
+                                    selectedTab = target
+                                    twoPanePagerScope.launch {
+                                        if (artistReducedMotion) {
+                                            twoPanePagerState.scrollToPage(target)
+                                        } else {
+                                            twoPanePagerState.animateScrollToPage(
+                                                page = target,
+                                                animationSpec = ConceptMotion.categoryContentSpring()
+                                            )
+                                        }
+                                    }
+                                },
                                 itemSpacing = 28.dp,
                                 fontSize = 15.sp,
                                 indicatorWidth = 22.dp,
+                                pagerProgressProvider = {
+                                    (twoPanePagerState.currentPage + twoPanePagerState.currentPageOffsetFraction)
+                                        .coerceIn(0f, 2f)
+                                },
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                             )
                             HorizontalDivider(
@@ -815,22 +867,26 @@ fun ArtistDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                             )
 
-                            Box(
+                            HorizontalPager(
+                                state = twoPanePagerState,
+                                beyondBoundsPageCount = 1,
+                                pageSpacing = 12.dp,
+                                key = { it },
                                 modifier = Modifier
                                     .weight(1f)
                                     .clipToBounds()
-                            ) {
+                            ) { pageIdx ->
+                                val pageListState = if (pageIdx == 0) listState else rememberLazyListState()
                                 LazyColumn(
-                                    state = listState,
+                                    state = pageListState,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .horizontalCategorySwipe(
-                                            currentIndex = selectedTab,
-                                            itemCount = 3,
-                                            enableSwitchSoftBlur = false,
-                                            onSelectIndex = { selectedTab = it }
-                                        )
-                                        .then(artistTabContentAnimMod),
+                                        .conceptPagerPageMotion(
+                                            pagerState = twoPanePagerState,
+                                            page = pageIdx,
+                                            style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                                            reducedMotion = artistReducedMotion
+                                        ),
                                     contentPadding = PaddingValues(bottom = 112.dp)
                                 ) {
                                     if (loading && songs.isEmpty() && albums.isEmpty()) {
@@ -844,7 +900,7 @@ fun ArtistDetailScreen(
                                         }
                                     }
 
-                                    when (selectedTab) {
+                                    when (pageIdx) {
                                         0 -> {
                                             item(key = "artist_songs_toolbar", contentType = "artist_songs_toolbar") {
                                                 ArtistSongsToolbarSection(
@@ -1111,7 +1167,8 @@ fun ArtistDetailScreen(
                                         onSelectTab = { keyStr -> selectedTab = keyStr.toIntOrNull() ?: 0 },
                                         itemSpacing = 28.dp,
                                         fontSize = 15.sp,
-                                        indicatorWidth = 22.dp
+                                        indicatorWidth = 22.dp,
+                                        swipePreviewOffsetProvider = { artistL2SwipeController.swipePreviewDelta() }
                                     )
                                     HorizontalDivider(
                                         thickness = 0.5.dp,
