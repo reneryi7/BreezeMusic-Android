@@ -46,6 +46,11 @@
 # Keep Media3 FFmpeg audio extension renderer instantiated via reflection by DefaultRenderersFactory
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 
+# Keep user-space USB DAC JNI native bridge methods (loaded lazily on phone/tablet when USB DAC exclusive is active)
+-keep class com.concept.music.service.usb.UsbDacNativeBridge {
+    native <methods>;
+}
+
 # Keep Media3 1.3.1 legacy MediaSessionCompat bridge for session extras & initial RATING_HEART sync (native in Media3 1.4+)
 -keepclassmembers class androidx.media3.session.MediaSession {
     android.support.v4.media.session.MediaSessionCompat getSessionCompat();

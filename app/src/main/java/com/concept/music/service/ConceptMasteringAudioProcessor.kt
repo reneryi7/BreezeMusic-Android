@@ -314,7 +314,13 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
             suppressNextAntiPopFade = false
 
             val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
-            if (isTelemetryPrimary && latestAntiPop != lastSeenAntiPopVersion) {
+            if (AudioEffectManager.usbExclusiveHardwareBypass) {
+                // USB 独占硬件直通时改由 DAC 硬件静音门控防爆音，跳过软件防爆音乘算确保第 1 帧起 100% Bit-Perfect
+                lastSeenAntiPopVersion = latestAntiPop
+                pendingAntiPopDurationMs = 0
+                antiPopRampPos = 0
+                antiPopRampTotal = 0
+            } else if (isTelemetryPrimary && latestAntiPop != lastSeenAntiPopVersion) {
                 lastSeenAntiPopVersion = latestAntiPop
                 pendingAntiPopDurationMs = AudioEffectManager.pendingAntiPopFadeInDurationMs.coerceIn(40, 120)
                 antiPopRampPos = 0
@@ -403,6 +409,13 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
     internal fun consumePendingAntiPopFadeIfNeeded(sampleRate: Int) {
         val latestAntiPop = AudioEffectManager.antiPopFadeInVersion.get()
+        if (AudioEffectManager.usbExclusiveHardwareBypass) {
+            lastSeenAntiPopVersion = latestAntiPop
+            pendingAntiPopDurationMs = 0
+            antiPopRampPos = 0
+            antiPopRampTotal = 0
+            return
+        }
         if (latestAntiPop != lastSeenAntiPopVersion) {
             lastSeenAntiPopVersion = latestAntiPop
             if (isTelemetryPrimary && !suppressNextAntiPopFade && activeCrossfadeMode != XFADE_IN) {

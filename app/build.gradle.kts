@@ -15,16 +15,31 @@ val keystoreProps = Properties().apply {
 android {
     namespace = "com.concept.music"
     compileSdk = 34
+    ndkVersion = "26.3.11579264"
 
     defaultConfig {
         applicationId = "com.concept.music"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "1.8.0"
+        versionCode = 30
+        versionName = "1.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rHK", "zh-rTW", "en")
+
+        externalNativeBuild {
+            cmake {
+                cppFlags("-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden")
+                arguments("-DANDROID_STL=c++_static")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     // 手机版 (phone)、平板版 (tablet) 与车机版 (car) 签名配置：
@@ -262,6 +277,12 @@ android {
 }
 
 androidComponents {
+    // 车机独立版（car flavor，含 Debug 与 Release）物理剔除用户态 USB DAC 原生驱动库，保证 APK 零残留、零体积增长
+    onVariants(selector().withFlavor("device" to "car")) { variant ->
+        variant.packaging.jniLibs.excludes.add("**/libbreeze_usbdac.so")
+        variant.packaging.jniLibs.excludes.add("lib/*/libbreeze_usbdac.so")
+    }
+
     onVariants(selector().withBuildType("release")) { variant ->
         val isCarFlavor = variant.productFlavors.any { it.second == "car" }
         val jniExcludes = variant.packaging.jniLibs.excludes

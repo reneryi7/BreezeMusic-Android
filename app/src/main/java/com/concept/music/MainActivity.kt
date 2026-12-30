@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val refreshRateHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var usbHardwareVolumeToast: android.widget.Toast? = null
     private var isPointerDownForRefresh: Boolean = false
     private var hasInteractionBoostForRefresh: Boolean = false
     private var isPowerSaveModeCached: Boolean = false
@@ -473,6 +474,42 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (com.concept.music.service.PlaybackService.handleHeadsetKeyEvent(applicationContext, event)) {
             return true
+        }
+        // 用户态 USB DAC 硬件独占生效且 DAC 支持硬件音量（非 0 dB 满幅锁定）时，
+        // 将手机物理音量键平滑路由至 DAC 硬件 Feature Unit 音量控制；常规听歌态 0 拦截
+        if (!BuildConfig.IS_CAR_FLAVOR &&
+            (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            val usbState = com.concept.music.service.UsbExclusiveAudioManager.state.value
+            if (usbState.isUserSpaceHardwareExclusiveActive &&
+                usbState.hardwareVolumeSupported &&
+                !usbState.volumeFixedFullScale
+            ) {
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    val delta = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 0.05f else -0.05f
+                    val result = com.concept.music.service.UsbExclusiveAudioManager.adjustHardwareVolumeByStep(delta)
+                    if (result != null) {
+                        val (pct, dbLabel) = result
+                        val pctInt = (pct * 100f).toInt().coerceIn(0, 100)
+                        val isEn = com.concept.music.util.AppLanguageManager.isEnglishUiNow
+                        val msg = if (isEn) {
+                            "USB DAC Volume $pctInt% ($dbLabel)"
+                        } else {
+                            "USB DAC 硬件音量 $pctInt% ($dbLabel)"
+                        }
+                        runCatching {
+                            usbHardwareVolumeToast?.cancel()
+                            usbHardwareVolumeToast = android.widget.Toast.makeText(
+                                applicationContext,
+                                msg,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).also { it.show() }
+                        }
+                    }
+                }
+                return true
+            }
         }
         if (event.action == android.view.KeyEvent.ACTION_DOWN) {
             boostHighRefreshForInteraction(com.concept.music.ui.theme.DisplayRefreshRateVoting.INTERACTION_HOLD_MS)

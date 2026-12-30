@@ -24,6 +24,7 @@ import com.concept.music.data.kugou.AccountProfile
 import com.concept.music.data.model.*
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
@@ -71,8 +72,20 @@ internal fun UnifiedProfileAndGradeCard(
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = cardColor,
-        shadowElevation = if (isDark) 0.dp else 5.dp,
-        modifier = Modifier.fillMaxWidth()
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (!isDark) {
+                    Modifier.conceptSoftPopupShadow(
+                        cornerRadius = 26.dp,
+                        isDark = false,
+                        ambientAlphaMultiplier = 0.72f
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(
             modifier = Modifier

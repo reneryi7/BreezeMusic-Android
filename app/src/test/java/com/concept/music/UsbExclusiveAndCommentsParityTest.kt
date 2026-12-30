@@ -362,4 +362,302 @@ class UsbExclusiveAndCommentsParityTest {
         assertEquals(4, phoneHeadset!!.targetSectionIndex)
         assertEquals(3, carHeadset!!.targetSectionIndex)
     }
+
+    @Test
+    fun testUac2Dtc480DescriptorParsingClockRangeAltSelectionAndBitExactPacking() {
+        // 构造真实 DUNU DTC 480 / CS43198 双芯片风格 UAC2 原始描述符字节流：
+        // Device(18B) + Config(9B) + AC Interface(0, UAC2=0x20) + Clock Source(0x0A, ID=0x29, R/W)
+        // + Input Terminal(0x02, ID=0x01, USB=0x0101, Clock=0x29)
+        // + Feature Unit(0x06, ID=0x02, Src=0x01, Master+Ch1+Ch2 Mute/Vol R/W, 无 bControlSize)
+        // + Output Terminal(0x03, ID=0x03, Headphone=0x0302, Src=0x02, Clock=0x29)
+        // + AS Interface(1, Alt 0) + AS Alt 1 (16-bit 2B, Async ISO OUT + Feedback IN 4B)
+        // + AS Alt 2 (24-bit in 32-bit 4B subslot, Async ISO OUT + Feedback IN 4B)
+        val raw = java.io.ByteArrayOutputStream().apply {
+            // Device Descriptor (18 bytes)
+            write(byteArrayOf(18, 0x01, 0x00, 0x02, 0xEF.toByte(), 0x02, 0x01, 64, 0x34, 0x12, 0x78, 0x56, 0x00, 0x01, 1, 2, 3, 1))
+            // Config Descriptor (9 bytes)
+            write(byteArrayOf(9, 0x02, 0x00, 0x01, 2, 1, 0, 0x80.toByte(), 50))
+            // AC Interface (intf=0, alt=0, class=1, sub=1, proto=0x20 UAC2)
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0))
+            // CS_AC Clock Source (len=8, 0x24, 0x0A, bClockID=0x29, bmAttr=0x03 prog, bmControls=0x07 freq RW + valid RO)
+            write(byteArrayOf(8, 0x24, 0x0A, 0x29, 0x03, 0x07, 0x00, 0x00))
+            // CS_AC Input Terminal (len=17, 0x24, 0x02, id=1, type=0x0101, assoc=0, cSource=0x29, nrCh=2, ...)
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x29, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
+            // CS_AC Feature Unit UAC2 (len=18 = 6 + 3*4, 0x24, 0x06, id=2, src=1, bmaControls[0..2]=0x0F (Mute+Vol RW), iFeature=0)
+            write(byteArrayOf(
+                18, 0x24, 0x06, 2, 1,
+                0x0F, 0, 0, 0,
+                0x0F, 0, 0, 0,
+                0x0F, 0, 0, 0,
+                0
+            ))
+            // CS_AC Output Terminal (len=12, 0x24, 0x03, id=3, type=0x0302 Headphone, assoc=0, src=2, cSource=0x29, ...)
+            write(byteArrayOf(12, 0x24, 0x03, 3, 0x02, 0x03, 0, 2, 0x29, 0, 0, 0))
+            // AS Interface intf=1 alt=0
+            write(byteArrayOf(9, 0x04, 1, 0, 0, 0x01, 0x02, 0x20, 0))
+            // AS Interface intf=1 alt=1 (16-bit 2B subslot)
+            write(byteArrayOf(9, 0x04, 1, 1, 2, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0)) // AS_GENERAL PCM 2ch
+            write(byteArrayOf(6, 0x24, 0x02, 1, 2, 16)) // FORMAT_TYPE_I subslot=2, bits=16
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x00, 0x02, 1)) // EP 0x01 OUT Async ISO, maxPkt=512, bInterval=1
+            write(byteArrayOf(7, 0x05, 0x81.toByte(), 0x11, 0x04, 0x00, 4)) // EP 0x81 IN Feedback ISO, maxPkt=4
+            // AS Interface intf=1 alt=2 (24-bit in 32-bit 4B subslot)
+            write(byteArrayOf(9, 0x04, 1, 2, 2, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 4, 24)) // FORMAT_TYPE_I subslot=4, bits=24
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x00, 0x04, 1)) // EP 0x01 OUT Async ISO, maxPkt=1024, bInterval=1
+            write(byteArrayOf(7, 0x05, 0x81.toByte(), 0x11, 0x04, 0x00, 4)) // EP 0x81 IN Feedback ISO, maxPkt=4
+        }.toByteArray()
+
+        val parsed = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(raw)
+        assertTrue("UAC2 描述符解析应有效", parsed.isValid)
+        assertEquals(2, parsed.uacVersion)
+        assertEquals(0, parsed.acInterface)
+        assertEquals(0x29, parsed.clockSourceId)
+        assertTrue(parsed.clockFreqWritable)
+        assertEquals(2, parsed.featureUnitId)
+        assertTrue(parsed.hasMasterVolume)
+        assertTrue(parsed.hasChannelVolume)
+        assertTrue(parsed.hasMasterMute)
+        assertTrue(parsed.descriptorIndicatesHighSpeed)
+        assertEquals(2, parsed.outAltSettings.size)
+
+        // 24-bit Float (FFmpeg 24-bit FLAC 解码输出) 应精确选中 Alt 2 (24-bit / 4B subslot) 绝不降位深到 16-bit
+        val best24 = com.concept.music.service.usb.UacDescriptorModel.selectBestAltSetting(
+            device = parsed,
+            sampleRateHz = 96_000,
+            nativeEncoding = com.concept.music.service.usb.UsbDacNativeBridge.ENC_PCM_FLOAT,
+            inputChannels = 2,
+            isHighSpeed = true
+        )
+        assertNotNull(best24)
+        assertEquals(2, best24!!.altSetting)
+        assertEquals(24, best24.bitResolution)
+        assertEquals(4, best24.subslotSize)
+        assertEquals(0x81, best24.epFeedbackAddress)
+
+        // 16-bit 44.1kHz 优先选中 16-bit 2B 节省总线带宽
+        val best16 = com.concept.music.service.usb.UacDescriptorModel.selectBestAltSetting(
+            device = parsed,
+            sampleRateHz = 44_100,
+            nativeEncoding = com.concept.music.service.usb.UsbDacNativeBridge.ENC_PCM_16,
+            inputChannels = 2,
+            isHighSpeed = true
+        )
+        assertNotNull(best16)
+        assertEquals(1, best16!!.altSetting)
+        assertEquals(16, best16.bitResolution)
+
+        // UAC2 Layout 3 CS_SAM_FREQ_CONTROL RANGE 解析校验（离散 44.1/48/96/192/384 kHz）
+        fun le32(v: Int): ByteArray = byteArrayOf(
+            (v and 0xFF).toByte(),
+            ((v ushr 8) and 0xFF).toByte(),
+            ((v ushr 16) and 0xFF).toByte(),
+            ((v ushr 24) and 0xFF).toByte()
+        )
+        val rangeResp = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(5, 0)) // wNumSubRanges = 5
+            listOf(44_100, 48_000, 96_000, 192_000, 384_000).forEach { r ->
+                write(le32(r)); write(le32(r)); write(le32(0))
+            }
+        }.toByteArray()
+        val rates = com.concept.music.service.usb.UacDescriptorModel.parseUac2SampleRateRange(rangeResp)
+        assertEquals(listOf(44_100, 48_000, 96_000, 192_000, 384_000), rates)
+
+        // FFmpeg 24-bit Float → Int24 无损往返校验与 4B MSB-aligned 打包校验
+        val testSamples24 = intArrayOf(-8_388_608, -1_234_567, -1, 0, 1, 4_194_304, 8_388_607)
+        for (s24 in testSamples24) {
+            val asFloat = (s24.toDouble() / 8_388_608.0).toFloat()
+            val recovered = com.concept.music.service.usb.UacDescriptorModel.packFloatSampleToInt24(asFloat)
+            assertEquals("24-bit 整数经 Float 往返必须 100% 比特精确无损", s24, recovered)
+        }
+        val packed4 = com.concept.music.service.usb.UacDescriptorModel.packInt24ToSubslotBytes(0x123456, 4)
+        assertArrayEquals(byteArrayOf(0x00, 0x56, 0x34, 0x12), packed4)
+        val packed3 = com.concept.music.service.usb.UacDescriptorModel.packInt24ToSubslotBytes(0x123456, 3)
+        assertArrayEquals(byteArrayOf(0x56, 0x34, 0x12), packed3)
+    }
+
+    @Test
+    fun testUac1ParsingHardwareVolumeAntiBlastAsyncFeedbackAndMonotonicClock() {
+        // 1. UAC1 原始描述符解析（含 bControlSize=1 与 3 字节 LE 采样率表）
+        val rawUac1 = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(9, 0x02, 0x64, 0x00, 2, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0)) // AC UAC1
+            write(byteArrayOf(12, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0, 0, 0)) // Input Terminal
+            write(byteArrayOf(10, 0x24, 0x06, 2, 1, 1, 0x03, 0x02, 0x02, 0)) // UAC1 FU (bControlSize=1, Master Mute+Vol)
+            write(byteArrayOf(9, 0x24, 0x03, 3, 0x02, 0x03, 0, 2, 0)) // Output Terminal
+            write(byteArrayOf(9, 0x04, 1, 1, 1, 0x01, 0x02, 0x00, 0)) // AS Alt 1
+            write(byteArrayOf(7, 0x24, 0x01, 1, 1, 0x01, 0x00)) // AS_GENERAL PCM
+            // FORMAT_TYPE_I: ch=2, subslot=3, bits=24, bSamFreqType=2 (44100=0x00AC44, 96000=0x017700)
+            write(byteArrayOf(14, 0x24, 0x02, 1, 2, 3, 24, 2, 0x44, 0xAC.toByte(), 0x00, 0x00, 0x77, 0x01))
+            write(byteArrayOf(9, 0x05, 0x01, 0x09, 0x48, 0x02, 1, 0, 0)) // EP 0x01 OUT Adaptive ISO, maxPkt=584
+            write(byteArrayOf(7, 0x25, 0x01, 0x01, 0, 0, 0)) // CS_EP sampling freq ctrl
+        }.toByteArray()
+
+        val uac1 = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawUac1)
+        assertTrue(uac1.isValid)
+        assertEquals(1, uac1.uacVersion)
+        assertEquals(2, uac1.featureUnitId)
+        assertTrue(uac1.hasMasterVolume && uac1.hasMasterMute)
+        assertEquals(listOf(44_100, 96_000), uac1.outAltSettings.first().uac1SampleRates)
+        assertTrue(uac1.outAltSettings.first().uac1HasSamFreqCtrl)
+
+        // 2. 防炸耳首次接管初始硬件音量上限（-12 dB）与 0 dB 满幅直出锁定校验
+        val minDb256 = -64 * 256
+        val maxDb256 = 0
+        val resDb256 = 128 // 0.5 dB step
+        val safeInitAtMaxSys = com.concept.music.service.usb.UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
+            systemVolumeFraction = 1.0f,
+            minUnit256Db = minDb256,
+            maxUnit256Db = maxDb256,
+            resUnit256Db = resDb256,
+            fixedFullScale = false
+        )
+        assertTrue(
+            "未开启满幅锁定时，即使手机系统媒体音量 100%，首次接管硬件音量必须被钳制在 <= -12 dB 防炸耳",
+            safeInitAtMaxSys <= -12 * 256
+        )
+        val fullScaleLocked = com.concept.music.service.usb.UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
+            systemVolumeFraction = 0.2f,
+            minUnit256Db = minDb256,
+            maxUnit256Db = maxDb256,
+            resUnit256Db = resDb256,
+            fixedFullScale = true
+        )
+        assertEquals("开启 0 dB 满幅直出锁定时应精确输出 0 dB", 0, fullScaleLocked)
+        assertEquals("-18.0 dB", com.concept.music.service.usb.UacDescriptorModel.formatUnit256DbLabel(-18 * 256))
+
+        // 3. 异步反馈端点 16.16 (HS) 与 10.14 (FS) 解析及 ±2% 异常值钳位校验
+        // 96000 Hz / 8000 uframe/s = 12.000 samples/uframe -> 16.16 = 0x000C0000
+        val validHsFb = byteArrayOf(0x00, 0x00, 0x0C, 0x00)
+        assertEquals(0x000C0000, com.concept.music.service.usb.UacDescriptorModel.parseAsyncFeedbackRateFp(validHsFb, true, 96_000, 1))
+        // 异常偏移 +10% (13.2 samples/uframe) 必须被拒绝
+        val badHsFb = byteArrayOf(0x33, 0x33, 0x0D, 0x00)
+        assertNull(com.concept.music.service.usb.UacDescriptorModel.parseAsyncFeedbackRateFp(badHsFb, true, 96_000, 1))
+        // Full-Speed 44.1kHz -> 44.1 frames/ms in 10.14 = round(44.1 * 16384) = 722534 = 0x0B0666
+        val validFsFb = byteArrayOf(0x66, 0x06, 0x0B)
+        val parsedFs = com.concept.music.service.usb.UacDescriptorModel.parseAsyncFeedbackRateFp(validFsFb, false, 44_100, 1)
+        assertNotNull("Full-Speed 10.14 有效反馈应解析成功", parsedFs)
+
+        // 4. UsbRoutingAudioSink 单调硬件时钟校验（绝不倒退引发 UnexpectedDiscontinuityException）
+        val p1 = com.concept.music.service.usb.UsbRoutingAudioSink.computeMonotonicUsbPositionUs(
+            startPresentationTimeUs = 1_000_000L,
+            framesCompleted = 96_000L,
+            sampleRateHz = 96_000,
+            previousPositionUs = 1_000_000L
+        )
+        assertEquals(2_000_000L, p1)
+        val p2 = com.concept.music.service.usb.UsbRoutingAudioSink.computeMonotonicUsbPositionUs(
+            startPresentationTimeUs = 1_000_000L,
+            framesCompleted = 90_000L, // 异常倒退帧输入
+            sampleRateHz = 96_000,
+            previousPositionUs = p1
+        )
+        assertEquals("硬件时钟必须严格单调不倒退", p1, p2)
+
+        // 5. 顶栏硬件独占胶囊与待授权文案校验
+        val hwCapsule = UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(
+            UsbExclusiveAudioState(
+                activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+                uacVersionLabel = "UAC 2.0",
+                negotiatedSampleRateHz = 192_000
+            ),
+            isEnglish = false
+        )
+        assertEquals("USB 硬件独占 · 192kHz", hwCapsule)
+        val waitAuthCapsule = UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(
+            UsbExclusiveAudioState(
+                isSupportedOnFlavor = true,
+                isPreferenceEnabled = true,
+                engineMode = com.concept.music.service.usb.UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE,
+                connectedUsbDevice = UsbDacDeviceSnapshot(1, "DTC 480", 11),
+                permissionState = com.concept.music.service.usb.UsbPermissionState.WAITING_PERMISSION
+            ),
+            isEnglish = false
+        )
+        assertEquals("待授权 USB", waitAuthCapsule)
+        val carIsolatedCapsule = UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(
+            UsbExclusiveAudioState(
+                isSupportedOnFlavor = false,
+                isPreferenceEnabled = true,
+                engineMode = com.concept.music.service.usb.UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE,
+                connectedUsbDevice = UsbDacDeviceSnapshot(1, "DTC 480", 11),
+                permissionState = com.concept.music.service.usb.UsbPermissionState.WAITING_PERMISSION
+            ),
+            isEnglish = false
+        )
+        assertEquals("", carIsolatedCapsule)
+    }
+
+    @Test
+    fun testUsbRouteBBuildGuardrailsFloatOutputAndCarFlavorExclusion() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/build.gradle.kts").exists() }
+
+        val buildGradle = java.io.File(root, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("app/build.gradle.kts 必须配置 NDK 26.3.11579264", buildGradle.contains("ndkVersion = \"26.3.11579264\""))
+        assertTrue("app/build.gradle.kts 必须配置 CMake 3.22.1", buildGradle.contains("version = \"3.22.1\""))
+        assertTrue("car 变体必须在 Gradle 中物理剔除 libbreeze_usbdac.so", buildGradle.contains("**/libbreeze_usbdac.so"))
+
+        val cmakeLists = java.io.File(root, "app/src/main/cpp/CMakeLists.txt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("CMake 必须启用 16KB 页对齐以兼容 Android 15/16/17", cmakeLists.contains("max-page-size=16384"))
+
+        val playbackSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("PlaybackService 必须开启 setEnableFloatOutput(true) 根治 FFmpeg 24-bit 截断", playbackSrc.contains(".setEnableFloatOutput(true)"))
+        assertTrue("PlaybackService 主 Deck 必须接入 UsbRoutingAudioSink", playbackSrc.contains("UsbRoutingAudioSink("))
+
+        val carManifest = java.io.File(root, "app/src/car/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        val phoneManifest = java.io.File(root, "app/src/phone/AndroidManifest.xml").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("phone Manifest 应声明非强制 android.hardware.usb.host", phoneManifest.contains("android.hardware.usb.host"))
+        assertFalse("car Manifest 严禁声明 android.hardware.usb.host", carManifest.contains("android.hardware.usb.host"))
+
+        val quickSheetSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/UsbExclusiveQuickControlSheet.kt").readModuleSourceText(Charsets.UTF_8)
+        val settingsPlaybackSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/settings/sections/SettingsPlaybackControlSection.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("快捷面板必须保留双模式切换与 0 dB 二次确认", quickSheetSrc.contains("UsbModeChoiceTile") && quickSheetSrc.contains("UsbFullScaleVolumeConfirmDialog"))
+        assertTrue("设置页必须保留双模式切换与 0 dB 二次确认", settingsPlaybackSrc.contains("UsbModeChoiceTile") && settingsPlaybackSrc.contains("UsbFullScaleVolumeConfirmDialog"))
+        assertFalse("快捷面板不得违背无边框规范引入 .border(", quickSheetSrc.contains(".border("))
+    }
+
+    @Test
+    fun testUsbStabilityConcurrencyAntiPitchShiftAndTopBarSliceIsolation() {
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/build.gradle.kts").exists() }
+
+        // 1. C++ 原生层必须用 shared_mutex 保护 writePcm/getStats 与 closeDevice/stopStream 并发释放，且不支持的采样率必须返回 -ENOTSUP 防变调
+        val isoH = java.io.File(root, "app/src/main/cpp/usbdac/usb_iso_engine.h").readModuleSourceText(Charsets.UTF_8)
+        val isoCpp = java.io.File(root, "app/src/main/cpp/usbdac/usb_iso_engine.cpp").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("usb_iso_engine.h 必须声明 shared_mutex 保护流缓冲生命周期", isoH.contains("std::shared_mutex streamBufferMutex_"))
+        assertTrue("usb_iso_engine.cpp writePcm/getStats 必须加 shared_lock", isoCpp.contains("std::shared_lock<std::shared_mutex>"))
+        assertTrue("usb_iso_engine.cpp configureStream/stopStream/closeDevice 必须加 unique_lock", isoCpp.contains("std::unique_lock<std::shared_mutex>"))
+        assertTrue("usb_iso_engine.cpp 采样率不匹配时必须返回 -ENOTSUP 回落系统 AudioSink 防变调", isoCpp.contains("DAC does not natively support") && isoCpp.contains("res.status = -ENOTSUP;"))
+
+        // 2. Kotlin 会话层必须用 goAsync() 离主线程处理 USB 广播，且硬件音量采用无阻塞 coalescing 异步下发
+        val hostSessionSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/usb/UsbHostExclusiveSession.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("BroadcastReceiver 必须用 goAsync() 将 USB 打开/关闭移出主线程", hostSessionSrc.contains("goAsync()") && hostSessionSrc.contains("usbEventExecutor.execute"))
+        assertTrue("硬件音量调节必须提供无阻塞最新值合并下发通道", hostSessionSrc.contains("fun setHardwareVolumeNormalizedAsync(") && hostSessionSrc.contains("scheduleVolumeDrain()"))
+
+        // 3. 播放页顶栏切片必须完全屏蔽硬件音量百分比与 underrunCount 变化，确保 120Hz 0 冗余重组
+        val baseState = UsbExclusiveAudioState(
+            isSupportedOnFlavor = true,
+            isPreferenceEnabled = true,
+            activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+            connectedUsbDevice = UsbDacDeviceSnapshot(1, "DTC 480", 11),
+            uacVersionLabel = "UAC 2.0",
+            negotiatedSampleRateHz = 96_000,
+            hardwareVolumeSupported = true,
+            hardwareVolumePercent = 0.45f,
+            hardwareVolumeDbLabel = "-18.0 dB",
+            underrunCount = 0L
+        )
+        val volAndUnderrunChanged = baseState.copy(
+            hardwareVolumePercent = 0.72f,
+            hardwareVolumeDbLabel = "-8.5 dB",
+            underrunCount = 12L
+        )
+        val sliceA = UsbExclusiveAudioManager.buildPlayerTopBarSlice(baseState, isEnglish = false)
+        val sliceB = UsbExclusiveAudioManager.buildPlayerTopBarSlice(volAndUnderrunChanged, isEnglish = false)
+        assertEquals("硬件音量与欠载遥测更新不应改变顶栏切片，确保 0 冗余重组", sliceA, sliceB)
+        assertTrue(sliceA.shouldShowCapsule)
+        assertEquals("USB 硬件独占 · 96kHz", sliceA.capsuleText)
+    }
 }

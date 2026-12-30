@@ -382,9 +382,12 @@ fun LocalAndCloudMusicScreen(
                                         )
                                         Text(
                                             text = if (cloudSelectedKvIds.isNotEmpty() && selectedCloudBytes > 0L) {
-                                                "共 ${CloudDiskQueryEngine.formatBytes(selectedCloudBytes)}"
+                                                com.concept.music.util.breezeText(
+                                                    "共 ${CloudDiskQueryEngine.formatBytes(selectedCloudBytes)}",
+                                                    CloudDiskQueryEngine.formatBytes(selectedCloudBytes)
+                                                )
                                             } else {
-                                                "点击曲目可批量管理"
+                                                com.concept.music.util.breezeText("点击曲目可批量管理", "Tap tracks to manage")
                                             },
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -506,7 +509,7 @@ fun LocalAndCloudMusicScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                            text = "选择音乐文件夹导入",
+                                            text = com.concept.music.util.breezeText("选择音乐文件夹导入", "Import Music Folder"),
                                             icon = Icons.Rounded.CreateNewFolder,
                                             iconTint = cyanAccent,
                                             onClick = {
@@ -514,7 +517,7 @@ fun LocalAndCloudMusicScreen(
                                             }
                                         )
                                         com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                            text = "导入独立歌词目录 (.lrc/.krc)",
+                                            text = com.concept.music.util.breezeText("导入独立歌词目录 (.lrc/.krc)", "Import Lyric Folder"),
                                             icon = Icons.Rounded.Lyrics,
                                             iconTint = ConceptPrimary,
                                             onClick = {
@@ -523,7 +526,7 @@ fun LocalAndCloudMusicScreen(
                                         )
                                         if (localFolders.isNotEmpty()) {
                                             com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                text = "重新扫描全部本地目录",
+                                                text = com.concept.music.util.breezeText("重新扫描全部本地目录", "Rescan All Folders"),
                                                 icon = Icons.Rounded.Refresh,
                                                 onClick = {
                                                     requestAnimatedDismiss {
@@ -542,7 +545,11 @@ fun LocalAndCloudMusicScreen(
                                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                                             )
                                             com.concept.music.ui.components.ConceptPopupMenuItemRow(
-                                                text = if (cloudLoading) "云盘同步中..." else "刷新音乐云盘",
+                                                text = if (cloudLoading) {
+                                                    com.concept.music.util.breezeText("云盘同步中...", "Syncing Cloud...")
+                                                } else {
+                                                    com.concept.music.util.breezeText("刷新音乐云盘", "Refresh Cloud Disk")
+                                                },
                                                 icon = Icons.Rounded.CloudSync,
                                                 iconTint = cyanAccent,
                                                 enabled = !cloudLoading,
@@ -563,6 +570,13 @@ fun LocalAndCloudMusicScreen(
                                         } else {
                                             LocalCloudDefaultTab.LOCAL
                                         }
+                                        val isEnMenu = com.concept.music.util.LocalIsEnglishUi.current
+                                        val curDefaultLabel = if (isEnMenu) {
+                                            if (defaultTab == LocalCloudDefaultTab.LOCAL) "Local" else "Cloud"
+                                        } else defaultTab.label
+                                        val nextDefaultLabel = if (isEnMenu) {
+                                            if (nextDefaultTab == LocalCloudDefaultTab.LOCAL) "Local" else "Cloud"
+                                        } else nextDefaultTab.label
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -579,9 +593,13 @@ fun LocalAndCloudMusicScreen(
                                             Icon(Icons.Rounded.PushPin, contentDescription = null, tint = ConceptCoralAccent, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text("默认显示页：${defaultTab.label}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                                 Text(
-                                                    text = "点击切换为默认打开「${nextDefaultTab.label}」",
+                                                    if (isEnMenu) "Default Tab: $curDefaultLabel" else "默认显示页：$curDefaultLabel",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = if (isEnMenu) "Tap to switch default to $nextDefaultLabel" else "点击切换为默认打开「$nextDefaultLabel」",
                                                     fontSize = 11.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -614,9 +632,17 @@ fun LocalAndCloudMusicScreen(
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text("缺歌词时自动联网匹配", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                                 Text(
-                                                    text = if (onlineLyricFallback) "已开启（优先本地/内嵌歌词）" else "已关闭（仅使用本地歌词）",
+                                                    com.concept.music.util.breezeText("缺歌词时自动联网匹配", "Online Lyric Fallback"),
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = if (onlineLyricFallback) {
+                                                        com.concept.music.util.breezeText("已开启（优先本地/内嵌歌词）", "On (local lyrics preferred)")
+                                                    } else {
+                                                        com.concept.music.util.breezeText("已关闭（仅使用本地歌词）", "Off (local lyrics only)")
+                                                    },
                                                     fontSize = 11.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -662,9 +688,15 @@ fun LocalAndCloudMusicScreen(
                             placeholder = {
                                 Text(
                                     text = if (activeTab == LocalCloudDefaultTab.LOCAL) {
-                                        "搜索本地歌名、歌手、专辑、文件名或目录..."
+                                        com.concept.music.util.breezeText(
+                                            "搜索本地歌名、歌手、专辑、文件名或目录...",
+                                            "Search local tracks, artists, albums, folders..."
+                                        )
                                     } else {
-                                        "搜索云盘歌名、歌手、专辑或格式..."
+                                        com.concept.music.util.breezeText(
+                                            "搜索云盘歌名、歌手、专辑或格式...",
+                                            "Search cloud tracks, artists, albums, formats..."
+                                        )
                                     },
                                     fontSize = 13.sp
                                 )
@@ -862,11 +894,11 @@ private fun LocalCloudSegmentedPillSwitcher(
             .height(pillHeight)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 滑动高亮胶囊底托（1:1 跟随 HorizontalPager 滑动进度）
+            // 滑动高亮胶囊底托（1:1 跟随 HorizontalPager 滑动进度，纯不透明色阶分层零硬件阴影）
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = thumbBg,
-                shadowElevation = if (isDark) 0.dp else 2.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .width(segmentWidth)

@@ -531,7 +531,7 @@ fun HdArtworkPreviewDialog(
                 Surface(
                     shape = cardShape,
                     color = Color(0xFF141B29),
-                    shadowElevation = 28.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .size(previewSide)
                         .graphicsLayer {
@@ -540,6 +540,11 @@ fun HdArtworkPreviewDialog(
                             translationX = panOffsetX
                             translationY = panOffsetY
                         }
+                        .conceptSoftPopupShadow(
+                            cornerRadius = if (category == ArtworkDownloadCategory.ARTIST_AVATAR) 36.dp else 26.dp,
+                            isDark = true,
+                            ambientAlphaMultiplier = 1.0f
+                        )
                         .border(1.dp, Color.White.copy(alpha = 0.16f), cardShape)
                         .pointerInput(Unit) {
                             detectTapGestures(
@@ -642,11 +647,16 @@ fun HdArtworkPreviewDialog(
                     onClick = triggerSaveAction,
                     shape = CircleShape,
                     color = accentColor.copy(alpha = 0.90f),
-                    shadowElevation = 14.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(bottom = 28.dp, end = 28.dp)
                         .size(54.dp)
+                        .conceptSoftPopupShadow(
+                            cornerRadius = 27.dp,
+                            isDark = true,
+                            ambientAlphaMultiplier = 0.85f
+                        )
                         .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -716,7 +726,7 @@ fun HdArtworkPreviewDialog(
                                 enabled = !isSaving && !isUpdatingCover,
                                 shape = RoundedCornerShape(999.dp),
                                 color = Color.White.copy(alpha = 0.14f),
-                                shadowElevation = 8.dp,
+                                shadowElevation = 0.dp,
                                 modifier = Modifier.height(48.dp)
                             ) {
                                 Row(
@@ -755,8 +765,14 @@ fun HdArtworkPreviewDialog(
                             enabled = !isUpdatingCover,
                             shape = RoundedCornerShape(999.dp),
                             color = accentColor.copy(alpha = 0.92f),
-                            shadowElevation = 12.dp,
-                            modifier = Modifier.height(48.dp)
+                            shadowElevation = 0.dp,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .conceptSoftPopupShadow(
+                                    cornerRadius = 24.dp,
+                                    isDark = true,
+                                    ambientAlphaMultiplier = 0.82f
+                                )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 22.dp),
@@ -795,11 +811,16 @@ fun HdArtworkPreviewDialog(
                     onClick = triggerSaveAction,
                     shape = RoundedCornerShape(999.dp),
                     color = accentColor.copy(alpha = 0.88f),
-                    shadowElevation = 12.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 28.dp)
                         .height(48.dp)
+                        .conceptSoftPopupShadow(
+                            cornerRadius = 24.dp,
+                            isDark = true,
+                            ambientAlphaMultiplier = 0.82f
+                        )
                         .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
                 ) {
                     Row(

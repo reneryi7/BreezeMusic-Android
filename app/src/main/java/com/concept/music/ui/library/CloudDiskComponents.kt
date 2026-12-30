@@ -447,8 +447,14 @@ internal fun CloudDiskTabContent(
                         onDismissSortPopup = { showSortPopup = false },
                         onSortClosingChanged = { isSortPopupClosing = it },
                         onSelectSort = { next ->
+                            val changed = next != sortOption
                             sortOption = next
                             showSortPopup = false
+                            if (changed && listState.firstVisibleItemIndex > 0) {
+                                cloudTabScrollScope.launch {
+                                    listState.smoothFastScrollToItem(0)
+                                }
+                            }
                         },
                         onRefresh = {
                             refreshSpin += 1
@@ -796,6 +802,15 @@ internal fun CloudDiskActionToolbar(
     onSelectSort: (CloudDiskSortOption) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
+    val cloudSortLabelForUi: (CloudDiskSortOption) -> String = { opt ->
+        if (!isEn) opt.label else when (opt) {
+            CloudDiskSortOption.LATEST -> "Latest"
+            CloudDiskSortOption.TITLE -> "Title"
+            CloudDiskSortOption.ARTIST -> "Artist"
+            CloudDiskSortOption.FILE_SIZE -> "Size"
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -837,7 +852,7 @@ internal fun CloudDiskActionToolbar(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "多选",
+                            text = com.concept.music.util.breezeText("多选", "Select"),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -851,7 +866,7 @@ internal fun CloudDiskActionToolbar(
             Box {
                 LocalFilterAnchorButton(
                     icon = Icons.Rounded.SwapVert,
-                    label = sortOption.label,
+                    label = cloudSortLabelForUi(sortOption),
                     active = sortOption != CloudDiskSortOption.LATEST,
                     expanded = showSortPopup && !isSortPopupClosing,
                     accentColor = ConceptPrimary,
@@ -860,14 +875,14 @@ internal fun CloudDiskActionToolbar(
                 )
                 LocalFilterFloatingPopup(
                     expanded = showSortPopup,
-                    title = "云盘排序方式",
+                    title = com.concept.music.util.breezeText("云盘排序方式", "Sort Cloud"),
                     popupWidth = 178.dp,
                     onDismiss = onDismissSortPopup,
                     onClosingStateChanged = onSortClosingChanged,
                     items = CloudDiskSortOption.entries.map { opt ->
                         FilterPopupOption(
                             key = opt.key,
-                            label = opt.label,
+                            label = cloudSortLabelForUi(opt),
                             subtitle = opt.shortHint,
                             count = null,
                             selected = opt == sortOption,

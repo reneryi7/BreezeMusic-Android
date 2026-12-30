@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,7 @@ import com.concept.music.service.SystemLyricBridge
 import com.concept.music.ui.comment.CommentsScreen
 import com.concept.music.ui.comment.ResourceCommentsScreen
 import com.concept.music.ui.components.AddToPlaylistDialog
+import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.FloatingLyricOverlay
 import com.concept.music.ui.components.MiniPlayerBar
@@ -55,6 +57,7 @@ import com.concept.music.ui.components.QueueBottomSheet
 import com.concept.music.ui.components.SongActionBottomSheet
 import com.concept.music.ui.components.SongDetailSheet
 import com.concept.music.ui.components.ViperSoundEffectScreen
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.parseSongArtistNames
 import com.concept.music.ui.library.PlaylistOrderSortSheet
 import com.concept.music.ui.theme.ConceptCoralAccent
@@ -1417,76 +1420,73 @@ private fun BoxScope.IsolatedPlayerErrorToastHost(
         }
     }
 
-    AnimatedVisibility(
+    ConceptSoftFloatingVisibility(
         visible = visible && displayedMessage.isNotBlank(),
-        enter = if (reducedMotion) {
-            fadeIn(tween(120))
-        } else {
-            fadeIn(tween(220, easing = ConceptMotion.EmphasizedDecelerate)) +
-                slideInVertically(
-                    animationSpec = tween(240, easing = ConceptMotion.EmphasizedDecelerate),
-                    initialOffsetY = { -it / 2 }
-                )
-        },
-        exit = if (reducedMotion) {
-            fadeOut(tween(120))
-        } else {
-            fadeOut(tween(260, easing = ConceptMotion.GentleSpatialExitEasing)) +
-                slideOutVertically(
-                    animationSpec = tween(240, easing = ConceptMotion.GentleSpatialExitEasing),
-                    targetOffsetY = { -it / 3 }
-                )
-        },
+        slideOffsetYDp = (-18).dp,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .zIndex(120f)
             .statusBarsPadding()
             .padding(top = 12.dp, start = 16.dp, end = 16.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xF01B2333),
-            contentColor = Color.White,
-            shadowElevation = 10.dp,
+    ) { progressProvider ->
+        Box(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .softCardClickable(shape = RoundedCornerShape(16.dp)) {
-                    visible = false
-                    musicPlayerViewModel.clearError()
-                }
+                .conceptSoftPopupShadow(
+                    cornerRadius = 16.dp,
+                    isDark = true,
+                    ambientAlphaMultiplier = 0.92f,
+                    progressProvider = progressProvider
+                )
         ) {
-            Row(
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF1B2333),
+                contentColor = Color.White,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .graphicsLayer {
+                        alpha = (progressProvider() * 1.45f).coerceIn(0f, 1f)
+                    }
+                    .softCardClickable(shape = RoundedCornerShape(16.dp)) {
+                        visible = false
+                        musicPlayerViewModel.clearError()
+                    }
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = ConceptCoralAccent,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = displayedMessage,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 17.sp
-                    ),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "关闭提示",
-                    tint = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier.size(16.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = ConceptCoralAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = displayedMessage,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 17.sp
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭提示",
+                        tint = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }

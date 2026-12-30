@@ -36,6 +36,7 @@ import coil.compose.AsyncImage
 import com.concept.music.data.model.*
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.ConceptAnchoredPopup
+import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
 import com.concept.music.ui.theme.*
 
@@ -132,11 +133,16 @@ internal fun LocalMusicEmptyStage(
                 Surface(
                     shape = CircleShape,
                     color = cyanAccent,
-                    shadowElevation = 6.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = (-2).dp, y = (-2).dp)
                         .size(30.dp)
+                        .conceptSoftPopupShadow(
+                            cornerRadius = 15.dp,
+                            isDark = isDark,
+                            ambientAlphaMultiplier = 0.72f
+                        )
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -152,7 +158,7 @@ internal fun LocalMusicEmptyStage(
             Spacer(modifier = Modifier.height(22.dp))
 
             Text(
-                text = "导入你的本地音乐",
+                text = com.concept.music.util.breezeText("导入你的本地音乐", "Import Local Music"),
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 21.sp
@@ -164,7 +170,10 @@ internal fun LocalMusicEmptyStage(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "选择手机中的音乐文件夹即可开始扫描\n自动识别 Hi-Res 与无损规格、内嵌封面及独立歌词",
+                text = com.concept.music.util.breezeText(
+                    "选择手机中的音乐文件夹即可开始扫描\n自动识别 Hi-Res 与无损规格、内嵌封面及独立歌词",
+                    "Pick folders on your device to scan local tracks\nAuto-detects Hi-Res / lossless specs, embedded covers & lyrics"
+                ),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     lineHeight = 21.sp,
                     fontSize = 13.5.sp
@@ -195,7 +204,7 @@ internal fun LocalMusicEmptyStage(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "选择音乐文件夹",
+                    text = com.concept.music.util.breezeText("选择音乐文件夹", "Choose Music Folder"),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
@@ -217,7 +226,17 @@ internal fun LocalMusicEmptyStage(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (lyricFolderCount > 0) "已关联 $lyricFolderCount 个歌词目录 · 继续导入" else "导入独立歌词目录 (.lrc / .krc)",
+                    text = if (lyricFolderCount > 0) {
+                        com.concept.music.util.breezeText(
+                            "已关联 $lyricFolderCount 个歌词目录 · 继续导入",
+                            "$lyricFolderCount lyric folders linked · Add more"
+                        )
+                    } else {
+                        com.concept.music.util.breezeText(
+                            "导入独立歌词目录 (.lrc / .krc)",
+                            "Import Lyric Folder (.lrc / .krc)"
+                        )
+                    },
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = cyanAccent
@@ -445,7 +464,7 @@ internal fun LocalLibraryHeroCard(
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("播放全部", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(com.concept.music.util.breezeText("播放全部", "Play All"), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                 }
 
                 FilledTonalButton(
@@ -457,7 +476,7 @@ internal fun LocalLibraryHeroCard(
                 ) {
                     Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("随机", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Text(com.concept.music.util.breezeText("随机", "Shuffle"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -481,7 +500,7 @@ internal fun LocalLibraryHeroCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "添加目录",
+                            text = com.concept.music.util.breezeText("添加目录", "Add Folder"),
                             color = cyanAccent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -1238,18 +1257,22 @@ internal fun LocalFilterEmptyCard(
                 modifier = Modifier.size(38.dp)
             )
             Text(
-                text = if (hasAnyFilter) "当前筛选条件下没有匹配的本地歌曲" else "所选目录下未发现支持的音频文件",
+                text = if (hasAnyFilter) {
+                    com.concept.music.util.breezeText("当前筛选条件下没有匹配的本地歌曲", "No local tracks match your filter")
+                } else {
+                    com.concept.music.util.breezeText("所选目录下未发现支持的音频文件", "No supported audio files found")
+                },
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             if (hasAnyFilter) {
                 FilledTonalButton(onClick = onResetFilter, shape = RoundedCornerShape(14.dp)) {
-                    Text("清空筛选条件", fontWeight = FontWeight.Bold)
+                    Text(com.concept.music.util.breezeText("清空筛选条件", "Clear Filter"), fontWeight = FontWeight.Bold)
                 }
             } else {
                 Button(onClick = onPickMusicFolder, shape = RoundedCornerShape(14.dp)) {
-                    Text("选择其他音乐文件夹", fontWeight = FontWeight.Bold)
+                    Text(com.concept.music.util.breezeText("选择其他音乐文件夹", "Choose Another Folder"), fontWeight = FontWeight.Bold)
                 }
             }
         }

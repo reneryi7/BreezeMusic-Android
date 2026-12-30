@@ -3,18 +3,20 @@ package com.concept.music.ui.components
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,16 +29,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.concept.music.service.UsbExclusiveActiveMode
 import com.concept.music.service.UsbExclusiveAudioManager
+import com.concept.music.service.usb.UsbExclusiveEngineMode
+import com.concept.music.service.usb.UsbPermissionState
 import com.concept.music.ui.theme.*
 import com.concept.music.util.LocalIsEnglishUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
- * 播放页顶栏「USB 独占 / USB 直连」胶囊快捷控制面板（对齐车载座舱快捷面板体验）：
- * - 实时展示外接 USB DAC 型号、协商采样率/位深与硬件支持能力；
- * - 支持一键开关 USB 独占（关闭后无感恢复原有软件音效与交叉淡变）及手动重新探测外设（IO 线程执行，零主线程卡顿）。
+ * 播放页顶栏「USB 硬件独占 / 待授权 USB / USB 直连」胶囊快捷控制面板：
+ * - 透明展示真实工作模式（USB 硬件独占 · UAC2 / 系统 Bit-Perfect / 等待 USB 授权 / USB 系统直连）；
+ * - 支持「硬件直管独占（推荐）」与「系统直连（保留通知音）」双模式实时切换；
+ * - 支持一键拉起系统 USB Host 硬件直管授权弹窗；
+ * - 支持 DAC 硬件音量实时调节（等宽 dB 刻度）与默认关闭、需二次确认的「0 dB 满幅直出锁定」。
  */
 @Composable
 internal fun UsbExclusiveQuickControlSheet(
@@ -50,6 +57,7 @@ internal fun UsbExclusiveQuickControlSheet(
     val usbState by UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
     val primaryRoles = rememberAnimatedCoverColorRoles(targetSeedColor = accentColor)
     val secondaryRoles = rememberAnimatedCoverColorRoles(targetSeedColor = secondaryAccentColor)
+    var showFullScaleConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -57,17 +65,33 @@ internal fun UsbExclusiveQuickControlSheet(
         }
     }
 
-    val isBitPerfect = usbState.activeMode == UsbExclusiveActiveMode.BIT_PERFECT_API34
+    val isUserSpaceHardware = usbState.activeMode == UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE
+    val isApi34BitPerfect = usbState.activeMode == UsbExclusiveActiveMode.BIT_PERFECT_API34
     val isDirectFallback = usbState.activeMode == UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
+    val needsUsbAuth = usbState.isWaitingOrDeniedUsbPermission && !isUserSpaceHardware
+
     val badgeColor = when {
-        isBitPerfect -> ConceptMintAccent
+        isUserSpaceHardware -> ConceptMintAccent
+        isApi34BitPerfect -> ConceptCyanAccent
+        needsUsbAuth -> ConceptAmberAccent
         isDirectFallback -> secondaryRoles.primary
         usbState.connectedUsbDevice != null -> primaryRoles.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val badgeLabel = when {
-        isBitPerfect -> if (isEn) "Bit-Perfect" else "源码独占"
-        isDirectFallback -> if (isEn) "USB Direct" else "USB 高精度直连"
+        isUserSpaceHardware -> {
+            val uac = usbState.uacVersionLabel.replace(" ", "").ifBlank { "UAC" }
+            if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+        }
+        isApi34BitPerfect -> if (isEn) "System Bit-Perfect" else "系统 Bit-Perfect"
+        needsUsbAuth -> {
+            if (usbState.permissionState == UsbPermissionState.DENIED) {
+                if (isEn) "USB Auth Denied" else "USB 未授权"
+            } else {
+                if (isEn) "Awaiting USB Auth" else "等待 USB 授权"
+            }
+        }
+        isDirectFallback -> if (isEn) "USB System Direct" else "USB 系统直连"
         usbState.connectedUsbDevice != null -> if (isEn) "DAC Ready" else "已连接"
         else -> if (isEn) "Not Connected" else "未接入"
     }
@@ -79,8 +103,8 @@ internal fun UsbExclusiveQuickControlSheet(
     ConceptAdaptiveBottomSheetContainer(
         onDismiss = onDismiss,
         zIndex = 96f,
-        portraitMinHeight = 200.dp,
-        portraitMaxHeight = 460.dp,
+        portraitMinHeight = 240.dp,
+        portraitMaxHeight = 620.dp,
         wrapContentHeight = true
     ) { _ ->
         Row(
@@ -178,179 +202,498 @@ internal fun UsbExclusiveQuickControlSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // 硬件输出状态信息卡
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = cardBg,
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            // 1. 硬件输出链路状态卡
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (isEn) "Output Status" else "当前路由状态",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = subText
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = badgeColor.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = badgeLabel,
-                            color = badgeColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
-                        )
-                    }
-                }
-
-                val rateStr = UsbExclusiveAudioManager.formatSampleRateShortLabel(
-                    usbState.negotiatedSampleRateHz.takeIf { it > 0 } ?: usbState.trackSampleRateHz
-                )
-                val encStr = usbState.negotiatedEncodingLabel.ifBlank { usbState.trackEncodingLabel }
-                val formatLine = listOf(rateStr, encStr).filter { it.isNotBlank() }.joinToString(" · ")
-                if (formatLine.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isEn) "Signal Format" else "输出规格",
-                            fontSize = 12.sp,
+                            text = if (isEn) "Output Status" else "当前路由状态",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
                             color = subText
                         )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = badgeColor.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                color = badgeColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp)
+                            )
+                        }
+                    }
+
+                    if (isUserSpaceHardware && usbState.uacVersionLabel.isNotBlank()) {
+                        val protoLine = buildString {
+                            append(usbState.uacVersionLabel)
+                            if (usbState.isAsyncFeedbackActive) {
+                                append(if (isEn) " · Async Clock" else " · 异步时钟")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isEn) "Hardware Protocol" else "硬件协议",
+                                fontSize = 12.sp,
+                                color = subText
+                            )
+                            Text(
+                                text = protoLine,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText
+                            )
+                        }
+                    }
+
+                    val rateStr = UsbExclusiveAudioManager.formatSampleRateShortLabel(
+                        usbState.negotiatedSampleRateHz.takeIf { it > 0 } ?: usbState.trackSampleRateHz
+                    )
+                    val encStr = usbState.negotiatedEncodingLabel.ifBlank { usbState.trackEncodingLabel }
+                    val formatLine = listOf(rateStr, encStr).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (formatLine.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isEn) "Signal Format" else "源码规格",
+                                fontSize = 12.sp,
+                                color = subText
+                            )
+                            Text(
+                                text = formatLine,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (usbState.isExclusiveActive) badgeColor else primaryText,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
+
+                    val hwRates = usbState.connectedUsbDevice?.supportedSampleRates.orEmpty()
+                    if (hwRates.isNotEmpty()) {
+                        val hwText = hwRates.take(8).joinToString(" / ") {
+                            UsbExclusiveAudioManager.formatSampleRateShortLabel(it)
+                        }
                         Text(
-                            text = formatLine,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (usbState.isExclusiveActive) badgeColor else primaryText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                            text = if (isEn) "DAC supported rates: $hwText" else "DAC 硬件支持：$hwText",
+                            fontSize = 11.5.sp,
+                            color = subText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // 一键拉起系统 USB Host 独占授权弹窗按钮
+                    if (needsUsbAuth) {
+                        Button(
+                            onClick = {
+                                UsbExclusiveAudioManager.requestUsbHostPermission(context)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ConceptAmberAccent,
+                                contentColor = Color(0xFF1F1600)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Security,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Authorize USB DAC Access" else "授权访问 DAC（启用真·硬件独占）",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    if (usbState.isDspBypassedByUsb) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(badgeColor.copy(alpha = 0.11f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isEn) {
+                                    "Software DSP & crossfade auto-bypassed; auto-restored on exit"
+                                } else {
+                                    "已自动旁路软件音效与交叉淡变；关闭独占立即归还系统音频无需重插"
+                                },
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = primaryText.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+
+                    if (usbState.statusReason.isNotBlank()) {
+                        Text(
+                            text = usbState.statusReason,
+                            fontSize = 11.sp,
+                            lineHeight = 15.5.sp,
+                            color = subText
                         )
                     }
                 }
+            }
 
-                val hwRates = usbState.connectedUsbDevice?.supportedSampleRates.orEmpty()
-                if (hwRates.isNotEmpty()) {
-                    val hwText = hwRates.take(6).joinToString(" / ") {
-                        UsbExclusiveAudioManager.formatSampleRateShortLabel(it)
-                    }
-                    Text(
-                        text = if (isEn) "DAC supported rates: $hwText" else "DAC 硬件支持：$hwText",
-                        fontSize = 11.5.sp,
-                        color = subText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (usbState.isDspBypassedByUsb) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // 2. DAC 硬件音量与 0 dB 满幅直出锁定（仅在硬件独占激活且 DAC 支持 Feature Unit 音量时展示）
+            if (isUserSpaceHardware && usbState.hardwareVolumeSupported) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cardBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(badgeColor.copy(alpha = 0.11f))
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = badgeColor,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (isEn) {
-                                "Software DSP & crossfade auto-bypassed for pure USB output"
-                            } else {
-                                "已自动旁路软件音效与交叉淡变；关闭或拔出后自动无感还原"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VolumeUp,
+                                    contentDescription = null,
+                                    tint = ConceptMintAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isEn) "DAC Hardware Volume" else "DAC 硬件音量",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryText
+                                )
+                            }
+                            val pctText = "${(usbState.hardwareVolumePercent * 100f).roundToInt()}%"
+                            val dbText = usbState.hardwareVolumeDbLabel
+                            Text(
+                                text = if (usbState.volumeFixedFullScale) {
+                                    if (isEn) "Locked · 0.0 dB" else "满幅锁定 · 0.0 dB"
+                                } else if (dbText.isNotBlank()) {
+                                    "$pctText ($dbText)"
+                                } else pctText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (usbState.volumeFixedFullScale) ConceptAmberAccent else ConceptMintAccent,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
+
+                        Slider(
+                            value = if (usbState.volumeFixedFullScale) 1f else usbState.hardwareVolumePercent,
+                            onValueChange = { next ->
+                                UsbExclusiveAudioManager.setHardwareVolumeNormalized(next)
                             },
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = primaryText.copy(alpha = 0.88f)
+                            enabled = !usbState.volumeFixedFullScale,
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = ConceptMintAccent,
+                                activeTrackColor = ConceptMintAccent
+                            )
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = if (usbState.volumeFixedFullScale) ConceptAmberAccent else subText,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isEn) "0 dB Full-Scale Lock" else "0 dB 满幅直出锁定",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryText
+                                    )
+                                    Text(
+                                        text = if (isEn) {
+                                            "For desktop amps with physical volume knob only"
+                                        } else {
+                                            "仅建议外接带物理音量旋钮的台放/耳放时开启"
+                                        },
+                                        fontSize = 10.8.sp,
+                                        color = subText
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = usbState.volumeFixedFullScale,
+                                onCheckedChange = { enable ->
+                                    if (enable) {
+                                        showFullScaleConfirmDialog = true
+                                    } else {
+                                        UsbExclusiveAudioManager.setVolumeFixedFullScale(context, false)
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = ConceptAmberAccent
+                                )
+                            )
+                        }
                     }
                 }
+            }
 
-                if (usbState.statusReason.isNotBlank()) {
-                    Text(
-                        text = usbState.statusReason,
-                        fontSize = 11.sp,
-                        lineHeight = 15.5.sp,
-                        color = subText
-                    )
+            // 3. 总开关与双模式切换卡片
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = if (isEn) "Enable USB Exclusive Mode" else "USB DAC 独占直通开关",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText
+                            )
+                            Text(
+                                text = if (isEn) {
+                                    "Auto-activates when an external USB DAC is connected"
+                                } else {
+                                    "接入外接 USB DAC 时自动接管；关闭即恢复原音效与系统路由"
+                                },
+                                fontSize = 11.5.sp,
+                                color = subText
+                            )
+                        }
+                        Switch(
+                            checked = usbState.isPreferenceEnabled,
+                            onCheckedChange = { enabled ->
+                                UsbExclusiveAudioManager.setPreferenceEnabled(context, enabled)
+                                Toast.makeText(
+                                    context,
+                                    if (enabled) {
+                                        if (isEn) "USB exclusive mode enabled" else "已开启 USB 独占直通"
+                                    } else {
+                                        if (isEn) "USB exclusive disabled, system audio restored" else "已关闭 USB 独占并归还系统音频"
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = if (isUserSpaceHardware || isApi34BitPerfect) Color.White else primaryRoles.onPrimary,
+                                checkedTrackColor = if (isUserSpaceHardware || isApi34BitPerfect) badgeColor else primaryRoles.primary
+                            )
+                        )
+                    }
+
+                    // 双模式切换胶囊（硬件直管独占 vs 系统直连保留通知音）
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isEn) "Output Engine Mode" else "工作模式",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = subText
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            UsbModeChoiceTile(
+                                title = if (isEn) "Hardware Exclusive" else "硬件直管独占",
+                                subtitle = if (isEn) "Bypass SRC · Recommended" else "绕过系统 SRC · 推荐",
+                                selected = usbState.engineMode == UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE,
+                                accentColor = ConceptMintAccent,
+                                onClick = {
+                                    UsbExclusiveAudioManager.setEngineMode(context, UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            UsbModeChoiceTile(
+                                title = if (isEn) "System Direct" else "系统直连",
+                                subtitle = if (isEn) "Keep notifications" else "保留来电/微信提示音",
+                                selected = usbState.engineMode == UsbExclusiveEngineMode.SYSTEM_DIRECT_ONLY,
+                                accentColor = secondaryRoles.primary,
+                                onClick = {
+                                    UsbExclusiveAudioManager.setEngineMode(context, UsbExclusiveEngineMode.SYSTEM_DIRECT_ONLY)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
         }
+    }
 
-        Spacer(modifier = Modifier.height(10.dp))
+    if (showFullScaleConfirmDialog) {
+        UsbFullScaleVolumeConfirmDialog(
+            isEn = isEn,
+            onDismiss = { showFullScaleConfirmDialog = false },
+            onConfirm = {
+                showFullScaleConfirmDialog = false
+                UsbExclusiveAudioManager.setVolumeFixedFullScale(context, true)
+                Toast.makeText(
+                    context,
+                    if (isEn) "Locked DAC hardware output at 0 dB" else "已锁定 DAC 硬件输出为 0 dB 满幅直出",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+}
 
-        // 一键开关卡片
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = cardBg,
-            modifier = Modifier.fillMaxWidth()
+@Composable
+internal fun UsbModeChoiceTile(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    val bg = if (selected) {
+        accentColor.copy(alpha = if (isDark) 0.20f else 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.45f else 0.72f)
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        modifier = modifier.softCardClickable(shape = RoundedCornerShape(14.dp), onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text(
-                        text = if (isEn) "Enable USB Exclusive Mode" else "USB DAC 独占直通开关",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryText
-                    )
-                    Text(
-                        text = if (isEn) {
-                            "Manage full hardware options in Settings → Playback & Peripherals"
-                        } else {
-                            "更多硬件说明可在「设置 → 播放与外设」查看"
-                        },
-                        fontSize = 11.5.sp,
-                        color = subText
-                    )
-                }
-                Switch(
-                    checked = usbState.isPreferenceEnabled,
-                    onCheckedChange = { enabled ->
-                        UsbExclusiveAudioManager.setPreferenceEnabled(context, enabled)
-                        Toast.makeText(
-                            context,
-                            if (enabled) {
-                                if (isEn) "USB exclusive mode enabled" else "已开启 USB 独占直通"
-                            } else {
-                                if (isEn) "USB exclusive disabled, DSP restored" else "已关闭 USB 独占并恢复原有音效"
-                            },
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = if (isBitPerfect) Color.White else primaryRoles.onPrimary,
-                        checkedTrackColor = if (isBitPerfect) badgeColor else primaryRoles.primary
-                    )
+            Text(
+                text = title,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 10.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun UsbFullScaleVolumeConfirmDialog(
+    isEn: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (isEn) "Enable 0 dB Full-Scale Output?" else "确认开启 0 dB 满幅直出锁定？",
+                fontWeight = FontWeight.ExtraBold
+            )
+        },
+        text = {
+            Text(
+                text = if (isEn) {
+                    "This locks your USB DAC hardware gain to 0.0 dB (maximum line level). Direct use with sensitive IEMs or headphones may cause sudden loud volume and hearing discomfort. Enable only when connected to an external amplifier with its own physical volume knob."
+                } else {
+                    "开启后将把 USB DAC 硬件增益固定在 0.0 dB 最大电平输出，且手机音量键不再衰减音量。\n\n直推高敏耳塞/耳机可能造成瞬间爆音或听力损伤，仅建议在外接带独立物理音量旋钮的耳放或台放时开启。"
+                },
+                lineHeight = 20.sp
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text = if (isEn) "Confirm 0 dB Lock" else "已知悉风险，确认开启",
+                    color = ConceptCoralAccent,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isEn) "Cancel" else "取消")
+            }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-    }
+    )
 }

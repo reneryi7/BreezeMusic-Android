@@ -100,7 +100,9 @@ import coil.request.ImageRequest
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricTimelineItem
 import com.concept.music.data.model.Song
+import com.concept.music.ui.theme.ConceptAmberAccent
 import com.concept.music.ui.theme.ConceptCyanAccent
+import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptVioletAccent
@@ -119,6 +121,8 @@ import com.concept.music.ui.theme.wcagContrastRatio
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -158,11 +162,20 @@ internal fun ImmersivePortraitTopBar(
     val configuration = LocalConfiguration.current
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
-    val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
+    val usbTopBar by remember(isEn) {
+        com.concept.music.service.UsbExclusiveAudioManager.state
+            .map { com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarSlice(it, isEn) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarSlice(
+            com.concept.music.service.UsbExclusiveAudioManager.state.value,
+            isEn
+        )
+    )
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
-    val showUsbExclusiveCapsule = !showCarCapsule && usbState.isExclusiveActive
+    val showUsbExclusiveCapsule = !showCarCapsule && usbTopBar.shouldShowCapsule
     var outputRouteLabel by remember(isEn) { mutableStateOf(if (isEn) "Speaker" else "立体声扬声器") }
     LaunchedEffect(context, isEn) {
         outputRouteLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -349,7 +362,20 @@ internal fun ImmersivePortraitTopBar(
                     }
                 }
             } else if (showUsbExclusiveCapsule) {
-                val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
+                val isHardwareExclusive = usbTopBar.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE
+                val isBitPerfect = isHardwareExclusive ||
+                    usbTopBar.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
+                val usbTint = when {
+                    usbTopBar.isWaitingOrDeniedUsbPermission && !isHardwareExclusive -> ConceptAmberAccent
+                    isBitPerfect -> ConceptMintAccent
+                    else -> topAccent
+                }
+                val usbBg = when {
+                    usbTopBar.isWaitingOrDeniedUsbPermission && !isHardwareExclusive -> ConceptAmberAccent.copy(alpha = 0.18f)
+                    isBitPerfect -> ConceptMintAccent.copy(alpha = 0.18f)
+                    else -> topAccentBg
+                }
+                val usbCapsuleText = usbTopBar.capsuleText
                 Box(
                     modifier = Modifier
                         .softCardClickable(
@@ -359,8 +385,7 @@ internal fun ImmersivePortraitTopBar(
                                 if (onOpenUsbControl != null) {
                                     onOpenUsbControl()
                                 } else {
-                                    val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                                    Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "${usbTopBar.deviceName} · ${usbTopBar.statusReason}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         )
@@ -369,7 +394,7 @@ internal fun ImmersivePortraitTopBar(
                 ) {
                     Surface(
                         shape = capsuleShape,
-                        color = topAccentBg
+                        color = usbBg
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -381,13 +406,13 @@ internal fun ImmersivePortraitTopBar(
                             Icon(
                                 imageVector = Icons.Rounded.Usb,
                                 contentDescription = "USB 独占输出",
-                                tint = topAccent,
+                                tint = usbTint,
                                 modifier = Modifier.size(if (isLargeScreen) 13.5.dp else 11.5.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = usbCapsuleText,
-                                color = topAccent,
+                                color = usbTint,
                                 fontSize = if (isLargeScreen) 12.sp else 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")

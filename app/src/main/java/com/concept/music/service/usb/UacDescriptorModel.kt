@@ -1,0 +1,750 @@
+package com.concept.music.service.usb
+
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+data class UacAltSettingModel(
+    val interfaceNum: Int,
+    val altSetting: Int,
+    val channels: Int,
+    val subslotSize: Int,
+    val bitResolution: Int,
+    val terminalLink: Int,
+    val epOutAddress: Int,
+    val epOutMaxPacket: Int,
+    val epOutInterval: Int,
+    val epOutSyncType: Int,
+    val epFeedbackAddress: Int = 0,
+    val epFeedbackMaxPacket: Int = 0,
+    val uac1HasSamFreqCtrl: Boolean = false,
+    val uac1SampleRates: List<Int> = emptyList()
+)
+
+data class UacParsedDescriptorModel(
+    val uacVersion: Int = 0,
+    val acInterface: Int = 0,
+    val clockSourceId: Int = 0,
+    val clockSelectorId: Int = 0,
+    val clockSelectorPin: Int = 1,
+    val clockFreqWritable: Boolean = false,
+    val featureUnitId: Int = 0,
+    val hasMasterVolume: Boolean = false,
+    val hasChannelVolume: Boolean = false,
+    val hasMasterMute: Boolean = false,
+    val hasChannelMute: Boolean = false,
+    val descriptorIndicatesHighSpeed: Boolean = false,
+    val outAltSettings: List<UacAltSettingModel> = emptyList()
+) {
+    val isValid: Boolean get() = (uacVersion == 1 || uacVersion == 2) && outAltSettings.isNotEmpty()
+}
+
+/**
+ * 纯 Kotlin 可单测 UAC1/UAC2 核心算法与防炸耳安全策略模块（与 C++17 原生引擎算法严格镜像一致）：
+ * - UAC1 / UAC2 原始 USB 描述符字节流解析（含 Clock Source 0x0A、Feature Unit 0x06、AS AltSetting、异步反馈端点）；
+ * - UAC2 CS_SAM_FREQ_CONTROL Layout 3 RANGE 采样率解析；
+ * - 采样率/位深/带宽最优 AltSetting 匹配算法；
+ * - 24-bit Float → Int24 无损恢复与 3B / 4B MSB-aligned 打包；
+ * - 硬件音量感知 dB 曲线映射与首次接管防炸耳安全上限计算；
+ * - 异步反馈端点 16.16 (High-Speed) / 10.14 (Full-Speed) 速率解析与 ±2% 异常值钳位。
+ */
+object UacDescriptorModel {
+
+    const val ISO_SYNC_ASYNC = 1
+    const val ISO_SYNC_ADAPTIVE = 2
+    const val ISO_SYNC_SYNC = 3
+
+    /** 首次接管硬件音量时的默认防炸耳安全上限（-12.0 dB，约满幅 25% 电压幅值） */
+    const val DEFAULT_SAFE_INITIAL_CEILING_DB = -12.0
+
+    /** 感知音量曲线有效最小动态下限（dB），避免极宽范围 (-128 dB) 下滑块前半程几乎无声 */
+    private const val PERCEPTUAL_MIN_FLOOR_DB = -60.0
+
+    private val STANDARD_AUDIO_RATES = intArrayOf(
+        8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000,
+        88_200, 96_000, 176_400, 192_000, 352_800, 384_000
+    )
+
+    private fun u8(data: ByteArray, idx: Int): Int = data[idx].toInt() and 0xFF
+    private fun le16(data: ByteArray, idx: Int): Int = u8(data, idx) or (u8(data, idx + 1) shl 8)
+    private fun le24(data: ByteArray, idx: Int): Int =
+        u8(data, idx) or (u8(data, idx + 1) shl 8) or (u8(data, idx + 2) shl 16)
+    private fun le32(data: ByteArray, idx: Int): Long =
+        u8(data, idx).toLong() or
+            (u8(data, idx + 1).toLong() shl 8) or
+            (u8(data, idx + 2).toLong() shl 16) or
+            (u8(data, idx + 3).toLong() shl 24)
+    private fun leN(data: ByteArray, idx: Int, n: Int): Long {
+        var acc = 0L
+        val cnt = n.coerceIn(1, 4)
+        for (i in 0 until cnt) {
+            acc = acc or (u8(data, idx + i).toLong() shl (i * 8))
+        }
+        return acc
+    }
+
+    fun parseRawDescriptors(data: ByteArray): UacParsedDescriptorModel {
+        if (data.size < 9) return UacParsedDescriptorModel()
+
+        data class InTerm(val id: Int, val type: Int, val clockId: Int)
+        data class OutTerm(val id: Int, val type: Int, val sourceId: Int, val clockId: Int)
+        data class RouteUnit(val id: Int, val sources: List<Int>)
+        data class FeatUnit(
+            val id: Int,
+            val sourceId: Int,
+            val masterVol: Boolean,
+            val chVol: Boolean,
+            val masterMute: Boolean,
+            val chMute: Boolean
+        )
+        data class ClockSrc(val id: Int, val controls: Int) {
+            val writable: Boolean get() = (controls and 0x03) == 0x03
+        }
+        data class ClockSel(val id: Int, val pins: List<Int>)
+
+        class PendingAlt {
+            var active = false
+            var isPcm = false
+            var intf = 0
+            var alt = 0
+            var ch = 0
+            var subslot = 0
+            var bits = 0
+            var termLink = 0
+            var epOut = 0
+            var epOutMaxPkt = 0
+            var epOutInterval = 1
+            var epOutSync = 0
+            var epFb = 0
+            var epFbMaxPkt = 0
+            var synchAddr = 0
+            var uac1SamCtrl = false
+            val uac1Rates = mutableListOf<Int>()
+        }
+
+        val configs = mutableListOf<UacParsedDescriptorModel>()
+
+        var inConfig = false
+        var hasAc = false
+        var uacVersion = 0
+        var acIntf = 0
+        var indicatesHs = false
+        var curIntfIsAc = false
+        var curIntfIsAs = false
+        var curIntfVer = 0
+
+        val inTerms = mutableListOf<InTerm>()
+        val outTerms = mutableListOf<OutTerm>()
+        val routeUnits = mutableListOf<RouteUnit>()
+        val featUnits = mutableListOf<FeatUnit>()
+        val clockSources = mutableListOf<ClockSrc>()
+        val clockSelectors = mutableListOf<ClockSel>()
+        val altSettings = mutableListOf<UacAltSettingModel>()
+        var pending = PendingAlt()
+
+        fun flushPending() {
+            if (pending.active && pending.isPcm && pending.alt > 0 && pending.epOut != 0 &&
+                pending.ch in 1..8 && pending.subslot in setOf(2, 3, 4)
+            ) {
+                val effBits = if (pending.bits == 0 || pending.bits > pending.subslot * 8) {
+                    pending.subslot * 8
+                } else pending.bits
+                if (pending.epFbMaxPkt == 4) indicatesHs = true
+                altSettings += UacAltSettingModel(
+                    interfaceNum = pending.intf,
+                    altSetting = pending.alt,
+                    channels = pending.ch,
+                    subslotSize = pending.subslot,
+                    bitResolution = effBits,
+                    terminalLink = pending.termLink,
+                    epOutAddress = pending.epOut,
+                    epOutMaxPacket = pending.epOutMaxPkt,
+                    epOutInterval = pending.epOutInterval.coerceAtLeast(1),
+                    epOutSyncType = pending.epOutSync,
+                    epFeedbackAddress = pending.epFb,
+                    epFeedbackMaxPacket = pending.epFbMaxPkt,
+                    uac1HasSamFreqCtrl = pending.uac1SamCtrl,
+                    uac1SampleRates = pending.uac1Rates.distinct().sorted()
+                )
+            }
+            pending = PendingAlt()
+        }
+
+        fun finalizeConfig() {
+            if (!inConfig) return
+            flushPending()
+            if ((uacVersion == 1 || uacVersion == 2) && altSettings.isNotEmpty()) {
+                val playbackInIds = altSettings.mapNotNull { it.terminalLink.takeIf { id -> id != 0 } }.toMutableSet()
+                if (playbackInIds.isEmpty()) {
+                    inTerms.filter { it.type == 0x0101 }.forEach { playbackInIds += it.id }
+                }
+
+                fun findFeatureOnPath(startId: Int): FeatUnit? {
+                    val stack = ArrayDeque<Int>()
+                    val visited = HashSet<Int>()
+                    stack.addLast(startId)
+                    var reachedIn = false
+                    var bestFu: FeatUnit? = null
+                    while (stack.isNotEmpty()) {
+                        val cur = stack.removeLast()
+                        if (cur == 0 || !visited.add(cur)) continue
+                        if (cur in playbackInIds) {
+                            reachedIn = true
+                            continue
+                        }
+                        val fu = featUnits.firstOrNull { it.id == cur }
+                        if (fu != null) {
+                            if (bestFu == null && (fu.masterVol || fu.chVol || fu.masterMute || fu.chMute)) {
+                                bestFu = fu
+                            }
+                            stack.addLast(fu.sourceId)
+                            continue
+                        }
+                        routeUnits.firstOrNull { it.id == cur }?.sources?.forEach { stack.addLast(it) }
+                    }
+                    return if (reachedIn) bestFu else null
+                }
+
+                val chosenFu = outTerms
+                    .filter { it.type != 0x0101 }
+                    .firstNotNullOfOrNull { findFeatureOnPath(it.sourceId) }
+                    ?: featUnits.firstOrNull {
+                        it.sourceId in playbackInIds && (it.masterVol || it.chVol || it.masterMute || it.chMute)
+                    }
+
+                var csId = 0
+                var selId = 0
+                var selPin = 1
+                var csWritable = false
+                if (uacVersion == 2) {
+                    fun resolveClock(entityId: Int): Boolean {
+                        if (entityId == 0) return false
+                        clockSources.firstOrNull { it.id == entityId }?.let {
+                            csId = it.id
+                            csWritable = it.writable
+                            return true
+                        }
+                        clockSelectors.firstOrNull { it.id == entityId }?.let { sel ->
+                            sel.pins.forEachIndexed { idx, pinSrc ->
+                                val cs = clockSources.firstOrNull { it.id == pinSrc && it.writable }
+                                if (cs != null) {
+                                    selId = sel.id
+                                    selPin = idx + 1
+                                    csId = cs.id
+                                    csWritable = true
+                                    return true
+                                }
+                            }
+                            sel.pins.forEachIndexed { idx, pinSrc ->
+                                val cs = clockSources.firstOrNull { it.id == pinSrc }
+                                if (cs != null) {
+                                    selId = sel.id
+                                    selPin = idx + 1
+                                    csId = cs.id
+                                    csWritable = cs.writable
+                                    return true
+                                }
+                            }
+                        }
+                        return false
+                    }
+                    val resolved = inTerms.any { it.id in playbackInIds && resolveClock(it.clockId) } ||
+                        outTerms.any { it.type != 0x0101 && resolveClock(it.clockId) }
+                    if (!resolved) {
+                        val fallbackCs = clockSources.firstOrNull { it.writable } ?: clockSources.firstOrNull()
+                        if (fallbackCs != null) {
+                            csId = fallbackCs.id
+                            csWritable = fallbackCs.writable
+                        }
+                    }
+                }
+
+                configs += UacParsedDescriptorModel(
+                    uacVersion = uacVersion,
+                    acInterface = acIntf,
+                    clockSourceId = csId,
+                    clockSelectorId = selId,
+                    clockSelectorPin = selPin,
+                    clockFreqWritable = csWritable,
+                    featureUnitId = chosenFu?.id ?: 0,
+                    hasMasterVolume = chosenFu?.masterVol == true,
+                    hasChannelVolume = chosenFu?.chVol == true,
+                    hasMasterMute = chosenFu?.masterMute == true,
+                    hasChannelMute = chosenFu?.chMute == true,
+                    descriptorIndicatesHighSpeed = indicatesHs,
+                    outAltSettings = altSettings.toList()
+                )
+            }
+            inTerms.clear()
+            outTerms.clear()
+            routeUnits.clear()
+            featUnits.clear()
+            clockSources.clear()
+            clockSelectors.clear()
+            altSettings.clear()
+            hasAc = false
+            uacVersion = 0
+            acIntf = 0
+            indicatesHs = false
+            curIntfIsAc = false
+            curIntfIsAs = false
+            curIntfVer = 0
+        }
+
+        var off = 0
+        while (off + 2 <= data.size) {
+            val bLen = u8(data, off)
+            val bType = u8(data, off + 1)
+            if (bLen < 2 || off + bLen > data.size) break
+
+            when (bType) {
+                0x02 -> { // CONFIGURATION
+                    finalizeConfig()
+                    inConfig = true
+                }
+                0x04 -> if (bLen >= 9) { // INTERFACE
+                    if (!inConfig) inConfig = true
+                    flushPending()
+                    val intfNum = u8(data, off + 2)
+                    val altSet = u8(data, off + 3)
+                    val cls = u8(data, off + 5)
+                    val sub = u8(data, off + 6)
+                    val proto = u8(data, off + 7)
+                    curIntfIsAc = cls == 0x01 && sub == 0x01
+                    curIntfIsAs = cls == 0x01 && sub == 0x02
+                    if (curIntfIsAc) {
+                        val ver = if (proto == 0x20) 2 else 1
+                        curIntfVer = ver
+                        if (!hasAc || ver > uacVersion) {
+                            hasAc = true
+                            uacVersion = ver
+                            acIntf = intfNum
+                        }
+                    } else if (curIntfIsAs) {
+                        val ver = if (proto == 0x20) 2 else if (uacVersion != 0) uacVersion else 1
+                        curIntfVer = ver
+                        if (uacVersion == 0) uacVersion = ver
+                        if (altSet > 0) {
+                            pending = PendingAlt().apply {
+                                active = true
+                                intf = intfNum
+                                alt = altSet
+                            }
+                        }
+                    } else {
+                        curIntfVer = 0
+                    }
+                }
+                0x24 -> if (bLen >= 3) { // CS_INTERFACE
+                    val subtype = u8(data, off + 2)
+                    if (curIntfIsAc) {
+                        if (curIntfVer == 2) {
+                            when {
+                                subtype == 0x02 && bLen >= 17 ->
+                                    inTerms += InTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7))
+                                subtype == 0x03 && bLen >= 12 ->
+                                    outTerms += OutTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7), u8(data, off + 8))
+                                (subtype == 0x04 || subtype == 0x05) && bLen >= 6 -> {
+                                    val nrIn = u8(data, off + 4)
+                                    val srcs = (0 until nrIn).mapNotNull { i ->
+                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
+                                    }
+                                    routeUnits += RouteUnit(u8(data, off + 3), srcs)
+                                }
+                                subtype == 0x06 && bLen >= 10 -> {
+                                    val entries = (bLen - 6) / 4
+                                    var mMute = false; var mVol = false; var cMute = false; var cVol = false
+                                    if (entries >= 1) {
+                                        val c0 = le32(data, off + 5)
+                                        mMute = (c0 and 0x03L) == 0x03L
+                                        mVol = ((c0 shr 2) and 0x03L) == 0x03L
+                                    }
+                                    if (entries >= 3) {
+                                        val c1 = le32(data, off + 9)
+                                        val c2 = le32(data, off + 13)
+                                        cMute = ((c1 and 0x03L) == 0x03L) && ((c2 and 0x03L) == 0x03L)
+                                        cVol = (((c1 shr 2) and 0x03L) == 0x03L) && (((c2 shr 2) and 0x03L) == 0x03L)
+                                    }
+                                    featUnits += FeatUnit(u8(data, off + 3), u8(data, off + 4), mVol, cVol, mMute, cMute)
+                                }
+                                subtype == 0x0A && bLen >= 8 ->
+                                    clockSources += ClockSrc(u8(data, off + 3), u8(data, off + 5))
+                                subtype == 0x0B && bLen >= 7 -> {
+                                    val nPins = u8(data, off + 4)
+                                    val pins = (0 until nPins).mapNotNull { i ->
+                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
+                                    }
+                                    clockSelectors += ClockSel(u8(data, off + 3), pins)
+                                }
+                            }
+                        } else {
+                            when {
+                                subtype == 0x02 && bLen >= 12 ->
+                                    inTerms += InTerm(u8(data, off + 3), le16(data, off + 4), 0)
+                                subtype == 0x03 && bLen >= 9 ->
+                                    outTerms += OutTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7), 0)
+                                (subtype == 0x04 || subtype == 0x05) && bLen >= 6 -> {
+                                    val nrIn = u8(data, off + 4)
+                                    val srcs = (0 until nrIn).mapNotNull { i ->
+                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
+                                    }
+                                    routeUnits += RouteUnit(u8(data, off + 3), srcs)
+                                }
+                                subtype == 0x06 && bLen >= 8 -> {
+                                    val ctrlSize = u8(data, off + 5)
+                                    if (ctrlSize in 1..4 && bLen >= 7 + ctrlSize) {
+                                        val entries = (bLen - 7) / ctrlSize
+                                        var mMute = false; var mVol = false; var cMute = false; var cVol = false
+                                        if (entries >= 1) {
+                                            val c0 = leN(data, off + 6, ctrlSize)
+                                            mMute = (c0 and 0x01L) != 0L
+                                            mVol = (c0 and 0x02L) != 0L
+                                        }
+                                        if (entries >= 3) {
+                                            val c1 = leN(data, off + 6 + ctrlSize, ctrlSize)
+                                            val c2 = leN(data, off + 6 + ctrlSize * 2, ctrlSize)
+                                            cMute = ((c1 and 0x01L) != 0L) && ((c2 and 0x01L) != 0L)
+                                            cVol = ((c1 and 0x02L) != 0L) && ((c2 and 0x02L) != 0L)
+                                        }
+                                        featUnits += FeatUnit(u8(data, off + 3), u8(data, off + 4), mVol, cVol, mMute, cMute)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (curIntfIsAs && pending.active) {
+                        if (curIntfVer == 2) {
+                            if (subtype == 0x01 && bLen >= 16) {
+                                pending.termLink = u8(data, off + 3)
+                                val fmtType = u8(data, off + 5)
+                                val bmFormats = le32(data, off + 6)
+                                pending.ch = u8(data, off + 10)
+                                pending.isPcm = fmtType == 1 && (bmFormats and 0x01L) != 0L
+                            } else if (subtype == 0x02 && bLen >= 6 && u8(data, off + 3) == 1) {
+                                pending.subslot = u8(data, off + 4)
+                                pending.bits = u8(data, off + 5)
+                            }
+                        } else {
+                            if (subtype == 0x01 && bLen >= 7) {
+                                pending.termLink = u8(data, off + 3)
+                                pending.isPcm = le16(data, off + 5) == 0x0001
+                            } else if (subtype == 0x02 && bLen >= 8 && u8(data, off + 3) == 1) {
+                                pending.ch = u8(data, off + 4)
+                                pending.subslot = u8(data, off + 5)
+                                pending.bits = u8(data, off + 6)
+                                val samType = u8(data, off + 7)
+                                pending.uac1Rates.clear()
+                                if (samType == 0 && bLen >= 14) {
+                                    val minHz = le24(data, off + 8)
+                                    val maxHz = le24(data, off + 11)
+                                    STANDARD_AUDIO_RATES.filter { it in minHz..maxHz }.forEach { pending.uac1Rates += it }
+                                } else {
+                                    for (i in 0 until samType) {
+                                        val pos = 8 + i * 3
+                                        if (pos + 3 > bLen) break
+                                        val hz = le24(data, off + pos)
+                                        if (hz in 8_000..768_000) pending.uac1Rates += hz
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                0x05 -> if (bLen >= 7 && curIntfIsAs && pending.active) { // ENDPOINT
+                    val epAddr = u8(data, off + 2)
+                    val bmAttr = u8(data, off + 3)
+                    val rawMaxPkt = le16(data, off + 4)
+                    val interval = u8(data, off + 6)
+                    val synchAddr = if (bLen >= 9) u8(data, off + 8) else 0
+                    if ((bmAttr and 0x03) == 0x01) {
+                        val baseMax = rawMaxPkt and 0x07FF
+                        val extraTx = (rawMaxPkt shr 11) and 0x03
+                        val effMax = baseMax * (1 + extraTx)
+                        if (extraTx > 0 || baseMax > 1023) indicatesHs = true
+                        if ((epAddr and 0x80) == 0) {
+                            if (pending.epOut == 0) {
+                                pending.epOut = epAddr
+                                pending.epOutMaxPkt = effMax
+                                pending.epOutInterval = interval.coerceAtLeast(1)
+                                pending.epOutSync = (bmAttr shr 2) and 0x03
+                                pending.synchAddr = synchAddr
+                            }
+                        } else {
+                            val usageType = (bmAttr shr 4) and 0x03
+                            val looksFb = usageType == 1 ||
+                                (pending.synchAddr != 0 && epAddr == pending.synchAddr) ||
+                                (pending.epOut != 0 && effMax in 3..8)
+                            if (looksFb && pending.epFb == 0) {
+                                pending.epFb = epAddr
+                                pending.epFbMaxPkt = effMax
+                            }
+                        }
+                    }
+                }
+                0x25 -> if (bLen >= 4 && curIntfIsAs && pending.active && curIntfVer == 1 && u8(data, off + 2) == 0x01) {
+                    pending.uac1SamCtrl = (u8(data, off + 3) and 0x01) != 0
+                }
+            }
+            off += bLen
+        }
+
+        finalizeConfig()
+        return configs.maxByOrNull { it.uacVersion } ?: UacParsedDescriptorModel()
+    }
+
+    fun parseUac2SampleRateRange(data: ByteArray): List<Int> {
+        if (data.size < 2) return emptyList()
+        val numSubRanges = le16(data, 0)
+        val rates = mutableListOf<Int>()
+        var pos = 2
+        for (i in 0 until numSubRanges) {
+            if (pos + 12 > data.size) break
+            val minHz = le32(data, pos)
+            val maxHz = le32(data, pos + 4)
+            val resHz = le32(data, pos + 8)
+            pos += 12
+            if (minHz < 8_000L || maxHz < minHz || minHz > 768_000L) continue
+            if (minHz == maxHz || resHz == 0L) {
+                rates += minHz.toInt()
+                if (maxHz != minHz && maxHz <= 768_000L) rates += maxHz.toInt()
+            } else {
+                var added = false
+                for (r in STANDARD_AUDIO_RATES) {
+                    val rl = r.toLong()
+                    if (rl in minHz..maxHz && ((rl - minHz) % resHz == 0L)) {
+                        rates += r
+                        added = true
+                    }
+                }
+                if (!added) {
+                    rates += minHz.toInt()
+                    if (maxHz <= 768_000L) rates += maxHz.toInt()
+                }
+            }
+        }
+        return rates.distinct().sorted()
+    }
+
+    fun computeIntervalsPerSec(bInterval: Int, isHighSpeed: Boolean): Int {
+        val clamped = bInterval.coerceIn(1, 16)
+        val shift = clamped - 1
+        val base = if (isHighSpeed) 8_000 else 1_000
+        return (base ushr shift).coerceAtLeast(1)
+    }
+
+    fun requiredBitDepthForNativeEncoding(nativeEncoding: Int): Int = when (nativeEncoding) {
+        UsbDacNativeBridge.ENC_PCM_16 -> 16
+        UsbDacNativeBridge.ENC_PCM_24, UsbDacNativeBridge.ENC_PCM_FLOAT -> 24
+        UsbDacNativeBridge.ENC_PCM_32 -> 32
+        else -> 16
+    }
+
+    fun selectBestAltSetting(
+        device: UacParsedDescriptorModel,
+        sampleRateHz: Int,
+        nativeEncoding: Int,
+        inputChannels: Int,
+        isHighSpeed: Boolean
+    ): UacAltSettingModel? {
+        if (device.outAltSettings.isEmpty() || sampleRateHz < 8_000) return null
+        val targetBits = requiredBitDepthForNativeEncoding(nativeEncoding)
+        val targetCh = if (inputChannels <= 2) 2 else inputChannels
+
+        var best: UacAltSettingModel? = null
+        var bestScore = Long.MIN_VALUE
+
+        for (alt in device.outAltSettings) {
+            if (device.uacVersion == 1 && alt.uac1SampleRates.isNotEmpty() && sampleRateHz !in alt.uac1SampleRates) {
+                continue
+            }
+            val intervals = computeIntervalsPerSec(alt.epOutInterval, isHighSpeed)
+            val strictNominal = ((sampleRateHz + intervals - 1) / intervals) * alt.channels * alt.subslotSize
+            val paddedNominal = (((sampleRateHz + intervals - 1) / intervals) + 1) * alt.channels * alt.subslotSize
+            if (alt.epOutMaxPacket < strictNominal) continue
+
+            var score = 0L
+            score += when {
+                alt.channels == targetCh -> 100_000L
+                alt.channels == 2 -> 90_000L
+                alt.channels > targetCh -> 20_000L - alt.channels * 500L
+                else -> -50_000L
+            }
+            if (alt.bitResolution >= targetBits) {
+                score += 50_000L - (alt.bitResolution - targetBits) * 40L
+                if (alt.bitResolution == 24 && alt.subslotSize == 4 && isHighSpeed) score += 25L
+            } else {
+                score += alt.bitResolution * 500L
+            }
+            if (alt.epOutSyncType == ISO_SYNC_ASYNC) {
+                score += 4_000L
+                if (alt.epFeedbackAddress != 0) score += 1_500L
+            } else if (alt.epOutSyncType == ISO_SYNC_ADAPTIVE) {
+                score += 1_000L
+            }
+            if (alt.epOutMaxPacket >= paddedNominal) score += 800L
+            if (targetBits == 16 && alt.subslotSize == 2) score += 300L
+
+            if (score > bestScore) {
+                bestScore = score
+                best = alt
+            }
+        }
+        return best
+    }
+
+    /**
+     * 无损恢复 FFmpeg 24-bit Float PCM (`s24 / 8388608.0f`) 为精确 24-bit 有符号整数（`[-8388608, 8388607]`）。
+     */
+    fun packFloatSampleToInt24(sample: Float): Int {
+        if (!sample.isFinite()) return 0
+        val q = (sample.toDouble() * 8_388_608.0).roundToLong()
+        return q.coerceIn(-8_388_608L, 8_388_607L).toInt()
+    }
+
+    /**
+     * 将 24-bit 有符号样本按 USB Audio 2.0 规范打包为 3 字节紧凑 LE 或 4 字节 MSB 左对齐 LE（低 8 位补零）。
+     */
+    fun packInt24ToSubslotBytes(sample24: Int, subslotBytes: Int): ByteArray {
+        val clamped = sample24.coerceIn(-8_388_608, 8_388_607)
+        return when (subslotBytes) {
+            3 -> byteArrayOf(
+                (clamped and 0xFF).toByte(),
+                ((clamped shr 8) and 0xFF).toByte(),
+                ((clamped shr 16) and 0xFF).toByte()
+            )
+            4 -> {
+                val msb32 = clamped shl 8
+                byteArrayOf(
+                    (msb32 and 0xFF).toByte(),
+                    ((msb32 shr 8) and 0xFF).toByte(),
+                    ((msb32 shr 16) and 0xFF).toByte(),
+                    ((msb32 shr 24) and 0xFF).toByte()
+                )
+            }
+            else -> {
+                val s16 = (clamped shr 8).coerceIn(-32768, 32767)
+                byteArrayOf((s16 and 0xFF).toByte(), ((s16 shr 8) and 0xFF).toByte())
+            }
+        }
+    }
+
+    /**
+     * 将归一化音量 (`0f..1f`) 映射为感知对数 dB 曲线并按 DAC `resUnit256Db` 步进对齐（单位 `1/256 dB`）。
+     */
+    fun percentToUnit256Db(
+        percent: Float,
+        minUnit256Db: Int,
+        maxUnit256Db: Int,
+        resUnit256Db: Int
+    ): Int {
+        if (maxUnit256Db <= minUnit256Db) return maxUnit256Db
+        val p = if (percent.isFinite()) percent.coerceIn(0f, 1f) else 0f
+        if (p <= 0.0001f) return minUnit256Db
+        if (p >= 0.9999f) return maxUnit256Db
+
+        val minDb = minUnit256Db / 256.0
+        val maxDb = maxUnit256Db / 256.0
+        val effectiveFloorDb = maxOf(minDb, minOf(maxDb - 6.0, PERCEPTUAL_MIN_FLOOR_DB))
+        // 感知平滑指数曲线：令 50% 落在约 -16 dB 左右，低音量段细腻、高音量段无突跳
+        val curved = p.toDouble().pow(0.55)
+        val targetDb = effectiveFloorDb + (maxDb - effectiveFloorDb) * curved
+        val rawUnits = (targetDb * 256.0).roundToInt().coerceIn(minUnit256Db, maxUnit256Db)
+        return snapToVolumeResolution(rawUnits, minUnit256Db, maxUnit256Db, resUnit256Db)
+    }
+
+    fun unit256DbToPercent(
+        unit256Db: Int,
+        minUnit256Db: Int,
+        maxUnit256Db: Int
+    ): Float {
+        if (maxUnit256Db <= minUnit256Db) return 1f
+        if (unit256Db <= minUnit256Db) return 0f
+        if (unit256Db >= maxUnit256Db) return 1f
+        val minDb = minUnit256Db / 256.0
+        val maxDb = maxUnit256Db / 256.0
+        val effectiveFloorDb = maxOf(minDb, minOf(maxDb - 6.0, PERCEPTUAL_MIN_FLOOR_DB))
+        val curDb = (unit256Db / 256.0).coerceIn(effectiveFloorDb, maxDb)
+        val span = (maxDb - effectiveFloorDb).coerceAtLeast(0.1)
+        val curved = ((curDb - effectiveFloorDb) / span).coerceIn(0.0, 1.0)
+        return curved.pow(1.0 / 0.55).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun snapToVolumeResolution(
+        rawUnit256Db: Int,
+        minUnit256Db: Int,
+        maxUnit256Db: Int,
+        resUnit256Db: Int
+    ): Int {
+        val clamped = rawUnit256Db.coerceIn(minUnit256Db, maxUnit256Db)
+        val step = resUnit256Db.coerceAtLeast(1)
+        if (step <= 1) return clamped
+        val offset = clamped - minUnit256Db
+        val snapped = minUnit256Db + ((offset + step / 2) / step) * step
+        return snapped.coerceIn(minUnit256Db, maxUnit256Db)
+    }
+
+    /**
+     * 防炸耳首次接管初始音量计算：
+     * - 未开启「0 dB 满幅直出锁定」时，按当前系统媒体音量比例映射，并严格施加安全上限（默认不超过 -12.0 dB）；
+     * - 开启「0 dB 满幅直出锁定」时，直接锁定 DAC `0 dB`（或硬件最大不增益档位）。
+     */
+    fun computeSafeInitialHardwareVolumeUnit256Db(
+        systemVolumeFraction: Float,
+        minUnit256Db: Int,
+        maxUnit256Db: Int,
+        resUnit256Db: Int,
+        fixedFullScale: Boolean,
+        safetyCeilingDb: Double = DEFAULT_SAFE_INITIAL_CEILING_DB
+    ): Int {
+        if (maxUnit256Db <= minUnit256Db) return maxUnit256Db
+        if (fixedFullScale) {
+            val zeroDbUnits = 0.coerceIn(minUnit256Db, maxUnit256Db)
+            return snapToVolumeResolution(zeroDbUnits, minUnit256Db, maxUnit256Db, resUnit256Db)
+        }
+        val mapped = percentToUnit256Db(systemVolumeFraction, minUnit256Db, maxUnit256Db, resUnit256Db)
+        val ceilingUnits = (safetyCeilingDb * 256.0).roundToInt().coerceIn(minUnit256Db, maxUnit256Db)
+        val capped = minOf(mapped, ceilingUnits)
+        return snapToVolumeResolution(capped, minUnit256Db, maxUnit256Db, resUnit256Db)
+    }
+
+    fun formatUnit256DbLabel(unit256Db: Int): String {
+        val db = unit256Db / 256.0
+        val clean = if (abs(db) < 0.05) 0.0 else db
+        return String.format(Locale.US, "%.1f dB", clean)
+    }
+
+    /**
+     * 解析异步反馈端点载荷（High-Speed 16.16 4字节 / Full-Speed 10.14 3字节），
+     * 并执行 ±2% 合法范围钳位校验，防止错误固件包引起时钟失步爆音。
+     * 返回校验通过的 16.16 定点每间隔样本数，非法值返回 `null`。
+     */
+    fun parseAsyncFeedbackRateFp(
+        payload: ByteArray,
+        isHighSpeed: Boolean,
+        sampleRateHz: Int,
+        bInterval: Int
+    ): Int? {
+        if (sampleRateHz < 8_000 || payload.size < 3) return null
+        val intervalsPerSec = computeIntervalsPerSec(bInterval, isHighSpeed)
+        val nominalFp = ((sampleRateHz.toLong() shl 16) / intervalsPerSec.toLong())
+        val minFp = (nominalFp * 98L) / 100L
+        val maxFp = (nominalFp * 102L) / 100L
+
+        val candidate: Long = if (isHighSpeed && payload.size >= 4) {
+            val raw1616 = le32(payload, 0)
+            val intervalMul = 1L shl (bInterval.coerceIn(1, 7) - 1)
+            val scaled = raw1616 * intervalMul
+            when {
+                scaled in minFp..maxFp -> scaled
+                raw1616 in minFp..maxFp -> raw1616
+                else -> return null
+            }
+        } else {
+            val raw1014 = le24(payload, 0).toLong()
+            val as1616 = raw1014 shl 2
+            if (as1616 in minFp..maxFp) as1616 else return null
+        }
+        return candidate.toInt()
+    }
+}

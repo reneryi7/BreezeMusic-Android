@@ -92,6 +92,8 @@ import android.provider.Settings
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -282,12 +284,21 @@ internal fun RedesignedTopHeaderBar(
     val context = LocalContext.current
     val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val carState by com.concept.music.service.CarSessionManager.state.collectAsStateWithLifecycle()
-    val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
+    val usbTopBar by remember(isEn) {
+        com.concept.music.service.UsbExclusiveAudioManager.state
+            .map { com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarSlice(it, isEn) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarSlice(
+            com.concept.music.service.UsbExclusiveAudioManager.state.value,
+            isEn
+        )
+    )
     val showCarCapsule = !com.concept.music.BuildConfig.IS_TABLET_FLAVOR &&
         carState.isCarModeActive &&
         onOpenCarControl != null
     val showUsbExclusiveCapsule = !showCarCapsule &&
-        usbState.isExclusiveActive
+        usbTopBar.shouldShowCapsule
     var outputRouteLabel by remember(isEn) { mutableStateOf(detectAudioOutputRouteLabel(context, isEn)) }
     DisposableEffect(context, isEn) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -467,9 +478,15 @@ internal fun RedesignedTopHeaderBar(
                         }
                     }
                 } else if (showUsbExclusiveCapsule) {
-                    val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
-                    val usbTint = if (isBitPerfect) com.concept.music.ui.theme.ConceptMintAccent else readableTopSecondary
-                    val usbCapsuleText = com.concept.music.service.UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(usbState, isEn)
+                    val isHardwareExclusive = usbTopBar.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE
+                    val isBitPerfect = isHardwareExclusive ||
+                        usbTopBar.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
+                    val usbTint = when {
+                        usbTopBar.isWaitingOrDeniedUsbPermission && !isHardwareExclusive -> com.concept.music.ui.theme.ConceptAmberAccent
+                        isBitPerfect -> com.concept.music.ui.theme.ConceptMintAccent
+                        else -> readableTopSecondary
+                    }
+                    val usbCapsuleText = usbTopBar.capsuleText
                     Box(
                         modifier = Modifier
                             .softCardClickable(
@@ -479,8 +496,7 @@ internal fun RedesignedTopHeaderBar(
                                     if (onOpenUsbControl != null) {
                                         onOpenUsbControl()
                                     } else {
-                                        val devName = usbState.connectedUsbDevice?.productName.orEmpty().ifBlank { "USB DAC" }
-                                        Toast.makeText(context, "$devName · ${usbState.statusReason}", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "${usbTopBar.deviceName} · ${usbTopBar.statusReason}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             )

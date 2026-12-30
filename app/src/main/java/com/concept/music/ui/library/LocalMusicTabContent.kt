@@ -49,6 +49,7 @@ import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
 import com.concept.music.ui.components.FloatingLocateCurrentSongButton
 import com.concept.music.ui.components.FloatingScrollToTopButton
+import com.concept.music.ui.components.PlayingAudioWaveIndicator
 import com.concept.music.ui.components.conceptDragRangeSelectHost
 import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberConceptDragRangeSelectState
@@ -128,6 +129,7 @@ internal fun LocalMusicTabContent(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val isDark = LocalIsDarkTheme.current
+    val isEn = com.concept.music.util.LocalIsEnglishUi.current
     val adaptive = LocalConceptAdaptiveInfo.current
     val cyanAccent = conceptCyanAccentColor()
     val goldAccent = conceptGoldAccentColor()
@@ -284,6 +286,18 @@ internal fun LocalMusicTabContent(
     var activePageListState by remember { mutableStateOf(rootListState) }
     val scrollScope = rememberCoroutineScope()
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
+
+    // 主动切换音质筛选或排序方式后平滑回到顶部，避免用户停留在列表深处误以为筛选/排序未生效
+    var lastCommittedFilterSort by remember { mutableStateOf(qualityFilter to sortOption) }
+    LaunchedEffect(qualityFilter, sortOption) {
+        val curPair = qualityFilter to sortOption
+        if (curPair != lastCommittedFilterSort) {
+            lastCommittedFilterSort = curPair
+            if (activePageListState.firstVisibleItemIndex > 0) {
+                activePageListState.smoothFastScrollToItem(0)
+            }
+        }
+    }
 
     val activeShowTrackList = drillDown != null || primaryTab == LocalPrimaryTab.ALL_SONGS
     val activePlayingTrackIndex = remember(activeShowTrackList, activeDisplayedTracks, currentPlayingSongId) {
@@ -520,10 +534,10 @@ internal fun LocalMusicTabContent(
                         // 2. 一级筛选：流体滑动 Tab 栏（全部歌曲 / 文件夹 / 歌手 / 专辑）
                         item(key = "local_primary_tabs") {
                             val primaryTabs = listOf(
-                                ConceptCategoryTabItem(LocalPrimaryTab.ALL_SONGS.key, "全部歌曲", summary.totalCount.toString(), ConceptPrimary),
-                                ConceptCategoryTabItem(LocalPrimaryTab.FOLDERS.key, "文件夹", folders.size.toString(), cyanAccent),
-                                ConceptCategoryTabItem(LocalPrimaryTab.ARTISTS.key, "歌手", allArtistGroupsBase.size.toString(), ConceptCoralAccent),
-                                ConceptCategoryTabItem(LocalPrimaryTab.ALBUMS.key, "专辑", allAlbumGroupsBase.size.toString(), goldAccent)
+                                ConceptCategoryTabItem(LocalPrimaryTab.ALL_SONGS.key, if (isEn) "All" else "全部歌曲", summary.totalCount.toString(), ConceptPrimary),
+                                ConceptCategoryTabItem(LocalPrimaryTab.FOLDERS.key, if (isEn) "Folders" else "文件夹", folders.size.toString(), cyanAccent),
+                                ConceptCategoryTabItem(LocalPrimaryTab.ARTISTS.key, if (isEn) "Artists" else "歌手", allArtistGroupsBase.size.toString(), ConceptCoralAccent),
+                                ConceptCategoryTabItem(LocalPrimaryTab.ALBUMS.key, if (isEn) "Albums" else "专辑", allAlbumGroupsBase.size.toString(), goldAccent)
                             )
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 ConceptSlidingCategoryTabs(
@@ -553,9 +567,9 @@ internal fun LocalMusicTabContent(
                     } else {
                         item(key = "local_drilldown_header") {
                             val (categoryLabel, titleLabel, badgeColor) = when (activeDrillDown) {
-                                is LocalDrillDownTarget.Folder -> Triple("文件夹", activeDrillDown.folderName, cyanAccent)
-                                is LocalDrillDownTarget.Artist -> Triple("歌手", activeDrillDown.artistName, ConceptCoralAccent)
-                                is LocalDrillDownTarget.Album -> Triple("专辑", activeDrillDown.albumName, goldAccent)
+                                is LocalDrillDownTarget.Folder -> Triple(if (isEn) "Folder" else "文件夹", activeDrillDown.folderName, cyanAccent)
+                                is LocalDrillDownTarget.Artist -> Triple(if (isEn) "Artist" else "歌手", activeDrillDown.artistName, ConceptCoralAccent)
+                                is LocalDrillDownTarget.Album -> Triple(if (isEn) "Album" else "专辑", activeDrillDown.albumName, goldAccent)
                             }
                             Column {
                                 LocalDrillDownHeaderCard(
@@ -583,12 +597,22 @@ internal fun LocalMusicTabContent(
 
                     // 3. 二级筛选工具条：左侧结果摘要 + 右侧多选（仅歌曲列表非空时显示）/ 音质 / 默认排序
                     item(key = "local_secondary_filter_bar") {
-                        val summaryLeftText = when {
-                            activeDrillDown != null -> "共 ${pageDisplayedTracks.size} 首曲目"
-                            primaryTab == LocalPrimaryTab.ALL_SONGS -> "${pageDisplayedTracks.size} 首歌曲"
-                            primaryTab == LocalPrimaryTab.FOLDERS -> "${displayedFolders.size} 个音乐目录"
-                            primaryTab == LocalPrimaryTab.ARTISTS -> "${displayedArtists.size} 位歌手"
-                            else -> "${displayedAlbums.size} 张专辑"
+                        val summaryLeftText = if (isEn) {
+                            when {
+                                activeDrillDown != null -> "${pageDisplayedTracks.size} tracks"
+                                primaryTab == LocalPrimaryTab.ALL_SONGS -> "${pageDisplayedTracks.size} tracks"
+                                primaryTab == LocalPrimaryTab.FOLDERS -> "${displayedFolders.size} folders"
+                                primaryTab == LocalPrimaryTab.ARTISTS -> "${displayedArtists.size} artists"
+                                else -> "${displayedAlbums.size} albums"
+                            }
+                        } else {
+                            when {
+                                activeDrillDown != null -> "共 ${pageDisplayedTracks.size} 首曲目"
+                                primaryTab == LocalPrimaryTab.ALL_SONGS -> "${pageDisplayedTracks.size} 首歌曲"
+                                primaryTab == LocalPrimaryTab.FOLDERS -> "${displayedFolders.size} 个音乐目录"
+                                primaryTab == LocalPrimaryTab.ARTISTS -> "${displayedArtists.size} 位歌手"
+                                else -> "${displayedAlbums.size} 张专辑"
+                            }
                         }
 
                         Row(
@@ -637,7 +661,7 @@ internal fun LocalMusicTabContent(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Text(
-                                                text = "多选",
+                                                text = com.concept.music.util.breezeText("多选", "Select"),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -650,10 +674,20 @@ internal fun LocalMusicTabContent(
 
                                 // 独立「音质」无框按钮 + 紧凑双层柔和软影锚点小浮窗（外部关闭亦完整播放收起动画，箭头实时同步）
                                 var isQualityPopupClosing by remember { mutableStateOf(false) }
+                                val qualityLabelForUi: (LocalQualityFilter) -> String = { qf ->
+                                    if (!isEn) qf.label else when (qf) {
+                                        LocalQualityFilter.ALL -> "All Formats"
+                                        LocalQualityFilter.HI_RES -> "Hi-Res"
+                                        LocalQualityFilter.FLAC_WAV -> "FLAC/WAV"
+                                        LocalQualityFilter.MP3_AAC -> "MP3/AAC"
+                                    }
+                                }
                                 Box {
                                     LocalFilterAnchorButton(
                                         icon = Icons.Rounded.GraphicEq,
-                                        label = if (qualityFilter == LocalQualityFilter.ALL) "音质" else qualityFilter.label,
+                                        label = if (qualityFilter == LocalQualityFilter.ALL) {
+                                            com.concept.music.util.breezeText("音质", "Quality")
+                                        } else qualityLabelForUi(qualityFilter),
                                         active = qualityFilter != LocalQualityFilter.ALL,
                                         expanded = activePopup == ActiveSecondaryPopup.QUALITY && !isQualityPopupClosing,
                                         accentColor = if (qualityFilter == LocalQualityFilter.HI_RES) goldAccent else cyanAccent,
@@ -668,7 +702,7 @@ internal fun LocalMusicTabContent(
                                     )
                                     LocalFilterFloatingPopup(
                                         expanded = activePopup == ActiveSecondaryPopup.QUALITY,
-                                        title = "音质筛选",
+                                        title = com.concept.music.util.breezeText("音质筛选", "Filter Quality"),
                                         popupWidth = 174.dp,
                                         onDismiss = {
                                             if (activePopup == ActiveSecondaryPopup.QUALITY) {
@@ -679,7 +713,7 @@ internal fun LocalMusicTabContent(
                                         items = LocalQualityFilter.entries.map { qf ->
                                             FilterPopupOption(
                                                 key = qf.key,
-                                                label = qf.label,
+                                                label = qualityLabelForUi(qf),
                                                 subtitle = qf.shortHint,
                                                 count = pageQualityCounts[qf] ?: 0,
                                                 selected = qf == qualityFilter,
@@ -702,10 +736,19 @@ internal fun LocalMusicTabContent(
 
                                 // 独立「排序」无框按钮（默认态直接展示「默认」）+ 超紧凑双层柔和软影锚点小浮窗
                                 var isSortPopupClosing by remember { mutableStateOf(false) }
+                                val sortLabelForUi: (LocalSortOption) -> String = { so ->
+                                    if (!isEn) so.label else when (so) {
+                                        LocalSortOption.DEFAULT -> "Default"
+                                        LocalSortOption.TITLE -> "Title"
+                                        LocalSortOption.ARTIST -> "Artist"
+                                        LocalSortOption.FILE_SIZE -> "Size"
+                                        LocalSortOption.DURATION -> "Duration"
+                                    }
+                                }
                                 Box {
                                     LocalFilterAnchorButton(
                                         icon = Icons.Rounded.SwapVert,
-                                        label = sortOption.label,
+                                        label = sortLabelForUi(sortOption),
                                         active = sortOption != LocalSortOption.DEFAULT,
                                         expanded = activePopup == ActiveSecondaryPopup.SORT && !isSortPopupClosing,
                                         accentColor = ConceptPrimary,
@@ -720,8 +763,8 @@ internal fun LocalMusicTabContent(
                                     )
                                     LocalFilterFloatingPopup(
                                         expanded = activePopup == ActiveSecondaryPopup.SORT,
-                                        title = "排序方式",
-                                        popupWidth = 118.dp,
+                                        title = com.concept.music.util.breezeText("排序方式", "Sort By"),
+                                        popupWidth = if (isEn) 136.dp else 118.dp,
                                         onDismiss = {
                                             if (activePopup == ActiveSecondaryPopup.SORT) {
                                                 activePopup = ActiveSecondaryPopup.NONE
@@ -731,7 +774,7 @@ internal fun LocalMusicTabContent(
                                         items = LocalSortOption.entries.map { so ->
                                             FilterPopupOption(
                                                 key = so.key,
-                                                label = so.label,
+                                                label = sortLabelForUi(so),
                                                 subtitle = so.shortHint,
                                                 count = null,
                                                 selected = so == sortOption,
@@ -1042,7 +1085,7 @@ internal fun LocalMusicTabContent(
                 ) {
                     LocalMultiSelectDockAction(
                         icon = Icons.Rounded.PlayArrow,
-                        label = "播放",
+                        label = com.concept.music.util.breezeText("播放", "Play"),
                         tint = ConceptPrimary,
                         enabled = hasSelection,
                         onClick = {
@@ -1055,7 +1098,7 @@ internal fun LocalMusicTabContent(
                     )
                     LocalMultiSelectDockAction(
                         icon = Icons.Rounded.QueuePlayNext,
-                        label = "下一首",
+                        label = com.concept.music.util.breezeText("下一首", "Next"),
                         tint = ConceptMintAccent,
                         enabled = hasSelection,
                         onClick = {
@@ -1069,7 +1112,7 @@ internal fun LocalMusicTabContent(
                     )
                     LocalMultiSelectDockAction(
                         icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        label = "加歌单",
+                        label = com.concept.music.util.breezeText("加歌单", "Playlist"),
                         tint = cyanAccent,
                         enabled = hasSelection,
                         onClick = { showBatchAddToPlaylistDialog = true },
@@ -1077,7 +1120,7 @@ internal fun LocalMusicTabContent(
                     )
                     LocalMultiSelectDockAction(
                         icon = Icons.Rounded.DeleteOutline,
-                        label = "移出曲库",
+                        label = com.concept.music.util.breezeText("移出曲库", "Remove"),
                         tint = MaterialTheme.colorScheme.error,
                         enabled = hasSelection,
                         onClick = { showBatchRemoveTracksDialog = true },
@@ -1285,11 +1328,10 @@ private fun LocalTrackRowCard(
                     )
                 }
                 isCurrent -> {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = activeHighlight,
-                        modifier = Modifier.size(18.dp)
+                    PlayingAudioWaveIndicator(
+                        color = activeHighlight,
+                        isPlaying = isPlaying,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 else -> {
@@ -1297,7 +1339,8 @@ private fun LocalTrackRowCard(
                         text = String.format(Locale.US, "%02d", index),
                         fontSize = 12.5.sp,
                         fontWeight = if (index in 1..3) FontWeight.Bold else FontWeight.SemiBold,
-                        color = if (index in 1..3) ConceptPrimary else subText.copy(alpha = 0.82f)
+                        color = if (index in 1..3) ConceptPrimary else subText.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
                     )
                 }
             }

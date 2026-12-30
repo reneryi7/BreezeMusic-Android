@@ -774,13 +774,15 @@ class PlaybackService : MediaLibraryService() {
         fun updateHandleAudioBecomingNoisy(enabled: Boolean) {
             val effectiveEnabled = enabled && AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
             val svc = activeServiceInstance ?: return
+            svc.desiredHandleBecomingNoisySnapshot = effectiveEnabled
+            val applyNow = effectiveEnabled && !UsbExclusiveAudioManager.state.value.isUserSpaceHardwareExclusiveActive
             runCatching {
                 val mainLooper = Looper.getMainLooper()
                 if (mainLooper == null || Looper.myLooper() == mainLooper) {
-                    svc.player?.setHandleAudioBecomingNoisy(effectiveEnabled)
+                    svc.player?.setHandleAudioBecomingNoisy(applyNow)
                 } else {
                     mainHandler?.post {
-                        svc.player?.setHandleAudioBecomingNoisy(effectiveEnabled)
+                        svc.player?.setHandleAudioBecomingNoisy(applyNow)
                     }
                 }
             }
@@ -941,6 +943,9 @@ class PlaybackService : MediaLibraryService() {
     @Volatile
     internal var climaxModeEnabledSnapshot: Boolean = false
 
+    @Volatile
+    internal var desiredHandleBecomingNoisySnapshot: Boolean = false
+
     internal var lastAppliedAudioOffloadEnabled: Boolean = false
     internal var offloadEnterDebounceRunnable: Runnable? = null
 
@@ -1027,6 +1032,7 @@ class PlaybackService : MediaLibraryService() {
         val initialHandleBecomingNoisy = !isStandaloneCar &&
             pauseOnHeadsetDisconnect &&
             AppPermissionManager.isPermissionEnabled(AppPermissionType.AUDIO_HARDWARE)
+        desiredHandleBecomingNoisySnapshot = initialHandleBecomingNoisy
 
         val buildDeckSlot: (Int, Boolean) -> CrossfadeDeckSlot = { slotId, initialPrimary ->
             val masteringProcessor = ConceptMasteringAudioProcessor().apply {
@@ -1043,12 +1049,24 @@ class PlaybackService : MediaLibraryService() {
                     enableFloatOutput: Boolean,
                     enableAudioTrackPlaybackParameters: Boolean
                 ): AudioSink {
-                    return DefaultAudioSink.Builder(context)
+                    // 开启 setEnableFloatOutput(true) 使 FfmpegAudioRenderer.shouldOutputFloat() 返回 true，
+                    // 彻底根治 24-bit Hi-Res FLAC 在解码阶段被截断为 16-bit PCM 的精度损失
+                    val defaultSink = DefaultAudioSink.Builder(context)
                         .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                         .setAudioProcessors(arrayOf(masteringProcessor))
-                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableFloatOutput(true)
                         .setEnableAudioTrackPlaybackParams(false)
                         .build()
+                    return if (initialPrimary && !isStandaloneCar) {
+                        com.concept.music.service.usb.UsbRoutingAudioSink(
+                            delegate = defaultSink,
+                            onTrackFormatConfigured = { sr, enc ->
+                                UsbExclusiveAudioManager.onTrackAudioFormatChanged(appCtx, sr, enc)
+                            }
+                        )
+                    } else {
+                        defaultSink
+                    }
                 }
 
                 override fun buildAudioRenderers(
@@ -1230,14 +1248,38 @@ class PlaybackService : MediaLibraryService() {
             postSyncDynamicAudioOffload(allowDeferredExitOnScreenOn = !urgent)
         }
         if (!isStandaloneCar) {
+            com.concept.music.service.usb.UsbHostExclusiveSession.registerLifecycle(appCtx)
+            UsbExclusiveAudioManager.onBeforeClaimUsbHostHardware = {
+                // 剥离内核 snd-usb-audio 前先暂停 BecomingNoisy 监听，防止系统误判有线拔出导致暂停播放
+                val latch = java.util.concurrent.CountDownLatch(1)
+                runOnMainThread {
+                    runCatching { player?.setHandleAudioBecomingNoisy(false) }
+                    latch.countDown()
+                }
+                if (Looper.myLooper() != Looper.getMainLooper()) {
+                    runCatching { latch.await(80L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                }
+            }
+            UsbExclusiveAudioManager.onUsbHostDetachedPauseRequested = { _, wasActive ->
+                if (wasActive && desiredHandleBecomingNoisySnapshot) {
+                    runOnMainThread {
+                        val activeP = player ?: return@runOnMainThread
+                        if (activeP.isPlaying || activeP.playWhenReady) {
+                            runCatching { activeP.pause() }
+                        }
+                    }
+                }
+            }
             UsbExclusiveAudioManager.onRoutingStateChanged = { preferredDevice, exclusiveActive, requiresAudioTrackRebind ->
                 runOnMainThread {
                     val activeP = player ?: return@runOnMainThread
+                    val userSpaceActive = UsbExclusiveAudioManager.state.value.isUserSpaceHardwareExclusiveActive
+                    activeP.setHandleAudioBecomingNoisy(desiredHandleBecomingNoisySnapshot && !userSpaceActive)
                     activeP.setPreferredAudioDevice(preferredDevice)
                     activeP.setUsbExclusiveActive(exclusiveActive)
                     syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
                     if (requiresAudioTrackRebind) {
-                        activeP.rebindPrimaryAudioTrackForUsbExclusive()
+                        activeP.rebindPrimarySinkForUsbModeSwitch()
                     }
                 }
             }
@@ -2128,8 +2170,11 @@ class PlaybackService : MediaLibraryService() {
         AudioEffectManager.onDspBypassStateChanged = null
         AudioRhythmTelemetry.onTelemetryActiveChanged = null
         if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            UsbExclusiveAudioManager.onBeforeClaimUsbHostHardware = null
+            UsbExclusiveAudioManager.onUsbHostDetachedPauseRequested = null
             UsbExclusiveAudioManager.onRoutingStateChanged = null
             UsbExclusiveAudioManager.releaseAndClear(applicationContext)
+            com.concept.music.service.usb.UsbHostExclusiveSession.unregisterLifecycle(applicationContext)
         }
         SystemLyricBridge.onDesktopLyricNotificationStateChanged = null
         val staleCarControllers = verifiedCarControllers.toList()

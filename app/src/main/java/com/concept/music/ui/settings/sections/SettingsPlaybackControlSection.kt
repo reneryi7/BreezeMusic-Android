@@ -482,20 +482,38 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
         // 卡片 3：USB DAC 硬件独占输出（归属「播放与外设」，与耳机线控同属外接音频硬件）
         item {
             val usbState by com.concept.music.service.UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
-            val isBitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
+            var showFullScaleConfirmDialog by remember { mutableStateOf(false) }
+            val isUserSpaceHardware = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE
+            val isApi34BitPerfect = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.BIT_PERFECT_API34
             val isDirectFallback = usbState.activeMode == com.concept.music.service.UsbExclusiveActiveMode.USB_DIRECT_FALLBACK
+            val needsUsbAuth = usbState.isWaitingOrDeniedUsbPermission && !isUserSpaceHardware
+
             val badgeColor = when {
-                isBitPerfect -> ConceptMintAccent
+                isUserSpaceHardware -> ConceptMintAccent
+                isApi34BitPerfect -> ConceptCyanAccent
+                needsUsbAuth -> ConceptAmberAccent
                 isDirectFallback -> ConceptCyanAccent
                 usbState.connectedUsbDevice != null -> ConceptPrimary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             val badgeLabel = when {
-                isBitPerfect -> if (isEn) "Bit-Perfect" else "源码独占"
-                isDirectFallback -> if (isEn) "USB Direct" else "USB 高精度直连"
+                isUserSpaceHardware -> {
+                    val uac = usbState.uacVersionLabel.replace(" ", "").ifBlank { "UAC" }
+                    if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+                }
+                isApi34BitPerfect -> if (isEn) "System Bit-Perfect" else "系统 Bit-Perfect"
+                needsUsbAuth -> {
+                    if (usbState.permissionState == com.concept.music.service.usb.UsbPermissionState.DENIED) {
+                        if (isEn) "USB Auth Denied" else "USB 未授权"
+                    } else {
+                        if (isEn) "Awaiting USB Auth" else "等待 USB 授权"
+                    }
+                }
+                isDirectFallback -> if (isEn) "USB System Direct" else "USB 系统直连"
                 usbState.connectedUsbDevice != null -> if (isEn) "DAC Ready" else "已连接"
                 else -> if (isEn) "Not Connected" else "未接入"
             }
+
             SettingsSectionCard(
                 title = if (isEn) "USB Exclusive Playback" else "USB 独占输出（外接 DAC）",
                 icon = Icons.Rounded.Usb
@@ -503,9 +521,9 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                 SettingToggleRow(
                     title = if (isEn) "USB DAC Exclusive Output" else "USB DAC 硬件独占直通",
                     subtitle = if (isEn) {
-                        "Prioritize Android 14+ Bit-Perfect USB output and auto-bypass DSP while connected"
+                        "User-space UAC1/UAC2 hardware takeover bypasses Android SRC on Android 8–17; auto-restores system audio & DSP on exit"
                     } else {
-                        "Android 14+ 优先请求硬件 Bit-Perfect 源码独占，低版本/受限机型自动降级 USB 专属直连；生效时自动旁路软件音效与交叉淡变，拔出即自动还原"
+                        "通过 USB Host 直管外接 DAC 绕过系统重采样与通知混音（全机型支持 24/32-bit 源码输出）；关闭独占立即归还系统音频无需重插"
                     },
                     checked = usbState.isPreferenceEnabled,
                     onCheckedChange = { enabled ->
@@ -513,14 +531,49 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         Toast.makeText(
                             context,
                             if (enabled) {
-                                if (isEn) "USB exclusive mode enabled" else "已开启 USB 独占输出（接入 USB DAC 自动生效）"
+                                if (isEn) "USB exclusive mode enabled" else "已开启 USB 独占输出（接入 USB DAC 自动接管）"
                             } else {
-                                if (isEn) "USB exclusive mode disabled" else "已关闭 USB 独占输出并恢复原有音效"
+                                if (isEn) "USB exclusive disabled, system audio restored" else "已关闭 USB 独占并归还系统音频"
                             },
                             Toast.LENGTH_SHORT
                         ).show()
                     }
                 )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // 双模式切换（保留硬件直管独占 vs 系统直连保留通知音）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.concept.music.ui.components.UsbModeChoiceTile(
+                        title = if (isEn) "Hardware Exclusive" else "硬件直管独占（推荐）",
+                        subtitle = if (isEn) "Bypass Android SRC" else "USB 授权直驱 · 绕过系统混音",
+                        selected = usbState.engineMode == com.concept.music.service.usb.UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE,
+                        accentColor = ConceptMintAccent,
+                        onClick = {
+                            com.concept.music.service.UsbExclusiveAudioManager.setEngineMode(
+                                context,
+                                com.concept.music.service.usb.UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    com.concept.music.ui.components.UsbModeChoiceTile(
+                        title = if (isEn) "System Direct" else "系统直连",
+                        subtitle = if (isEn) "Keep notifications" else "保留微信/来电提示音",
+                        selected = usbState.engineMode == com.concept.music.service.usb.UsbExclusiveEngineMode.SYSTEM_DIRECT_ONLY,
+                        accentColor = ConceptCyanAccent,
+                        onClick = {
+                            com.concept.music.service.UsbExclusiveAudioManager.setEngineMode(
+                                context,
+                                com.concept.music.service.usb.UsbExclusiveEngineMode.SYSTEM_DIRECT_ONLY
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -533,7 +586,7 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -568,6 +621,20 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                             }
                         }
 
+                        if (isUserSpaceHardware && usbState.uacVersionLabel.isNotBlank()) {
+                            val protoText = buildString {
+                                append(usbState.uacVersionLabel)
+                                if (usbState.isAsyncFeedbackActive) {
+                                    append(if (isEn) " · Async Feedback" else " · 异步时钟反馈")
+                                }
+                            }
+                            Text(
+                                text = if (isEn) "Protocol: $protoText" else "硬件协议：$protoText",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         val rateStr = com.concept.music.service.UsbExclusiveAudioManager.formatSampleRateShortLabel(
                             usbState.negotiatedSampleRateHz.takeIf { it > 0 } ?: usbState.trackSampleRateHz
                         )
@@ -575,7 +642,7 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         val formatLine = listOf(rateStr, encStr).filter { it.isNotBlank() }.joinToString(" · ")
                         if (usbState.isExclusiveActive && formatLine.isNotBlank()) {
                             Text(
-                                text = if (isEn) "Output format: $formatLine · DSP bypassed" else "当前输出格式：$formatLine · 已自动旁路软件音效",
+                                text = if (isEn) "Output format: $formatLine · DSP bypassed" else "源码规格：$formatLine · 已自动旁路软件音效",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = badgeColor,
@@ -585,7 +652,7 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
 
                         val hwRates = usbState.connectedUsbDevice?.supportedSampleRates.orEmpty()
                         if (hwRates.isNotEmpty()) {
-                            val hwText = hwRates.take(6).joinToString(" / ") {
+                            val hwText = hwRates.take(8).joinToString(" / ") {
                                 com.concept.music.service.UsbExclusiveAudioManager.formatSampleRateShortLabel(it)
                             }
                             Text(
@@ -598,6 +665,29 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                             )
                         }
 
+                        if (needsUsbAuth) {
+                            Button(
+                                onClick = {
+                                    com.concept.music.service.UsbExclusiveAudioManager.requestUsbHostPermission(context)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ConceptAmberAccent,
+                                    contentColor = Color(0xFF1F1600)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isEn) "Authorize USB DAC Access" else "授权访问 DAC（启用硬件独占）",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+
                         if (usbState.statusReason.isNotBlank()) {
                             Text(
                                 text = usbState.statusReason,
@@ -608,6 +698,81 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         }
                     }
                 }
+
+                // 硬件音量控制与 0 dB 满幅直出锁定（默认关闭，开启弹窗二次确认防炸耳）
+                if (isUserSpaceHardware && usbState.hardwareVolumeSupported) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "DAC Hardware Volume" else "DAC 硬件音量",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        val pctText = "${(usbState.hardwareVolumePercent * 100f).roundToInt()}%"
+                        val dbText = usbState.hardwareVolumeDbLabel
+                        Text(
+                            text = if (usbState.volumeFixedFullScale) {
+                                if (isEn) "Locked · 0.0 dB" else "满幅锁定 · 0.0 dB"
+                            } else if (dbText.isNotBlank()) {
+                                "$pctText ($dbText)"
+                            } else pctText,
+                            color = if (usbState.volumeFixedFullScale) ConceptAmberAccent else ConceptMintAccent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                        )
+                    }
+                    Slider(
+                        value = if (usbState.volumeFixedFullScale) 1f else usbState.hardwareVolumePercent,
+                        onValueChange = { next ->
+                            com.concept.music.service.UsbExclusiveAudioManager.setHardwareVolumeNormalized(next)
+                        },
+                        enabled = !usbState.volumeFixedFullScale,
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = ConceptMintAccent,
+                            activeTrackColor = ConceptMintAccent
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingToggleRow(
+                    title = if (isEn) "0 dB Full-Scale Output Lock" else "0 dB 满幅直出锁定（台放专用）",
+                    subtitle = if (isEn) {
+                        "Default off; locks DAC gain to 0 dB with safety confirmation to protect IEMs"
+                    } else {
+                        "默认关闭以防高敏耳塞炸耳；开启后锁定 DAC 硬件最大电平，仅建议外接带物理旋钮台放使用"
+                    },
+                    checked = usbState.volumeFixedFullScale,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            showFullScaleConfirmDialog = true
+                        } else {
+                            com.concept.music.service.UsbExclusiveAudioManager.setVolumeFixedFullScale(context, false)
+                        }
+                    },
+                    thumbColor = ConceptAmberAccent
+                )
+            }
+
+            if (showFullScaleConfirmDialog) {
+                com.concept.music.ui.components.UsbFullScaleVolumeConfirmDialog(
+                    isEn = isEn,
+                    onDismiss = { showFullScaleConfirmDialog = false },
+                    onConfirm = {
+                        showFullScaleConfirmDialog = false
+                        com.concept.music.service.UsbExclusiveAudioManager.setVolumeFixedFullScale(context, true)
+                        Toast.makeText(
+                            context,
+                            if (isEn) "Locked DAC hardware output at 0 dB" else "已锁定 DAC 硬件输出为 0 dB 满幅直出",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
         }
     }

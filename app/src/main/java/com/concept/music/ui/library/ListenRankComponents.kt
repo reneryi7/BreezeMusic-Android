@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -35,18 +36,24 @@ import com.concept.music.data.model.ArtistListenRankItem
 import com.concept.music.data.model.ListenRankItem
 import com.concept.music.data.model.Song
 import com.concept.music.ui.components.BadgeTag
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
+import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.LibraryShortcutGlyph
 import com.concept.music.ui.components.RefinedShortcutBadge
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.ConceptPagerMotionStyle
 import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalReducedMotionEnabled
+import com.concept.music.ui.theme.conceptBackdropSource
 import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.theme.conceptPagerPageMotion
 import com.concept.music.ui.theme.rememberCategorySwitchGraphicModifier
+import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.softClickable
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -71,154 +78,241 @@ internal fun ListenRankContentStage(
 ) {
     val scopes = ListenRankScope.entries
     val reducedMotion = LocalReducedMotionEnabled.current
+    val scrollScope = rememberCoroutineScope()
+    val rankBackdropState = rememberConceptBackdropState()
+    val pageListStates = remember { mutableStateMapOf<Int, LazyListState>() }
+
     // 切换「常听歌曲 / 最常听歌手」维度时，仅轻移下方领奖台与列表，绝不把 Hero 卡及其内部的胶囊按钮本身滑走
     val dimensionSwitchAnimMod = rememberCategorySwitchGraphicModifier(
         selectedIndex = dimension.ordinal
     )
 
-    // 原生 HorizontalPager 1:1 实时跟手滑动 + 第一梯队微景深呼吸动效（零离屏 FBO、三周期独立快照互不串数据）
-    HorizontalPager(
-        state = pagerState,
-        beyondBoundsPageCount = 1,
-        pageSpacing = 12.dp,
-        key = { idx -> scopes.getOrElse(idx) { DEFAULT_LISTEN_RANK_SCOPE }.key },
-        modifier = Modifier
-            .fillMaxSize()
-            .clipToBounds()
-    ) { pageIndex ->
-        val activeScope = scopes.getOrElse(pageIndex) { DEFAULT_LISTEN_RANK_SCOPE }
-        val pageSnapshot = snapshotForScope(activeScope)
-        val sortedSongs = pageSnapshot.sortedSongs
-        val sortedArtists = pageSnapshot.sortedArtists
-        val songQueue = pageSnapshot.songQueue
-        val maxSongPlays = pageSnapshot.maxSongPlays
-        val maxArtistPlays = pageSnapshot.maxArtistPlays
+    val currentPageIndex = pagerState.currentPage
+    val activeScopeForControls = scopes.getOrElse(currentPageIndex) { DEFAULT_LISTEN_RANK_SCOPE }
+    val activeSnapshotForControls = snapshotForScope(activeScopeForControls)
+    val activePageListState = pageListStates[currentPageIndex]
 
-        val listState = rememberLazyListState()
-        val isCurrentPage = pagerState.currentPage == pageIndex
-        LaunchedEffect(listState, isCurrentPage) {
-            if (!isCurrentPage) return@LaunchedEffect
-            snapshotFlow { listState.canScrollBackward }
-                .collect { onTopScrolledChanged(it) }
+    // 三周期横滑切换时立即同步顶栏滚动分隔线状态
+    LaunchedEffect(currentPageIndex, activePageListState) {
+        if (activePageListState == null) {
+            onTopScrolledChanged(false)
+            return@LaunchedEffect
         }
-        val activeDim = dimension
-        val isEmpty = if (activeDim == ListenRankDimension.SONGS) sortedSongs.isEmpty() else sortedArtists.isEmpty()
-        val showSongPodium = activeDim == ListenRankDimension.SONGS && !ascending && sortedSongs.size >= 3
-        val showArtistPodium = activeDim == ListenRankDimension.ARTISTS && !ascending && sortedArtists.size >= 3
+        snapshotFlow { activePageListState.canScrollBackward }
+            .collect { onTopScrolledChanged(it) }
+    }
 
-        LazyColumn(
-            state = listState,
+    val showRankScrollToTop by remember(activePageListState) {
+        derivedStateOf {
+            val st = activePageListState ?: return@derivedStateOf false
+            st.firstVisibleItemIndex > 1 ||
+                (st.firstVisibleItemIndex == 1 && st.firstVisibleItemScrollOffset > 120)
+        }
+    }
+    val playingRankSongIndex = remember(dimension, activeSnapshotForControls.sortedSongs, currentPlayingSongId) {
+        if (dimension != ListenRankDimension.SONGS || currentPlayingSongId.isNullOrBlank()) {
+            -1
+        } else {
+            activeSnapshotForControls.sortedSongs.indexOfFirst { item ->
+                item.song.id == currentPlayingSongId ||
+                    (item.song.hash.isNotBlank() && currentPlayingSongId.contains(item.song.hash.take(8), ignoreCase = true))
+            }
+        }
+    }
+    val showRankLocateButton = dimension == ListenRankDimension.SONGS && playingRankSongIndex >= 0
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 原生 HorizontalPager 1:1 实时跟手滑动 + 第一梯队微景深呼吸动效（零离屏 FBO、三周期独立快照互不串数据）
+        HorizontalPager(
+            state = pagerState,
+            beyondBoundsPageCount = 1,
+            pageSpacing = 12.dp,
+            key = { idx -> scopes.getOrElse(idx) { DEFAULT_LISTEN_RANK_SCOPE }.key },
             modifier = Modifier
                 .fillMaxSize()
-                .conceptPagerPageMotion(
-                    pagerState = pagerState,
-                    page = pageIndex,
-                    style = ConceptPagerMotionStyle.BREEZE_DEPTH,
-                    reducedMotion = reducedMotion
-                ),
-            contentPadding = PaddingValues(bottom = 128.dp)
-        ) {
-            if (showHeroInsideList) {
-                item(key = "rank_hero_${activeScope.key}", contentType = "rank_hero") {
-                    heroContent(pageSnapshot)
-                }
-            }
+                .clipToBounds()
+                .conceptBackdropSource(
+                    state = rankBackdropState,
+                    enabled = showRankScrollToTop || showRankLocateButton
+                )
+        ) { pageIndex ->
+            val activeScope = scopes.getOrElse(pageIndex) { DEFAULT_LISTEN_RANK_SCOPE }
+            val pageSnapshot = snapshotForScope(activeScope)
+            val sortedSongs = pageSnapshot.sortedSongs
+            val sortedArtists = pageSnapshot.sortedArtists
+            val songQueue = pageSnapshot.songQueue
+            val maxSongPlays = pageSnapshot.maxSongPlays
+            val maxArtistPlays = pageSnapshot.maxArtistPlays
 
-            if (isEmpty) {
-                item(key = "rank_empty_item", contentType = "rank_empty") {
-                    ListenRankEmptyPlaceholder(
-                        scope = activeScope,
-                        goldAccent = goldAccent,
-                        modifier = Modifier
-                            .then(dimensionSwitchAnimMod)
-                            .padding(horizontal = horizontalPadding, vertical = 28.dp)
-                    )
-                }
-            } else if (activeDim == ListenRankDimension.SONGS) {
-                if (showSongPodium) {
-                    item(key = "rank_song_podium", contentType = "rank_podium") {
-                        SongTopThreePodium(
-                            topThree = sortedSongs.take(3),
-                            goldAccent = goldAccent,
-                            isDark = isDark,
-                            onSongClick = { song -> onPlaySong(song, songQueue) },
-                            modifier = Modifier
-                                .then(dimensionSwitchAnimMod)
-                                .padding(horizontal = horizontalPadding, vertical = 10.dp)
-                        )
-                    }
-                }
-                val listSongs = if (showSongPodium) sortedSongs.drop(3) else sortedSongs
-                itemsIndexed(
-                    items = listSongs,
-                    key = { idx, item -> "rank_song_${activeScope.key}_${item.song.hash.ifBlank { item.song.id }}_$idx" },
-                    contentType = { _, _ -> "rank_song_row" }
-                ) { idx, item ->
-                    val isCurrent = currentPlayingSongId != null &&
-                        (item.song.id == currentPlayingSongId ||
-                            (item.song.hash.isNotBlank() && currentPlayingSongId.contains(item.song.hash.take(8), ignoreCase = true)))
-                    OpenListenRankSongRow(
-                        item = item,
-                        maxPlays = maxSongPlays,
-                        isCurrent = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        goldAccent = goldAccent,
-                        elevatedBg = elevatedBg,
-                        onClick = { onPlaySong(item.song, songQueue) },
-                        onMoreClick = { onOpenSongMore(item.song) },
-                        modifier = Modifier
-                            .then(dimensionSwitchAnimMod)
-                            .padding(horizontal = horizontalPadding)
-                    )
-                    if (idx < listSongs.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = horizontalPadding + 60.dp, end = horizontalPadding + 12.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                        )
-                    }
-                }
-            } else {
-                if (showArtistPodium) {
-                    item(key = "rank_artist_podium", contentType = "rank_artist_podium") {
-                        ArtistTopThreePodium(
-                            topThree = sortedArtists.take(3),
-                            goldAccent = goldAccent,
-                            isDark = isDark,
-                            onArtistClick = { artist ->
-                                onOpenArtist(artist.artistId, artist.artistName, artist.songs)
-                            },
-                            modifier = Modifier
-                                .then(dimensionSwitchAnimMod)
-                                .padding(horizontal = horizontalPadding, vertical = 10.dp)
-                        )
-                    }
-                }
-                val listArtists = if (showArtistPodium) sortedArtists.drop(3) else sortedArtists
-                itemsIndexed(
-                    items = listArtists,
-                    key = { idx, item -> "rank_artist_${activeScope.key}_${item.artistName}_$idx" },
-                    contentType = { _, _ -> "rank_artist_row" }
-                ) { idx, artist ->
-                    OpenListenRankArtistRow(
-                        artist = artist,
-                        maxPlays = maxArtistPlays,
-                        goldAccent = goldAccent,
-                        elevatedBg = elevatedBg,
-                        onClick = { onOpenArtist(artist.artistId, artist.artistName, artist.songs) },
-                        modifier = Modifier
-                            .then(dimensionSwitchAnimMod)
-                            .padding(horizontal = horizontalPadding)
-                    )
-                    if (idx < listArtists.lastIndex) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = horizontalPadding + 60.dp, end = horizontalPadding + 12.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                        )
+            val listState = rememberLazyListState()
+            DisposableEffect(pageIndex, listState) {
+                pageListStates[pageIndex] = listState
+                onDispose {
+                    if (pageListStates[pageIndex] === listState) {
+                        pageListStates.remove(pageIndex)
                     }
                 }
             }
+            val activeDim = dimension
+            val isEmpty = if (activeDim == ListenRankDimension.SONGS) sortedSongs.isEmpty() else sortedArtists.isEmpty()
+            val showSongPodium = activeDim == ListenRankDimension.SONGS && !ascending && sortedSongs.size >= 3
+            val showArtistPodium = activeDim == ListenRankDimension.ARTISTS && !ascending && sortedArtists.size >= 3
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .conceptPagerPageMotion(
+                        pagerState = pagerState,
+                        page = pageIndex,
+                        style = ConceptPagerMotionStyle.BREEZE_DEPTH,
+                        reducedMotion = reducedMotion
+                    ),
+                contentPadding = PaddingValues(bottom = 128.dp)
+            ) {
+                if (showHeroInsideList) {
+                    item(key = "rank_hero_${activeScope.key}", contentType = "rank_hero") {
+                        heroContent(pageSnapshot)
+                    }
+                }
+
+                if (isEmpty) {
+                    item(key = "rank_empty_item", contentType = "rank_empty") {
+                        ListenRankEmptyPlaceholder(
+                            scope = activeScope,
+                            goldAccent = goldAccent,
+                            modifier = Modifier
+                                .then(dimensionSwitchAnimMod)
+                                .padding(horizontal = horizontalPadding, vertical = 28.dp)
+                        )
+                    }
+                } else if (activeDim == ListenRankDimension.SONGS) {
+                    if (showSongPodium) {
+                        item(key = "rank_song_podium", contentType = "rank_podium") {
+                            SongTopThreePodium(
+                                topThree = sortedSongs.take(3),
+                                goldAccent = goldAccent,
+                                isDark = isDark,
+                                onSongClick = { song -> onPlaySong(song, songQueue) },
+                                modifier = Modifier
+                                    .then(dimensionSwitchAnimMod)
+                                    .padding(horizontal = horizontalPadding, vertical = 10.dp)
+                            )
+                        }
+                    }
+                    val listSongs = if (showSongPodium) sortedSongs.drop(3) else sortedSongs
+                    itemsIndexed(
+                        items = listSongs,
+                        key = { idx, item -> "rank_song_${activeScope.key}_${item.song.hash.ifBlank { item.song.id }}_$idx" },
+                        contentType = { _, _ -> "rank_song_row" }
+                    ) { idx, item ->
+                        val isCurrent = currentPlayingSongId != null &&
+                            (item.song.id == currentPlayingSongId ||
+                                (item.song.hash.isNotBlank() && currentPlayingSongId.contains(item.song.hash.take(8), ignoreCase = true)))
+                        OpenListenRankSongRow(
+                            item = item,
+                            maxPlays = maxSongPlays,
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            goldAccent = goldAccent,
+                            elevatedBg = elevatedBg,
+                            onClick = { onPlaySong(item.song, songQueue) },
+                            onMoreClick = { onOpenSongMore(item.song) },
+                            modifier = Modifier
+                                .then(dimensionSwitchAnimMod)
+                                .padding(horizontal = horizontalPadding)
+                        )
+                        if (idx < listSongs.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = horizontalPadding + 60.dp, end = horizontalPadding + 12.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                            )
+                        }
+                    }
+                } else {
+                    if (showArtistPodium) {
+                        item(key = "rank_artist_podium", contentType = "rank_artist_podium") {
+                            ArtistTopThreePodium(
+                                topThree = sortedArtists.take(3),
+                                goldAccent = goldAccent,
+                                isDark = isDark,
+                                onArtistClick = { artist ->
+                                    onOpenArtist(artist.artistId, artist.artistName, artist.songs)
+                                },
+                                modifier = Modifier
+                                    .then(dimensionSwitchAnimMod)
+                                    .padding(horizontal = horizontalPadding, vertical = 10.dp)
+                            )
+                        }
+                    }
+                    val listArtists = if (showArtistPodium) sortedArtists.drop(3) else sortedArtists
+                    itemsIndexed(
+                        items = listArtists,
+                        key = { idx, item -> "rank_artist_${activeScope.key}_${item.artistName}_$idx" },
+                        contentType = { _, _ -> "rank_artist_row" }
+                    ) { idx, artist ->
+                        OpenListenRankArtistRow(
+                            artist = artist,
+                            maxPlays = maxArtistPlays,
+                            goldAccent = goldAccent,
+                            elevatedBg = elevatedBg,
+                            onClick = { onOpenArtist(artist.artistId, artist.artistName, artist.songs) },
+                            modifier = Modifier
+                                .then(dimensionSwitchAnimMod)
+                                .padding(horizontal = horizontalPadding)
+                        )
+                        if (idx < listArtists.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = horizontalPadding + 60.dp, end = horizontalPadding + 12.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 右下角统一悬浮返回顶部与定位当前播放按钮（兼容 Top 3 领奖台与普通列表偏移量）
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FloatingScrollToTopButton(
+                visible = showRankScrollToTop,
+                accentColor = goldAccent,
+                backdropState = rankBackdropState,
+                onClick = {
+                    activePageListState?.let { st ->
+                        scrollScope.launch { st.smoothFastScrollToItem(0) }
+                    }
+                }
+            )
+            FloatingLocateCurrentSongButton(
+                visible = showRankLocateButton,
+                accentColor = goldAccent,
+                backdropState = rankBackdropState,
+                onClick = {
+                    val st = activePageListState ?: return@FloatingLocateCurrentSongButton
+                    if (playingRankSongIndex >= 0) {
+                        val heroOffset = if (showHeroInsideList) 1 else 0
+                        val hasSongPodium = !ascending && activeSnapshotForControls.sortedSongs.size >= 3
+                        val targetLazyIndex = when {
+                            hasSongPodium && playingRankSongIndex < 3 -> heroOffset
+                            hasSongPodium -> (heroOffset + 1 + (playingRankSongIndex - 3) - 2).coerceAtLeast(0)
+                            else -> (heroOffset + playingRankSongIndex - 2).coerceAtLeast(0)
+                        }
+                        scrollScope.launch {
+                            st.smoothFastScrollToItem(targetLazyIndex)
+                        }
+                    }
+                }
+            )
         }
     }
 }

@@ -439,10 +439,16 @@ class LocalMusicAndMarqueeRegressionTest {
                 themeSrc.contains(".padding(start = 2.dp, end = 6.dp)")
         )
 
-        // 7. 默认排序显示「默认」且音质/排序浮窗缩窄消除右侧留白
-        assertTrue("本地排序按钮默认应展示 sortOption.label（默认）", localTabSrc.contains("label = sortOption.label"))
+        // 7. 默认排序显示「默认」且音质/排序浮窗缩窄消除右侧留白（支持中英双语标签与自适应紧凑宽度）
+        assertTrue(
+            "本地排序按钮默认应展示 sortOption.label（默认）或对应双语标签",
+            localTabSrc.contains("label = sortLabelForUi(sortOption)") || localTabSrc.contains("label = sortOption.label")
+        )
         assertTrue("音质筛选浮窗应缩窄为 174.dp", localTabSrc.contains("popupWidth = 174.dp"))
-        assertTrue("本地排序浮窗应大幅缩窄为 118.dp", localTabSrc.contains("popupWidth = 118.dp"))
+        assertTrue(
+            "本地排序浮窗中文应保持 118.dp 紧凑宽度",
+            localTabSrc.contains("popupWidth = 118.dp") || localTabSrc.contains("else 118.dp")
+        )
         assertTrue(
             "歌单/我喜欢排序浮窗应缩窄消除右侧留白",
             playlistDetailSrc.contains("if (canCustomSortTracks) 168.dp else 148.dp")
@@ -777,5 +783,30 @@ class LocalMusicAndMarqueeRegressionTest {
         buf[offset + 1] = ((v ushr 16) and 0xFF).toByte()
         buf[offset + 2] = ((v ushr 8) and 0xFF).toByte()
         buf[offset + 3] = (v and 0xFF).toByte()
+    }
+
+    @Test
+    fun testLocalAndCloudMinimalEnglishCopyAndWaveIndicatorGuards() {
+        val localCloudSrc = readProjectSource("ui/library/LocalAndCloudMusicScreen.kt")
+        val localTabSrc = readProjectSource("ui/library/LocalMusicTabContent.kt")
+        val localCompSrc = readProjectSource("ui/library/LocalMusicComponents.kt")
+
+        assertTrue(
+            "LocalAndCloudMusicScreen 顶栏溢出菜单与搜索占位提示应接入 breezeText 极简英文文案",
+            localCloudSrc.contains("Import Music Folder") &&
+                localCloudSrc.contains("Search local tracks")
+        )
+        assertTrue(
+            "LocalMusicTabContent 筛选/排序锚点与浮窗应接入极简英文文案",
+            localTabSrc.contains("Filter Quality") &&
+                localTabSrc.contains("Sort By") &&
+                localTabSrc.contains("PlayingAudioWaveIndicator(")
+        )
+        assertTrue(
+            "LocalMusicComponents 空态与 Hero 操作按钮应接入 breezeText 极简英文文案",
+            localCompSrc.contains("Import Local Music") &&
+                localCompSrc.contains("Play All") &&
+                localCompSrc.contains("Add Folder")
+        )
     }
 }

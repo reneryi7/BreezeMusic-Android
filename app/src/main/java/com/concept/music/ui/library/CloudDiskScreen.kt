@@ -443,7 +443,15 @@ fun CloudDiskScreen(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
-                                placeholder = { Text("搜索云盘歌名、歌手、专辑或格式 (如 flac)...", fontSize = 13.sp) },
+                                placeholder = {
+                                    Text(
+                                        com.concept.music.util.breezeText(
+                                            "搜索云盘歌名、歌手、专辑或格式 (如 flac)...",
+                                            "Search cloud tracks, artists, albums, formats..."
+                                        ),
+                                        fontSize = 13.sp
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = cyanAccent) },
                                 trailingIcon = {
                                     if (searchQuery.isNotEmpty()) {
@@ -543,8 +551,14 @@ fun CloudDiskScreen(
                                 onDismissSortPopup = { showSortPopup = false },
                                 onSortClosingChanged = { isSortPopupClosing = it },
                                 onSelectSort = { next ->
+                                    val changed = next != sortOption
                                     sortOption = next
                                     showSortPopup = false
+                                    if (changed && listState.firstVisibleItemIndex > 0) {
+                                        cloudPageScrollScope.launch {
+                                            listState.smoothFastScrollToItem(0)
+                                        }
+                                    }
                                 },
                                 onRefresh = {
                                     refreshSpin += 1

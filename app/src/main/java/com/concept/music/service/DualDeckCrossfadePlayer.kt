@@ -369,12 +369,12 @@ internal class DualDeckCrossfadePlayer(
     }
 
     /**
-     * Android 14+ 播放中途热切换 `AudioMixerAttributes` 后，对主 Deck 执行一次受 `isSwappingDecks`
-     * 屏障保护的轻量原位重载（48ms 防爆音微淡入 → stop 释放旧 AudioTrack → 原位保留队列与毫秒位置续播），
-     * 让当曲立即真正进入/退出硬件 Bit-Perfect 混音器而不向 UI 误发切歌闪跳事件。
+     * 播放中途热切换用户态 USB 硬件独占或 Android 14+ `AudioMixerAttributes` 后，
+     * 对主 Deck 执行一次受 `isSwappingDecks` 屏障保护的轻量原位重载（保留队列与毫秒位置无感续播，
+     * 不向 UI 误发切歌闪跳事件；切歌换采样率走 `UsbRoutingAudioSink.configure()` 内部无缝切钟，不再调用本方法）。
      */
-    fun rebindPrimaryAudioTrackForUsbExclusive() {
-        if (released || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+    fun rebindPrimarySinkForUsbModeSwitch() {
+        if (released) return
         val p = primaryDeck.exoPlayer
         val itemCount = p.mediaItemCount
         if (itemCount <= 0) return
@@ -388,7 +388,7 @@ internal class DualDeckCrossfadePlayer(
         for (i in 0 until itemCount) {
             items.add(p.getMediaItemAt(i))
         }
-        if (wasPlayWhenReady) {
+        if (wasPlayWhenReady && !AudioEffectManager.usbExclusiveHardwareBypass) {
             AudioEffectManager.requestAntiPopFadeIn(durationMs = 48)
         }
         isSwappingDecks = true
@@ -402,6 +402,10 @@ internal class DualDeckCrossfadePlayer(
         } finally {
             isSwappingDecks = false
         }
+    }
+
+    fun rebindPrimaryAudioTrackForUsbExclusive() {
+        rebindPrimarySinkForUsbModeSwitch()
     }
 
     fun setPreferredAudioDevice(deviceInfo: android.media.AudioDeviceInfo?) {

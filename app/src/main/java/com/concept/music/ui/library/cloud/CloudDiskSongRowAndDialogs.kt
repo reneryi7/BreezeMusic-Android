@@ -194,7 +194,8 @@ internal fun CloudSongRow(
                         text = String.format(Locale.US, "%02d", index),
                         fontSize = 12.5.sp,
                         fontWeight = if (index in 1..3) FontWeight.Bold else FontWeight.SemiBold,
-                        color = if (index in 1..3) ConceptPrimary else subText.copy(alpha = 0.82f)
+                        color = if (index in 1..3) ConceptPrimary else subText.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
                     )
                 }
             }
