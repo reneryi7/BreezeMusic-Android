@@ -42,10 +42,14 @@ import com.concept.music.service.AppPermissionType
 import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BatchSongDownloadDialog
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
+import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.SongDownloadDialog
 import com.concept.music.ui.components.conceptDragRangeSelectHost
 import com.concept.music.ui.components.rememberConceptDragRangeSelectState
+import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.ConceptFluidRefreshIcon
+import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.ConceptScrollAwareTopBarContainer
 import com.concept.music.ui.theme.ConceptStageBackground
 import com.concept.music.ui.theme.LocalConceptAdaptiveInfo
@@ -58,6 +62,7 @@ import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.conceptGoldAccentColor
 import com.concept.music.ui.theme.rememberConceptBackdropState
 import com.concept.music.ui.viewmodel.LibraryViewModel
+import kotlinx.coroutines.launch
 
 private val STANDALONE_CLOUD_UPLOAD_MIME_TYPES = arrayOf(
     "audio/*",
@@ -354,9 +359,29 @@ fun CloudDiskScreen(
         ) { innerPadding ->
             val cloudPageBackdropState = rememberConceptBackdropState()
             val cloudDragSelectState = rememberConceptDragRangeSelectState()
+            val cloudPageScrollScope = rememberCoroutineScope()
             val displayedCloudKvIds = remember(displayedItems) {
                 displayedItems.map { it.kvId }
             }
+            val playingCloudIndex = remember(displayedSongs, currentPlayingSongId) {
+                if (currentPlayingSongId.isNullOrBlank()) {
+                    -1
+                } else {
+                    displayedSongs.indexOfFirst { songModel ->
+                        songModel.id == currentPlayingSongId ||
+                            (songModel.hash.isNotBlank() && currentPlayingSongId.contains(songModel.hash.take(8), ignoreCase = true))
+                    }
+                }
+            }
+            val showCloudScrollToTop by remember(listState, selectionMode) {
+                derivedStateOf {
+                    !selectionMode && (
+                        listState.firstVisibleItemIndex > 2 ||
+                            (listState.firstVisibleItemIndex == 2 && listState.firstVisibleItemScrollOffset > 100)
+                        )
+                }
+            }
+            val showCloudLocateButton = !selectionMode && playingCloudIndex >= 0
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -372,7 +397,7 @@ fun CloudDiskScreen(
                         .fillMaxSize()
                         .conceptBackdropSource(
                             state = cloudPageBackdropState,
-                            enabled = selectionMode
+                            enabled = selectionMode || showCloudScrollToTop || showCloudLocateButton
                         )
                         .conceptDragRangeSelectHost(
                             state = cloudDragSelectState,
@@ -672,6 +697,43 @@ fun CloudDiskScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                         containerColor = MaterialTheme.colorScheme.surface,
                         contentColor = cyanAccent
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 18.dp, bottom = 104.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FloatingScrollToTopButton(
+                        visible = showCloudScrollToTop,
+                        accentColor = ConceptPrimary,
+                        backdropState = cloudPageBackdropState,
+                        onClick = {
+                            cloudPageScrollScope.launch {
+                                listState.smoothFastScrollToItem(0)
+                            }
+                        }
+                    )
+
+                    FloatingLocateCurrentSongButton(
+                        visible = showCloudLocateButton,
+                        accentColor = ConceptPrimary,
+                        backdropState = cloudPageBackdropState,
+                        onClick = {
+                            if (playingCloudIndex >= 0) {
+                                cloudPageScrollScope.launch {
+                                    val headerOffset = 2 +
+                                        (if (uploadTasks.isNotEmpty()) 1 else 0) +
+                                        (if (summary.songs.isNotEmpty()) 1 else 0)
+                                    val targetLazyIndex = (headerOffset + playingCloudIndex - 2).coerceAtLeast(0)
+                                    listState.smoothFastScrollToItem(targetLazyIndex)
+                                }
+                            }
+                        }
                     )
                 }
 

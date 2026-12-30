@@ -83,6 +83,7 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
     val linkPitchToSpeed = uiState.linkPitchToSpeed
     val sleepStopAfterCurrentSong = uiState.sleepStopAfterCurrentSong
     val sleepPendingStopAtTrackEnd = uiState.sleepPendingStopAtTrackEnd
+    val sleepExitAppOnFinish = uiState.sleepExitAppOnFinish
     val climaxModeEnabled = uiState.climaxModeEnabled
     val crossfadeSeconds = uiState.crossfadeSeconds
     val manualSkipCrossfadeEnabled = uiState.manualSkipCrossfadeEnabled
@@ -232,14 +233,16 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
         val isSleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
         val sleepStatusText = if (isEn) {
             when {
-                sleepTimerRemainingSec > 0L -> "${sleepTimerRemainingSec / 60}m ${sleepTimerRemainingSec % 60}s remaining"
-                sleepPendingStopAtTrackEnd -> "Stops after current track"
+                sleepTimerRemainingSec > 0L -> "${sleepTimerRemainingSec / 60}m ${sleepTimerRemainingSec % 60}s remaining" +
+                    if (sleepExitAppOnFinish) " · exit app" else ""
+                sleepPendingStopAtTrackEnd -> if (sleepExitAppOnFinish) "Exits app after current track" else "Stops after current track"
                 else -> "Off"
             }
         } else {
             when {
-                sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒"
-                sleepPendingStopAtTrackEnd -> "播完当前歌曲后停止"
+                sleepTimerRemainingSec > 0L -> "剩余 ${sleepTimerRemainingSec / 60}分${sleepTimerRemainingSec % 60}秒" +
+                    if (sleepExitAppOnFinish) " · 到点关闭应用" else ""
+                sleepPendingStopAtTrackEnd -> if (sleepExitAppOnFinish) "播完当前歌曲后退出并关闭应用" else "播完当前歌曲后停止"
                 else -> "定时未开启"
             }
         }
@@ -322,15 +325,23 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(15, 30, 45, 60).forEach { mins ->
+                listOf(15, 30, 45, 60, 90).forEach { mins ->
                     val isPresetActive = sleepTimerRemainingSec > 0L && sleepTimerSelectedPresetMinutes == mins
                     ConceptBorderlessChoicePill(
                         selected = isPresetActive,
                         label = if (isEn) "$mins min" else "${mins}分钟",
                         accentColor = ConceptPrimary,
                         onClick = {
-                            viewModel.setSleepTimer(mins, sleepStopAfterCurrentSong)
-                            Toast.makeText(context, if (isEn) "Sleep timer: $mins min" else "已设置 $mins 分钟后停止", Toast.LENGTH_SHORT).show()
+                            viewModel.setSleepTimer(mins, sleepStopAfterCurrentSong, sleepExitAppOnFinish)
+                            Toast.makeText(
+                                context,
+                                if (isEn) {
+                                    if (sleepExitAppOnFinish) "Sleep timer: $mins min (exit app)" else "Sleep timer: $mins min"
+                                } else {
+                                    if (sleepExitAppOnFinish) "已设置 $mins 分钟后停止并关闭应用" else "已设置 $mins 分钟后停止"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     )
                 }
@@ -339,8 +350,16 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                     label = if (isEn) "End of track" else "播完本首",
                     accentColor = ConceptPrimary,
                     onClick = {
-                        viewModel.setSleepTimer(0, true)
-                        Toast.makeText(context, if (isEn) "Stops after current track" else "将在当前歌曲播完后暂停", Toast.LENGTH_SHORT).show()
+                        viewModel.setSleepTimer(0, true, sleepExitAppOnFinish)
+                        Toast.makeText(
+                            context,
+                            if (isEn) {
+                                if (sleepExitAppOnFinish) "Exits app after current track" else "Stops after current track"
+                            } else {
+                                if (sleepExitAppOnFinish) "将在当前歌曲播完后退出并关闭应用" else "将在当前歌曲播完后暂停"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
             }
@@ -350,6 +369,13 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                 subtitle = if (isEn) "" else "倒计时结束后等待当前歌曲自然播完",
                 checked = sleepStopAfterCurrentSong,
                 onCheckedChange = { viewModel.setSleepStopAfterCurrentSongPreference(it) }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingToggleRow(
+                title = if (isEn) "Exit & Close App" else "播完退出并关闭应用",
+                subtitle = if (isEn) "" else "定时结束停止播放后自动退出并关闭应用",
+                checked = sleepExitAppOnFinish,
+                onCheckedChange = { viewModel.setSleepExitAppOnFinishPreference(it) }
             )
         }
     }

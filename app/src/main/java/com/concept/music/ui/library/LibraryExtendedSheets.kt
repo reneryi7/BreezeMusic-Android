@@ -2,7 +2,6 @@ package com.concept.music.ui.library
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -18,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,7 +36,10 @@ import androidx.compose.ui.zIndex
 import com.concept.music.data.model.Playlist
 import com.concept.music.ui.components.ConceptAdaptiveBottomSheetContainer
 import com.concept.music.ui.components.ConceptListDragReorderState
+import com.concept.music.ui.components.conceptSoftPopupShadow
+import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
 import com.concept.music.ui.theme.softClickable
 
@@ -53,7 +56,11 @@ fun PlaylistOrderSortSheet(
     onDismissStart: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     val cardBg = conceptElevatedSurfaceColor()
+    val draggedCardBg = remember(isDark, cardBg) {
+        ConceptPrimary.copy(alpha = if (isDark) 0.24f else 0.12f).compositeOver(cardBg.copy(alpha = 1f))
+    }
     val textPrimary = MaterialTheme.colorScheme.onSurface
     val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val haptic = LocalHapticFeedback.current
@@ -204,18 +211,23 @@ fun PlaylistOrderSortSheet(
                 }
                 val dragScale by animateFloatAsState(
                     targetValue = if (isDragged && !reorderState.isSettlingDrop) 1.028f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    ),
                     label = "plSortDragScale"
                 )
-                val dragElevation by animateDpAsState(
-                    targetValue = if (isDragged && !reorderState.isSettlingDrop) 12.dp else 0.dp,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "plSortDragElev"
+                val dragLiftProgress by animateFloatAsState(
+                    targetValue = if (isDragged && !reorderState.isSettlingDrop) 1f else 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    ),
+                    label = "plSortDragLiftProgress"
                 )
-                Surface(
-                    shape = RoundedCornerShape(15.dp),
-                    color = if (isDragged) ConceptPrimary.copy(alpha = 0.18f) else cardBg,
-                    shadowElevation = 0.dp,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(if (isDragged) 10f else 0f)
@@ -227,10 +239,21 @@ fun PlaylistOrderSortSheet(
                             }
                             scaleX = dragScale
                             scaleY = dragScale
-                            shadowElevation = dragElevation.toPx()
-                            shape = RoundedCornerShape(15.dp)
+                            shadowElevation = 0f
                             clip = false
                         }
+                        .then(
+                            if (isDragged) {
+                                Modifier.conceptSoftPopupShadow(
+                                    cornerRadius = 15.dp,
+                                    isDark = isDark,
+                                    ambientAlphaMultiplier = if (isDark) 1.05f else 0.88f,
+                                    progressProvider = { dragLiftProgress }
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .semantics {
                             contentDescription = "${pl.title}，第 ${displayOrderIdx + 1} 位，共 ${workingList.size} 项"
                             customActions = buildList {
@@ -243,6 +266,12 @@ fun PlaylistOrderSortSheet(
                             }
                         }
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(15.dp),
+                        color = if (isDragged) draggedCardBg else cardBg,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -319,6 +348,7 @@ fun PlaylistOrderSortSheet(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
                     }
                 }
             }

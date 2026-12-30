@@ -203,7 +203,8 @@ class PlaybackService : MediaLibraryService() {
     data class ServiceSleepTimerState(
         val remainingSec: Long = 0L,
         val stopAfterCurrentSong: Boolean = false,
-        val pendingStopAtTrackEnd: Boolean = false
+        val pendingStopAtTrackEnd: Boolean = false,
+        val exitAppOnFinish: Boolean = false
     ) {
         val isInFinalFade: Boolean
             get() = remainingSec in 1L..5L
@@ -232,20 +233,95 @@ class PlaybackService : MediaLibraryService() {
 
         internal fun safeServiceElapsedRealtime(): Long = ServiceSleepTimerController.safeServiceElapsedRealtime()
 
-        fun startServiceSleepTimer(minutes: Int, stopAfterCurrentSong: Boolean) =
-            ServiceSleepTimerController.startServiceSleepTimer(minutes, stopAfterCurrentSong) { activeServiceInstance?.player }
+        @Volatile
+        var onPrepareForSleepAppExit: (() -> Unit)? = null
+
+        private val sleepExitInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun startServiceSleepTimer(
+            minutes: Int,
+            stopAfterCurrentSong: Boolean,
+            exitAppOnFinish: Boolean = sleepTimerState.value.exitAppOnFinish
+        ) {
+            sleepExitInProgress.set(false)
+            ServiceSleepTimerController.startServiceSleepTimer(
+                minutes = minutes,
+                stopAfterCurrentSong = stopAfterCurrentSong,
+                exitAppOnFinish = exitAppOnFinish
+            ) { activeServiceInstance?.player }
+        }
 
         fun updateSleepStopAfterCurrentSongPref(stopAfter: Boolean) =
             ServiceSleepTimerController.updateSleepStopAfterCurrentSongPref(stopAfter) { activeServiceInstance?.player }
 
+        fun updateSleepExitAppOnFinishPref(exitApp: Boolean) =
+            ServiceSleepTimerController.updateSleepExitAppOnFinishPref(exitApp)
+
         fun clearPendingTrackEndStop() =
             ServiceSleepTimerController.clearPendingTrackEndStop { activeServiceInstance?.player }
 
-        fun cancelServiceSleepTimer() =
+        fun cancelServiceSleepTimer() {
+            sleepExitInProgress.set(false)
             ServiceSleepTimerController.cancelServiceSleepTimer { activeServiceInstance?.player }
+        }
+
+        fun consumePendingTrackEndStopWithExitFlag(markViewModelAck: Boolean = false): Pair<Boolean, Boolean> =
+            ServiceSleepTimerController.consumePendingTrackEndStopWithExitFlag(markViewModelAck)
 
         fun consumePendingTrackEndStop(markViewModelAck: Boolean = false): Boolean =
             ServiceSleepTimerController.consumePendingTrackEndStop(markViewModelAck)
+
+        /**
+         * 睡眠定时到期且开启「播完退出并关闭应用」时的优雅全链路关闭：
+         * 1. 先立即落盘当前播放位置、队列与本机听歌统计，停止白噪音与桌面悬浮歌词并释放 USB DAC；
+         * 2. 暂停并停止媒体引擎、撤销前台通知栏并退出 `PlaybackService`；
+         * 3. 结束并移除全部 `MainActivity` 任务栈，延迟等待缓冲/磁盘刷新收口后再彻底结束进程。
+         */
+        fun requestSleepTimerExitApp() {
+            ServiceSleepTimerController.onExitAppActionOverride?.let { hook ->
+                hook.invoke()
+                return
+            }
+            if (!sleepExitInProgress.compareAndSet(false, true)) return
+            val executeExit = Runnable {
+                runCatching { onPrepareForSleepAppExit?.invoke() }
+                runCatching { com.concept.music.data.vip.VipManager.history.flushPendingPersist() }
+                runCatching { com.concept.music.data.vip.VipManager.listenStats.flushPendingPersist() }
+                runCatching { AmbientSoundManager.stopForAppExit() }
+                runCatching { SystemLyricBridge.detachOverlayForAppExit() }
+                val svc = activeServiceInstance
+                val appCtx = svc?.applicationContext ?: fallbackAppContext
+                if (!com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+                    runCatching { UsbExclusiveAudioManager.releaseAndClear(appCtx) }
+                }
+                if (svc != null) {
+                    svc.pauseAllPlayersAndStopSelfForExit()
+                } else if (appCtx != null) {
+                    runCatching {
+                        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                        nm?.cancel(MEDIA_NOTIFICATION_ID)
+                    }
+                }
+                MainActivity.finishAndRemoveAllTasksForExit()
+                val looper = runCatching { Looper.getMainLooper() }.getOrNull()
+                if (looper != null) {
+                    (mainHandler ?: Handler(looper)).postDelayed({
+                        if (!sleepExitInProgress.get() || isAppPlaybackActive) return@postDelayed
+                        runCatching {
+                            val nm = appCtx?.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                            nm?.cancel(MEDIA_NOTIFICATION_ID)
+                        }
+                        runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
+                    }, 480L)
+                }
+            }
+            val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                executeExit.run()
+            } else {
+                (mainHandler ?: Handler(mainLooper)).post(executeExit)
+            }
+        }
 
         const val ACTION_CUSTOM_TOGGLE_FAVORITE = "com.concept.music.action.TOGGLE_FAVORITE"
         const val ACTION_CUSTOM_DESKTOP_LYRIC_OR_UNLOCK = "com.concept.music.action.DESKTOP_LYRIC_OR_UNLOCK"
@@ -1183,6 +1259,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlaybackActiveSignal(isPlaying)
                 if (isPlaying) {
+                    sleepExitInProgress.set(false)
                     cancelFgsBootstrapTimeout()
                     pausedForTransientFocusLoss = false
                     carNetworkRetryCount = 0
@@ -1353,10 +1430,16 @@ class PlaybackService : MediaLibraryService() {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
                 ) {
-                    if (consumePendingTrackEndStop(markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null)) {
+                    val (consumedStop, shouldExitApp) = consumePendingTrackEndStopWithExitFlag(
+                        markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null
+                    )
+                    if (consumedStop) {
                         stoppedBySleep = true
                         exoPlayer.pause()
                         exoPlayer.volume = 1f
+                        if (shouldExitApp) {
+                            requestSleepTimerExitApp()
+                        }
                     }
                 } else {
                     clearPendingTrackEndStop()
@@ -1422,9 +1505,15 @@ class PlaybackService : MediaLibraryService() {
                         stopListenStatsTick()
                         ListenStatsCoordinator.onPlaybackEnded()
                     }
-                    if (consumePendingTrackEndStop(markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null)) {
+                    val (consumedStop, shouldExitApp) = consumePendingTrackEndStopWithExitFlag(
+                        markViewModelAck = PlaybackCoordinator.onSkipToNextDelegate != null
+                    )
+                    if (consumedStop) {
                         exoPlayer.pause()
                         exoPlayer.volume = 1f
+                        if (shouldExitApp) {
+                            requestSleepTimerExitApp()
+                        }
                         return
                     }
                     // 当系统回收 Activity 后 ViewModel 已脱离，由 Service 兜底自动续播下一首
@@ -1964,6 +2053,25 @@ class PlaybackService : MediaLibraryService() {
             mediaSession?.player?.playWhenReady = false
             p?.pause()
             p?.stop()
+        }
+        stopSelf()
+    }
+
+    /** 睡眠定时触发应用退出：立即撤销前台通知栏、停播并请求停服。 */
+    internal fun pauseAllPlayersAndStopSelfForExit() {
+        cancelFgsBootstrapTimeout()
+        runCatching {
+            mediaSession?.player?.playWhenReady = false
+            player?.pause()
+            player?.stop()
+        }
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundNotificationActive = false
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.cancel(MEDIA_NOTIFICATION_ID)
         }
         stopSelf()
     }

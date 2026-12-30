@@ -303,9 +303,10 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
             val shouldStopForSleep = (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) ||
                 PlaybackService.consumeViewModelTrackEndStopAck()
             if (shouldStopForSleep) {
+                val vmExitPref = mutableState.value.sleepExitAppOnFinish
                 activePlayer?.pause()
                 activePlayer?.volume = 1f
-                PlaybackService.consumePendingTrackEndStop()
+                val (consumedInVm, svcExitFlag) = PlaybackService.consumePendingTrackEndStopWithExitFlag()
                 mutableState.update {
                     it.copy(
                         isPlaying = false,
@@ -313,6 +314,13 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
                     )
                 }
                 updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+                if (playerOverride == null) {
+                    if (consumedInVm && (svcExitFlag || vmExitPref)) {
+                        PlaybackService.requestSleepTimerExitApp()
+                    }
+                } else if (vmExitPref) {
+                    com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride?.invoke()
+                }
                 return
             }
             if (activePlayer?.isPlaying == true || mutableState.value.isPlaying) {
@@ -339,9 +347,10 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
         val shouldStopForSleep = (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) ||
             PlaybackService.consumeViewModelTrackEndStopAck()
         if (shouldStopForSleep) {
+            val vmExitPref = mutableState.value.sleepExitAppOnFinish
             activePlayer?.pause()
             activePlayer?.volume = 1f
-            PlaybackService.consumePendingTrackEndStop()
+            val (consumedInVm, svcExitFlag) = PlaybackService.consumePendingTrackEndStopWithExitFlag()
             mutableState.update {
                 it.copy(
                     isPlaying = false,
@@ -349,6 +358,13 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
                 )
             }
             updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+            if (playerOverride == null) {
+                if (consumedInVm && (svcExitFlag || vmExitPref)) {
+                    PlaybackService.requestSleepTimerExitApp()
+                }
+            } else if (vmExitPref) {
+                com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride?.invoke()
+            }
             return
         }
     }

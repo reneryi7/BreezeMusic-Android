@@ -40,6 +40,9 @@ internal object ServiceSleepTimerController {
     var selectedPresetMinutes: Int = 0
 
     @Volatile
+    internal var onExitAppActionOverride: (() -> Unit)? = null
+
+    @Volatile
     private var pendingViewModelTrackEndStopAckUntilMs: Long = 0L
 
     private val mainHandler: Handler? by lazy {
@@ -82,6 +85,7 @@ internal object ServiceSleepTimerController {
     fun startServiceSleepTimer(
         minutes: Int,
         stopAfterCurrentSong: Boolean,
+        exitAppOnFinish: Boolean = _sleepTimerState.value.exitAppOnFinish,
         activePlayerProvider: () -> Player?
     ) {
         serviceSleepJob?.cancel()
@@ -95,7 +99,8 @@ internal object ServiceSleepTimerController {
             _sleepTimerState.value = PlaybackService.ServiceSleepTimerState(
                 remainingSec = 0L,
                 stopAfterCurrentSong = stopAfterCurrentSong,
-                pendingStopAtTrackEnd = stopAfterCurrentSong
+                pendingStopAtTrackEnd = stopAfterCurrentSong,
+                exitAppOnFinish = exitAppOnFinish
             )
             PlaybackService.syncSleepStopAtTrackEndHint()
             return
@@ -104,7 +109,8 @@ internal object ServiceSleepTimerController {
         _sleepTimerState.value = PlaybackService.ServiceSleepTimerState(
             remainingSec = totalSec,
             stopAfterCurrentSong = stopAfterCurrentSong,
-            pendingStopAtTrackEnd = stopAfterCurrentSong
+            pendingStopAtTrackEnd = stopAfterCurrentSong,
+            exitAppOnFinish = exitAppOnFinish
         )
         PlaybackService.syncSleepStopAtTrackEndHint()
         serviceSleepJob = serviceSleepScope.launch {
@@ -137,8 +143,10 @@ internal object ServiceSleepTimerController {
             }
             selectedPresetMinutes = 0
             var shouldWaitTrackEnd = false
+            var shouldExitApp = false
             _sleepTimerState.update { latest ->
                 shouldWaitTrackEnd = latest.stopAfterCurrentSong
+                shouldExitApp = latest.exitAppOnFinish
                 latest.copy(
                     remainingSec = 0L,
                     pendingStopAtTrackEnd = latest.stopAfterCurrentSong
@@ -156,7 +164,16 @@ internal object ServiceSleepTimerController {
                     playerInst.pause()
                     playerInst.volume = 1f
                 }
+                if (shouldExitApp) {
+                    PlaybackService.requestSleepTimerExitApp()
+                }
             }
+        }
+    }
+
+    fun updateSleepExitAppOnFinishPref(exitApp: Boolean) {
+        _sleepTimerState.update { cur ->
+            if (cur.exitAppOnFinish == exitApp) cur else cur.copy(exitAppOnFinish = exitApp)
         }
     }
 
@@ -213,13 +230,15 @@ internal object ServiceSleepTimerController {
         PlaybackService.syncSleepStopAtTrackEndHint()
     }
 
-    fun consumePendingTrackEndStop(markViewModelAck: Boolean = false): Boolean {
+    fun consumePendingTrackEndStopWithExitFlag(markViewModelAck: Boolean = false): Pair<Boolean, Boolean> {
         var consumed = false
+        var exitApp = false
         _sleepTimerState.update { cur ->
             if (!cur.pendingStopAtTrackEnd || cur.remainingSec > 0L) {
                 cur
             } else {
                 consumed = true
+                exitApp = cur.exitAppOnFinish
                 cur.copy(pendingStopAtTrackEnd = false)
             }
         }
@@ -229,6 +248,9 @@ internal object ServiceSleepTimerController {
             }
             PlaybackService.syncSleepStopAtTrackEndHint()
         }
-        return consumed
+        return consumed to exitApp
     }
+
+    fun consumePendingTrackEndStop(markViewModelAck: Boolean = false): Boolean =
+        consumePendingTrackEndStopWithExitFlag(markViewModelAck).first
 }

@@ -4203,4 +4203,110 @@ class UiAlignmentRegressionTest {
             albumCode.contains("matchStageBackdrop = !adaptiveInfo.useTwoPaneDetailLayout")
         )
     }
+
+    @Test
+    fun testDragReorderOpaqueSurfaceAndLocalCloudFloatingButtonsAndSleepExitUi() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+
+        // 1. 浅色/深色模式下歌单拖动排序行底色必须 100% 不透明，且杜绝外层透明 Box 叠加硬件 shadowElevation
+        val lightDragged = com.concept.music.ui.components.resolveDraggedSongRowSurfaceColor(
+            isDark = false,
+            baseSurface = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
+        )
+        val darkDragged = com.concept.music.ui.components.resolveDraggedSongRowSurfaceColor(
+            isDark = true,
+            baseSurface = androidx.compose.ui.graphics.Color(0xFF141D2E)
+        )
+        assertEquals("浅色拖动行背景必须 100% 不透明防阴影透底", 1f, lightDragged.alpha, 0.001f)
+        assertEquals("深色拖动行背景必须 100% 不透明防透底", 1f, darkDragged.alpha, 0.001f)
+
+        val dragRowCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/PlaylistDetailSheetsAndDragRow.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertFalse(
+            "InlineDraggableSongRow 严禁对透明外层 Box 施加硬件 dragElevationState.value.toPx()",
+            dragRowCode.contains("dragElevationState.value.toPx()")
+        )
+        assertTrue(
+            "InlineDraggableSongRow 应传递 dragLiftProgressProvider 驱动零透底柔影",
+            dragRowCode.contains("dragLiftProgressProvider =")
+        )
+
+        val songRowCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/SongItemRow.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "SongItemRow 拖动行应使用 conceptSoftPopupShadow 与不透明底色",
+            songRowCode.contains("Modifier.conceptSoftPopupShadow(") &&
+                songRowCode.contains("resolveDraggedSongRowSurfaceColor(")
+        )
+
+        val libSheetsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/LibraryExtendedSheets.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertFalse(
+            "PlaylistOrderSortSheet 严禁在半透明卡片上使用硬件 dragElevation.toPx()",
+            libSheetsCode.contains("dragElevation.toPx()")
+        )
+        assertTrue(
+            "PlaylistOrderSortSheet 应使用不透明复合底色与 conceptSoftPopupShadow",
+            libSheetsCode.contains("conceptSoftPopupShadow(") && libSheetsCode.contains("compositeOver(")
+        )
+
+        // 2. 本地音乐与音乐云盘（双页中心及独立云盘页）均接入返回顶部与定位当前播放悬浮按钮
+        val localTabCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/LocalMusicTabContent.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "LocalMusicTabContent 应包含 FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton",
+            localTabCode.contains("FloatingScrollToTopButton(") &&
+                localTabCode.contains("FloatingLocateCurrentSongButton(")
+        )
+
+        val cloudCompCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "CloudDiskTabContent 应包含 FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton",
+            cloudCompCode.contains("FloatingScrollToTopButton(") &&
+                cloudCompCode.contains("FloatingLocateCurrentSongButton(")
+        )
+
+        val cloudScreenCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskScreen.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "CloudDiskScreen 应包含 FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton",
+            cloudScreenCode.contains("FloatingScrollToTopButton(") &&
+                cloudScreenCode.contains("FloatingLocateCurrentSongButton(")
+        )
+
+        // 3. 定时播放弹窗与设置页均接入「播完退出并关闭应用」开关
+        val dialogsCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/components/NowPlayingDialogs.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "SleepTimerDialog 应包含播完退出并关闭应用开关",
+            dialogsCode.contains("exitAppOnFinish") && dialogsCode.contains("播完退出并关闭应用")
+        )
+
+        val settingsPlaybackCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/settings/sections/SettingsPlaybackControlSection.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "设置页睡眠定时卡片应包含播完退出并关闭应用开关",
+            settingsPlaybackCode.contains("sleepExitAppOnFinish") &&
+                settingsPlaybackCode.contains("播完退出并关闭应用")
+        )
+    }
 }

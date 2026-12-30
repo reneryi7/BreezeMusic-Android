@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,7 @@ import com.concept.music.ui.theme.ConceptPrimary
 import com.concept.music.ui.theme.LocalIsDarkTheme
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptCyanAccentColor
+import com.concept.music.ui.theme.conceptFloatingCardColor
 import com.concept.music.ui.theme.rememberIsLifecycleStarted
 
 private val SongCoverCornerShape = RoundedCornerShape(13.dp)
@@ -125,6 +127,13 @@ fun rememberOptimizedAsyncImageModel(
     }
 }
 
+internal fun resolveDraggedSongRowSurfaceColor(
+    isDark: Boolean,
+    baseSurface: Color
+): Color = ConceptPrimary
+    .copy(alpha = if (isDark) 0.24f else 0.12f)
+    .compositeOver(baseSurface.copy(alpha = 1f))
+
 @Composable
 fun SongItemRow(
     song: Song,
@@ -136,6 +145,7 @@ fun SongItemRow(
     showDurationInSubtitle: Boolean = false,
     isReorderMode: Boolean = false,
     isDraggingRow: Boolean = false,
+    dragLiftProgressProvider: () -> Float = { if (isDraggingRow) 1f else 0f },
     dragHandleModifier: Modifier = Modifier,
     rowLongPressDragModifier: Modifier = Modifier,
     trailingActionContent: (@Composable () -> Unit)? = null,
@@ -143,6 +153,10 @@ fun SongItemRow(
     onMoreClick: (() -> Unit)? = null
 ) {
     val isDark = LocalIsDarkTheme.current
+    val floatingCardBg = conceptFloatingCardColor()
+    val draggedRowSurfaceColor = remember(isDark, floatingCardBg) {
+        resolveDraggedSongRowSurfaceColor(isDark = isDark, baseSurface = floatingCardBg)
+    }
     val isUnavailable = song.copyrightUnavailable
     val goldTagColor = if (isDark) VipGold else Color(0xFFC47F00)
     val imageModel = rememberOptimizedAsyncImageModel(rawUrl = song.coverUrl, sizePx = 144, targetCdnSize = "150")
@@ -188,15 +202,23 @@ fun SongItemRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
+            .then(
+                if (isDraggingRow) {
+                    Modifier.conceptSoftPopupShadow(
+                        cornerRadius = 16.dp,
+                        isDark = isDark,
+                        ambientAlphaMultiplier = if (isDark) 1.05f else 0.88f,
+                        progressProvider = dragLiftProgressProvider
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .drawBehind {
                 if (isDraggingRow || isPlaying) {
                     val r = 16.dp.toPx()
                     drawRoundRect(
-                        color = if (isDraggingRow) {
-                            ConceptPrimary.copy(alpha = if (isDark) 0.22f else 0.14f)
-                        } else {
-                            ActiveRowBgColor
-                        },
+                        color = if (isDraggingRow) draggedRowSurfaceColor else ActiveRowBgColor,
                         cornerRadius = CornerRadius(r, r)
                     )
                 }

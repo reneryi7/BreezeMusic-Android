@@ -1053,6 +1053,17 @@ object SystemLyricBridge {
         }
     }
 
+    /** 应用定时退出时移除桌面悬浮歌词窗口，不篡改用户已保存的桌面歌词偏好开关。 */
+    fun detachOverlayForAppExit() {
+        val removeTask = Runnable { removeSystemOverlayViews() }
+        val looper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (looper == null || Looper.myLooper() == looper) {
+            removeTask.run()
+        } else {
+            Handler(looper).post(removeTask)
+        }
+    }
+
     private fun removeSystemOverlayViews() {
         val wm = windowManager
         overlayView?.let { v ->

@@ -184,6 +184,7 @@ data class PlayerUiState(
     val sleepTimerSelectedPresetMinutes: Int = 0,
     val sleepStopAfterCurrentSong: Boolean = false,
     val sleepPendingStopAtTrackEnd: Boolean = false,
+    val sleepExitAppOnFinish: Boolean = false,
     val climaxModeEnabled: Boolean = false,
     val climaxUnlockedForCurrentSong: Boolean = false,
     val accompanyModeEnabled: Boolean = false,

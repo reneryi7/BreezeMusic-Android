@@ -278,7 +278,8 @@ fun LocalAndCloudMusicScreen(
     val isLocalSelecting = activeTab == LocalCloudDefaultTab.LOCAL && localSelectionMode
     val isCloudSelecting = activeTab == LocalCloudDefaultTab.CLOUD && cloudSelectionMode
     val isAnySelecting = isLocalSelecting || isCloudSelecting
-    var isLocalCloudTopBarScrolled by remember { mutableStateOf(false) }
+    var localTopBarScrolled by remember { mutableStateOf(false) }
+    var cloudTopBarScrolled by remember { mutableStateOf(false) }
     val reducedMotion = LocalReducedMotionEnabled.current
     val dualTabScope = rememberCoroutineScope()
     val dualTabs = LocalCloudDefaultTab.entries
@@ -286,6 +287,11 @@ fun LocalAndCloudMusicScreen(
         initialPage = activeTab.ordinal,
         pageCount = { dualTabs.size }
     )
+    val isLocalCloudTopBarScrolled = if (dualPagerState.currentPage == LocalCloudDefaultTab.LOCAL.ordinal) {
+        localTopBarScrolled
+    } else {
+        cloudTopBarScrolled
+    }
     LaunchedEffect(activeTab) {
         val target = activeTab.ordinal
         if (dualPagerState.currentPage != target && !dualPagerState.isScrollInProgress) {
@@ -788,9 +794,7 @@ fun LocalAndCloudMusicScreen(
                                 onAddNextPlay = onAddNextPlay,
                                 onOpenSongActions = onOpenSongActions,
                                 onTopScrolledChanged = { scrolled ->
-                                    if (dualPagerState.currentPage == LocalCloudDefaultTab.LOCAL.ordinal) {
-                                        isLocalCloudTopBarScrolled = scrolled
-                                    }
+                                    localTopBarScrolled = scrolled
                                 }
                             )
                         }
@@ -812,9 +816,7 @@ fun LocalAndCloudMusicScreen(
                                 onOpenSongActions = onOpenSongActions,
                                 onOpenDownloadSettings = onOpenDownloadSettings,
                                 onTopScrolledChanged = { scrolled ->
-                                    if (dualPagerState.currentPage == LocalCloudDefaultTab.CLOUD.ordinal) {
-                                        isLocalCloudTopBarScrolled = scrolled
-                                    }
+                                    cloudTopBarScrolled = scrolled
                                 }
                             )
                         }

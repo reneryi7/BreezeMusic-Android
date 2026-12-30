@@ -47,11 +47,15 @@ import com.concept.music.ui.components.AddToPlaylistDialog
 import com.concept.music.ui.components.BadgeTag
 import com.concept.music.ui.components.ConceptSoftFloatingVisibility
 import com.concept.music.ui.components.CreatePlaylistDialog
+import com.concept.music.ui.components.FloatingLocateCurrentSongButton
+import com.concept.music.ui.components.FloatingScrollToTopButton
 import com.concept.music.ui.components.conceptDragRangeSelectHost
 import com.concept.music.ui.components.conceptSoftPopupShadow
 import com.concept.music.ui.components.rememberConceptDragRangeSelectState
 import com.concept.music.ui.components.rememberOptimizedAsyncImageModel
+import com.concept.music.ui.components.smoothFastScrollToItem
 import com.concept.music.ui.theme.*
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal sealed class LocalDrillDownTarget {
@@ -277,7 +281,30 @@ internal fun LocalMusicTabContent(
     }
 
     val rootListState = rememberLazyListState()
+    var activePageListState by remember { mutableStateOf(rootListState) }
+    val scrollScope = rememberCoroutineScope()
     val horizontalPad = if (adaptive.isLargeScreenDevice) adaptive.horizontalContentPadding else 16.dp
+
+    val activeShowTrackList = drillDown != null || primaryTab == LocalPrimaryTab.ALL_SONGS
+    val activePlayingTrackIndex = remember(activeShowTrackList, activeDisplayedTracks, currentPlayingSongId) {
+        if (!activeShowTrackList || currentPlayingSongId.isNullOrBlank()) {
+            -1
+        } else {
+            activeDisplayedTracks.indexOfFirst { track ->
+                currentPlayingSongId == track.id ||
+                    (!track.id.startsWith("local_") && currentPlayingSongId == "local_${track.id}")
+            }
+        }
+    }
+    val showLocalScrollToTop by remember(activePageListState, selectionMode) {
+        derivedStateOf {
+            !selectionMode && (
+                activePageListState.firstVisibleItemIndex > 2 ||
+                    (activePageListState.firstVisibleItemIndex == 2 && activePageListState.firstVisibleItemScrollOffset > 100)
+                )
+        }
+    }
+    val showLocalLocateButton = !selectionMode && activeShowTrackList && activePlayingTrackIndex >= 0
 
     // 严格 L2 隔离：轻柔相位包络微虚化横移 + 仅在 Tag 栏下方内容区响应左右轻滑，绝不波及顶部 Hero 卡与一级 Tag 栏
     val tabSwitchAnimMod = rememberCategorySwitchGraphicModifier(
@@ -335,7 +362,7 @@ internal fun LocalMusicTabContent(
                 .fillMaxSize()
                 .conceptBackdropSource(
                     state = localBackdropState,
-                    enabled = selectionMode
+                    enabled = selectionMode || showLocalScrollToTop || showLocalLocateButton
                 ),
             label = "localDrillDownPageTransition"
         ) { activeDrillDown ->
@@ -386,6 +413,11 @@ internal fun LocalMusicTabContent(
             val localDragSelectState = rememberConceptDragRangeSelectState()
             val displayedLocalTrackKeys = remember(pageDisplayedTracks) {
                 pageDisplayedTracks.map { it.id }
+            }
+            LaunchedEffect(listState, activeDrillDown, drillDown) {
+                if (activeDrillDown == drillDown) {
+                    activePageListState = listState
+                }
             }
             LaunchedEffect(listState, activeDrillDown) {
                 snapshotFlow { listState.canScrollBackward }
@@ -919,6 +951,42 @@ internal fun LocalMusicTabContent(
                     }
                 }
             }
+        }
+
+        // 右下角悬浮按钮组（多选态自动让位隐藏，接入同源实时磨砂玻璃材质）
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 104.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FloatingScrollToTopButton(
+                visible = showLocalScrollToTop,
+                accentColor = ConceptPrimary,
+                backdropState = localBackdropState,
+                onClick = {
+                    scrollScope.launch {
+                        activePageListState.smoothFastScrollToItem(0)
+                    }
+                }
+            )
+
+            FloatingLocateCurrentSongButton(
+                visible = showLocalLocateButton,
+                accentColor = ConceptPrimary,
+                backdropState = localBackdropState,
+                onClick = {
+                    if (activePlayingTrackIndex >= 0) {
+                        scrollScope.launch {
+                            val headerOffset = if (drillDown == null) 3 else 2
+                            val targetLazyIndex = (headerOffset + activePlayingTrackIndex - 2).coerceAtLeast(0)
+                            activePageListState.smoothFastScrollToItem(targetLazyIndex)
+                        }
+                    }
+                }
+            )
         }
 
         // 底部无框悬浮多选操作条（自动避让底部迷你播放栏）

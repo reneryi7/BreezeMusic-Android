@@ -432,15 +432,19 @@ internal fun SleepTimerDialog(
     remainingSec: Long,
     stopAfterCurrentSong: Boolean,
     pendingStopAtTrackEnd: Boolean,
+    selectedPresetMinutes: Int = 0,
+    exitAppOnFinish: Boolean = false,
     accentColor: Color = ConceptPrimary,
     secondaryAccentColor: Color = ConceptCyanAccent,
     onToggleStopAfterSongPref: (Boolean) -> Unit,
+    onToggleExitAppOnFinishPref: (Boolean) -> Unit = {},
     onSetTimer: (minutes: Int, stopAfterCurrentSong: Boolean) -> Unit,
     onCancelTimer: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var stopAfterSong by remember(stopAfterCurrentSong) { mutableStateOf(stopAfterCurrentSong) }
+    var exitApp by remember(exitAppOnFinish) { mutableStateOf(exitAppOnFinish) }
     val presets = listOf(15, 30, 45, 60, 90)
     val isTimerRunning = remainingSec > 0L || pendingStopAtTrackEnd
     val configuration = LocalConfiguration.current
@@ -559,18 +563,28 @@ internal fun SleepTimerDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             val statusText = if (isEnSleepBody) {
+                                val actionSuffix = if (exitApp) " & close app" else ""
                                 if (remainingSec > 0L) {
                                     "${formatDialogDuration(remainingSec * 1000L)} remaining" +
-                                        if (stopAfterSong) " (after track)" else ""
+                                        when {
+                                            stopAfterSong -> " (after track$actionSuffix)"
+                                            exitApp -> " (exit app)"
+                                            else -> ""
+                                        }
                                 } else {
-                                    "Stops after current track"
+                                    if (exitApp) "Exits app after current track" else "Stops after current track"
                                 }
                             } else {
                                 if (remainingSec > 0L) {
                                     "剩余 ${formatDialogDuration(remainingSec * 1000L)}" +
-                                        if (stopAfterSong) "（播完当前曲目后停止）" else ""
+                                        when {
+                                            stopAfterSong && exitApp -> "（播完当前曲目后退出应用）"
+                                            stopAfterSong -> "（播完当前曲目后停止）"
+                                            exitApp -> "（到点后退出并关闭应用）"
+                                            else -> ""
+                                        }
                                 } else {
-                                    "将在当前曲目播完后停止"
+                                    if (exitApp) "将在当前曲目播完后退出并关闭应用" else "将在当前曲目播完后停止"
                                 }
                             }
                             Text(
@@ -589,14 +603,19 @@ internal fun SleepTimerDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         presets.forEach { mins ->
+                            val isPresetSelected = remainingSec > 0L && selectedPresetMinutes == mins
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = palette.unselectedChipBg,
+                                color = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
                                 modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                     onSetTimer(mins, stopAfterSong)
                                     Toast.makeText(
                                         context,
-                                        if (isEnSleepBody) "Sleep timer: $mins min" else "已设置 $mins 分钟后停止",
+                                        if (isEnSleepBody) {
+                                            if (exitApp) "Sleep timer: $mins min (exit app)" else "Sleep timer: $mins min"
+                                        } else {
+                                            if (exitApp) "已设置 $mins 分钟后停止并关闭应用" else "已设置 $mins 分钟后停止"
+                                        },
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     requestDismiss()
@@ -605,8 +624,8 @@ internal fun SleepTimerDialog(
                                 Text(
                                     text = if (isEnSleepBody) "$mins min" else "${mins}分钟",
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.unselectedChipText,
+                                    fontWeight = if (isPresetSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (isPresetSelected) palette.selectedChipText else palette.unselectedChipText,
                                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                                 )
                             }
@@ -617,7 +636,15 @@ internal fun SleepTimerDialog(
                             color = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
                             modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                 onSetTimer(0, true)
-                                Toast.makeText(context, if (isEnSleepBody) "Stops after current track" else "将在当前歌曲播完后停止", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (isEnSleepBody) {
+                                        if (exitApp) "Exits app after current track" else "Stops after current track"
+                                    } else {
+                                        if (exitApp) "将在当前歌曲播完后退出并关闭应用" else "将在当前歌曲播完后停止"
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
                                 requestDismiss()
                             }
                         ) {
@@ -658,6 +685,44 @@ internal fun SleepTimerDialog(
                             onCheckedChange = {
                                 stopAfterSong = it
                                 onToggleStopAfterSongPref(it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.switchCheckedThumb,
+                                checkedTrackColor = palette.switchCheckedTrack,
+                                uncheckedThumbColor = palette.switchUncheckedThumb,
+                                uncheckedTrackColor = palette.switchUncheckedTrack,
+                                uncheckedBorderColor = palette.switchUncheckedBorder
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = if (isEnSleepBody) "Exit & close app when done" else "播完退出并关闭应用",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = textPrimary
+                                )
+                            )
+                            if (!isEnSleepBody) {
+                                Text(
+                                    text = "定时结束后自动停止播放并关闭应用",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = exitApp,
+                            onCheckedChange = {
+                                exitApp = it
+                                onToggleExitAppOnFinishPref(it)
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = palette.switchCheckedThumb,

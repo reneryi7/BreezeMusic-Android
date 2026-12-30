@@ -180,6 +180,14 @@ object AmbientSoundManager {
         evaluateEngineLoop()
     }
 
+    /** 应用定时退出时静默停止环境白噪音合成与音频焦点，不篡改用户已保存的频道与总开关偏好。 */
+    fun stopForAppExit() {
+        synchronized(engineLock) {
+            requestStandaloneAudioFocusIfNeeded(false)
+            stopSynthLoopLocked()
+        }
+    }
+
     fun setMasterEnabled(enabled: Boolean) {
         _state.update { it.copy(masterEnabled = enabled) }
         savePrefs()

@@ -535,6 +535,14 @@ internal fun MusicPlayerViewModel.setSleepStopAfterCurrentSongPreferenceImpl(ena
     }
 }
 
+internal fun MusicPlayerViewModel.setSleepExitAppOnFinishPreferenceImpl(enabled: Boolean) {
+    mutableState.update { it.copy(sleepExitAppOnFinish = enabled) }
+    prefs.edit().putBoolean("sleep_exit_app_on_finish_pref", enabled).apply()
+    if (playerOverride == null) {
+        PlaybackService.updateSleepExitAppOnFinishPref(enabled)
+    }
+}
+
 internal fun MusicPlayerViewModel.trimPrefetchedMediaItems() {
     prefetchJob?.cancel()
     activePlayer?.let { player ->
@@ -544,13 +552,20 @@ internal fun MusicPlayerViewModel.trimPrefetchedMediaItems() {
     }
 }
 
-private val SLEEP_TIMER_PRESET_MINUTES = setOf(15, 30, 45, 60)
+private val SLEEP_TIMER_PRESET_MINUTES = setOf(15, 30, 45, 60, 90)
 
-internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurrentSong: Boolean = mutableState.value.sleepStopAfterCurrentSong) {
+internal fun MusicPlayerViewModel.setSleepTimerImpl(
+    minutes: Int,
+    stopAfterCurrentSong: Boolean = mutableState.value.sleepStopAfterCurrentSong,
+    exitAppOnFinish: Boolean = mutableState.value.sleepExitAppOnFinish
+) {
     sleepTimerJob?.cancel()
     activePlayer?.volume = 1f
 
-    prefs.edit().putBoolean("sleep_stop_after_song_pref", stopAfterCurrentSong).apply()
+    prefs.edit()
+        .putBoolean("sleep_stop_after_song_pref", stopAfterCurrentSong)
+        .putBoolean("sleep_exit_app_on_finish_pref", exitAppOnFinish)
+        .apply()
 
     if (minutes <= 0 && !stopAfterCurrentSong) {
         if (playerOverride == null) {
@@ -561,7 +576,8 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
             it.copy(
                 sleepTimerRemainingSec = 0L,
                 sleepTimerSelectedPresetMinutes = 0,
-                sleepPendingStopAtTrackEnd = false
+                sleepPendingStopAtTrackEnd = false,
+                sleepExitAppOnFinish = exitAppOnFinish
             )
         }
         prefetchNextSong(mutableState.value.playlistQueue, mutableState.value.currentIndex)
@@ -571,7 +587,11 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
     if (minutes <= 0 && stopAfterCurrentSong) {
         trimPrefetchedMediaItems()
         if (playerOverride == null) {
-            PlaybackService.startServiceSleepTimer(0, stopAfterCurrentSong = true)
+            PlaybackService.startServiceSleepTimer(
+                minutes = 0,
+                stopAfterCurrentSong = true,
+                exitAppOnFinish = exitAppOnFinish
+            )
         }
         com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
         mutableState.update {
@@ -579,7 +599,8 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
                 sleepTimerRemainingSec = 0L,
                 sleepTimerSelectedPresetMinutes = 0,
                 sleepStopAfterCurrentSong = true,
-                sleepPendingStopAtTrackEnd = true
+                sleepPendingStopAtTrackEnd = true,
+                sleepExitAppOnFinish = exitAppOnFinish
             )
         }
         return
@@ -592,14 +613,19 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
             sleepTimerRemainingSec = totalSec,
             sleepTimerSelectedPresetMinutes = selectedPreset,
             sleepStopAfterCurrentSong = stopAfterCurrentSong,
-            sleepPendingStopAtTrackEnd = stopAfterCurrentSong
+            sleepPendingStopAtTrackEnd = stopAfterCurrentSong,
+            sleepExitAppOnFinish = exitAppOnFinish
         )
     }
 
     // 生产环境委托 PlaybackService 持有后台定时关闭，息屏或退至后台后依然精准停播
     if (playerOverride == null) {
         com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(selectedPreset)
-        PlaybackService.startServiceSleepTimer(minutes, stopAfterCurrentSong)
+        PlaybackService.startServiceSleepTimer(
+            minutes = minutes,
+            stopAfterCurrentSong = stopAfterCurrentSong,
+            exitAppOnFinish = exitAppOnFinish
+        )
         com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(selectedPreset)
         return
     }
@@ -619,6 +645,7 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
 
         com.concept.music.service.ServiceSleepTimerController.updateSelectedPresetMinutes(0)
         if (!mutableState.value.sleepStopAfterCurrentSong) {
+            val shouldExit = mutableState.value.sleepExitAppOnFinish
             activePlayer?.pause()
             activePlayer?.volume = 1f
             mutableState.update {
@@ -627,6 +654,9 @@ internal fun MusicPlayerViewModel.setSleepTimerImpl(minutes: Int, stopAfterCurre
                     sleepTimerSelectedPresetMinutes = 0,
                     sleepPendingStopAtTrackEnd = false
                 )
+            }
+            if (shouldExit) {
+                com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride?.invoke()
             }
         } else {
             trimPrefetchedMediaItems()

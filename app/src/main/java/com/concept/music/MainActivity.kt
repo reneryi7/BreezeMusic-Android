@@ -54,6 +54,25 @@ class MainActivity : ComponentActivity() {
         internal val openWidgetStudioRequestFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String?>?>(null)
         internal val openAudioRecognizeRequestFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val incomingVoiceSearchFlow = kotlinx.coroutines.flow.MutableStateFlow<IncomingVoiceSearchEvent?>(null)
+
+        private val activeActivityRefs = java.util.concurrent.CopyOnWriteArrayList<java.lang.ref.WeakReference<MainActivity>>()
+
+        internal fun finishAndRemoveAllTasksForExit() {
+            val snapshot = activeActivityRefs.toList()
+            for (ref in snapshot) {
+                val act = ref.get()
+                if (act == null || act.isDestroyed) {
+                    activeActivityRefs.remove(ref)
+                    continue
+                }
+                act.runOnUiThread {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        runCatching { act.finishAndRemoveTask() }
+                            .onFailure { runCatching { act.finishAffinity() } }
+                    }
+                }
+            }
+        }
     }
 
     private fun handleIncomingAudioRecognizeIntent(intent: android.content.Intent?) {
@@ -251,6 +270,8 @@ class MainActivity : ComponentActivity() {
             skipSplashThemePersist = true
         )
         super.onCreate(savedInstanceState)
+        activeActivityRefs.removeAll { it.get() == null || it.get() === this }
+        activeActivityRefs.add(java.lang.ref.WeakReference(this))
         handleIncomingWidgetIntent(intent)
         handleIncomingVoiceSearchIntent(intent)
         if (!BuildConfig.IS_CAR_FLAVOR) {
@@ -385,6 +406,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        activeActivityRefs.removeAll { it.get() == null || it.get() === this }
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
         refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
         super.onDestroy()

@@ -637,7 +637,30 @@ class ExtendedFeaturesAndAuditRegressionTest {
             assertTrue(PlaybackService.consumePendingTrackEndStop(markViewModelAck = true))
             PlaybackService.clearViewModelTrackEndStopAck()
             assertFalse(PlaybackService.consumeViewModelTrackEndStopAck())
+
+            // 开启「播完退出并关闭应用」开关时，曲终消费必须原子返回 exitFlag = true 且触发退出回调
+            var exitTriggeredCount = 0
+            com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride = {
+                exitTriggeredCount += 1
+            }
+            PlaybackService.startServiceSleepTimer(
+                minutes = 0,
+                stopAfterCurrentSong = true,
+                exitAppOnFinish = true
+            )
+            assertTrue(PlaybackService.sleepTimerState.value.exitAppOnFinish)
+            val (consumedWithExit, shouldExit) = PlaybackService.consumePendingTrackEndStopWithExitFlag(markViewModelAck = true)
+            assertTrue(consumedWithExit)
+            assertTrue(shouldExit)
+            PlaybackService.requestSleepTimerExitApp()
+            assertEquals(1, exitTriggeredCount)
+
+            // 动态切换偏好开关应同步更新到服务级睡眠定时状态
+            PlaybackService.updateSleepExitAppOnFinishPref(false)
+            assertFalse(PlaybackService.sleepTimerState.value.exitAppOnFinish)
         } finally {
+            com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride = null
+            PlaybackService.updateSleepExitAppOnFinishPref(false)
             PlaybackService.cancelServiceSleepTimer()
         }
     }

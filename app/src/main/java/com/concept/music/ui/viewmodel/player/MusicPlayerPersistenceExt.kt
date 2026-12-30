@@ -88,6 +88,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedKeepScreenOn = prefs.getBoolean("lyric_keep_screen_on", true)
 
     val savedSleepStopAfterSong = prefs.getBoolean("sleep_stop_after_song_pref", false)
+    val savedSleepExitAppOnFinish = prefs.getBoolean("sleep_exit_app_on_finish_pref", false)
 
     val savedClimaxMode = prefs.getBoolean("climax_mode_enabled", false)
     val savedCrossfade = prefs.getInt(
@@ -189,6 +190,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
             lyricBackgroundDim = savedBgDim,
             lyricKeepScreenOn = savedKeepScreenOn,
             sleepStopAfterCurrentSong = savedSleepStopAfterSong,
+            sleepExitAppOnFinish = savedSleepExitAppOnFinish,
             climaxModeEnabled = savedClimaxMode,
             crossfadeSeconds = savedCrossfade,
             manualSkipCrossfadeEnabled = savedManualSkipCrossfade,
@@ -579,6 +581,7 @@ internal fun computeSettingsSignature(
     h = 31 * h + snapshot.lyricBackgroundDim.toBits()
     h = 31 * h + snapshot.lyricKeepScreenOn.hashCode()
     h = 31 * h + snapshot.sleepStopAfterCurrentSong.hashCode()
+    h = 31 * h + snapshot.sleepExitAppOnFinish.hashCode()
     h = 31 * h + snapshot.climaxModeEnabled.hashCode()
     h = 31 * h + snapshot.crossfadeSeconds
     h = 31 * h + snapshot.manualSkipCrossfadeEnabled.hashCode()
@@ -645,6 +648,7 @@ internal fun MusicPlayerViewModel.persistPlaybackStateAsync(immediate: Boolean =
                 putFloat("lyric_bg_dim", snap.lyricBackgroundDim)
                 putBoolean("lyric_keep_screen_on", snap.lyricKeepScreenOn)
                 putBoolean("sleep_stop_after_song_pref", snap.sleepStopAfterCurrentSong)
+                putBoolean("sleep_exit_app_on_finish_pref", snap.sleepExitAppOnFinish)
                 putBoolean("climax_mode_enabled", snap.climaxModeEnabled)
                 putInt("crossfade_seconds", snap.crossfadeSeconds)
                 putBoolean("manual_skip_crossfade_enabled", snap.manualSkipCrossfadeEnabled)

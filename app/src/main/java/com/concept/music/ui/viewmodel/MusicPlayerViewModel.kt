@@ -892,19 +892,32 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     mutableState.update { cur ->
                         val hasSvcTimer = svcSleep.remainingSec > 0L || svcSleep.pendingStopAtTrackEnd
                         val nextStopPref = if (hasSvcTimer) svcSleep.stopAfterCurrentSong else cur.sleepStopAfterCurrentSong
+                        val nextExitPref = if (hasSvcTimer) svcSleep.exitAppOnFinish else cur.sleepExitAppOnFinish
                         if (cur.sleepTimerRemainingSec == svcSleep.remainingSec &&
                             cur.sleepTimerSelectedPresetMinutes == activePresetMinutes &&
                             cur.sleepPendingStopAtTrackEnd == svcSleep.pendingStopAtTrackEnd &&
-                            cur.sleepStopAfterCurrentSong == nextStopPref
+                            cur.sleepStopAfterCurrentSong == nextStopPref &&
+                            cur.sleepExitAppOnFinish == nextExitPref
                         ) cur else cur.copy(
                             sleepTimerRemainingSec = svcSleep.remainingSec,
                             sleepTimerSelectedPresetMinutes = activePresetMinutes,
                             sleepPendingStopAtTrackEnd = svcSleep.pendingStopAtTrackEnd,
-                            sleepStopAfterCurrentSong = nextStopPref
+                            sleepStopAfterCurrentSong = nextStopPref,
+                            sleepExitAppOnFinish = nextExitPref
                         )
                     }
                 }
             }
+        }
+        PlaybackService.onPrepareForSleepAppExit = {
+            settingsPersistDebounceJob?.cancel()
+            queuePersistDebounceJob?.cancel()
+            persistPlaybackStateAsync(immediate = true)
+            settleCurrentPlaybackSegment(
+                state = "手动停止",
+                clearActiveSong = false,
+                notifySongCompleted = false
+            )
         }
         PlaybackService.onSkipToNextIntercepted = {
             val hasQueue = mutableState.value.playlistQueue.isNotEmpty()
@@ -1665,9 +1678,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val shouldStopForSleep = (mutableState.value.sleepPendingStopAtTrackEnd && mutableState.value.sleepTimerRemainingSec <= 0L) ||
             PlaybackService.consumeViewModelTrackEndStopAck()
         if (shouldStopForSleep) {
+            val vmExitPref = mutableState.value.sleepExitAppOnFinish
             activePlayer?.pause()
             activePlayer?.volume = 1f
-            PlaybackService.consumePendingTrackEndStop()
+            val (consumedInVm, svcExitFlag) = PlaybackService.consumePendingTrackEndStopWithExitFlag()
             mutableState.update {
                 it.copy(
                     isPlaying = false,
@@ -1675,6 +1689,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
             updatePositionSnapshot(positionMs = mutablePositionFlow.value.positionMs, isPlaying = false)
+            if (playerOverride == null) {
+                if (consumedInVm && (svcExitFlag || vmExitPref)) {
+                    PlaybackService.requestSleepTimerExitApp()
+                }
+            } else if (vmExitPref) {
+                com.concept.music.service.ServiceSleepTimerController.onExitAppActionOverride?.invoke()
+            }
             return
         }
         when (mutableState.value.playMode) {
@@ -1741,6 +1762,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         PlaybackCoordinator.onExternalCarSongSelectedDelegate = null
         com.concept.music.service.CarSessionManager.onApplyAudioFocusModeCallback = null
         PlaybackService.onBluetoothConnectionChanged = null
+        PlaybackService.onPrepareForSleepAppExit = null
         PlaybackService.onSkipToNextIntercepted = null
         PlaybackService.onSkipToPreviousIntercepted = null
         SystemLyricBridge.onTogglePlayCallback = null
@@ -1843,8 +1865,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setLinkPitchToSpeed(linked: Boolean) = setLinkPitchToSpeedImpl(linked)
     fun resetSpeedAndPitch() = resetSpeedAndPitchImpl()
     fun setSleepStopAfterCurrentSongPreference(enabled: Boolean) = setSleepStopAfterCurrentSongPreferenceImpl(enabled)
-    fun setSleepTimer(minutes: Int, stopAfterCurrentSong: Boolean = mutableState.value.sleepStopAfterCurrentSong) =
-        setSleepTimerImpl(minutes, stopAfterCurrentSong)
+    fun setSleepExitAppOnFinishPreference(enabled: Boolean) = setSleepExitAppOnFinishPreferenceImpl(enabled)
+    fun setSleepTimer(
+        minutes: Int,
+        stopAfterCurrentSong: Boolean = mutableState.value.sleepStopAfterCurrentSong,
+        exitAppOnFinish: Boolean = mutableState.value.sleepExitAppOnFinish
+    ) = setSleepTimerImpl(minutes, stopAfterCurrentSong, exitAppOnFinish)
     fun cancelSleepTimer() = cancelSleepTimerImpl()
     fun toggleClimaxMode() = toggleClimaxModeImpl()
     fun setClimaxMode(enabled: Boolean) = setClimaxModeImpl(enabled)

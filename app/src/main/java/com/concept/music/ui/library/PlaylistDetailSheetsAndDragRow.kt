@@ -2,7 +2,6 @@ package com.concept.music.ui.library
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -147,14 +146,19 @@ internal fun InlineDraggableSongRow(
         },
         label = "playlistInlineDragScale"
     )
-    val dragElevationState = animateDpAsState(
-        targetValue = if (isDragged && !reorderState.isSettlingDrop) 14.dp else 0.dp,
+    // 使用零透底的 conceptSoftPopupShadow 替代硬件 shadowElevation，根治浅色主题下半透明行叠加 HWUI 阴影产生的灰底与横向长条伪影
+    val dragLiftProgressState = animateFloatAsState(
+        targetValue = if (isDragged && !reorderState.isSettlingDrop) 1f else 0f,
         animationSpec = if (reducedMotion) {
             tween(durationMillis = 80)
         } else {
-            spring(stiffness = Spring.StiffnessMedium, visibilityThreshold = 0.5.dp)
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
         },
-        label = "playlistInlineDragElevation"
+        label = "playlistInlineDragLiftProgress"
     )
 
     Box(
@@ -170,8 +174,7 @@ internal fun InlineDraggableSongRow(
                 val s = dragScaleState.value
                 scaleX = s
                 scaleY = s
-                shadowElevation = dragElevationState.value.toPx()
-                shape = RoundedCornerShape(16.dp)
+                shadowElevation = 0f
                 clip = false
             }
             .semantics {
@@ -193,6 +196,7 @@ internal fun InlineDraggableSongRow(
             orderIndex = displayOrderIdx + 1,
             isReorderMode = true,
             isDraggingRow = isDragged,
+            dragLiftProgressProvider = { dragLiftProgressState.value },
             dragHandleModifier = Modifier.pointerInput(entry.stableKey, saving) {
                 if (saving) return@pointerInput
                 detectDragGestures(
