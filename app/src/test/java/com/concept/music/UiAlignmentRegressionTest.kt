@@ -1210,7 +1210,7 @@ class UiAlignmentRegressionTest {
         assertTrue(issueTemplate.contains("### 复现步骤 (Steps to Reproduce)"))
         assertTrue(issueTemplate.contains("BreezeMusic v1.0.0 (Build 1)"))
 
-        assertEquals(28, com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.size)
+        assertEquals(29, com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.size)
         val latestRelease = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.first()
         val initialRelease = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.last()
         assertEquals("v${BuildConfig.VERSION_NAME.removeSuffix("-tablet").removeSuffix("-car")}", latestRelease.version)
@@ -1779,7 +1779,7 @@ class UiAlignmentRegressionTest {
         assertEquals("v2.1.0 正式版 · Build 12", customVer.fullBadgeText)
 
         val history = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY
-        assertEquals("更新日志完整记录全部 28 个发布版本 (v1.0.0 ~ v1.8.0)", 28, history.size)
+        assertEquals("更新日志完整记录全部 29 个发布版本 (v1.0.0 ~ v1.8.1)", 29, history.size)
         val latest = history.first()
         assertEquals("v${BuildConfig.VERSION_NAME.removeSuffix("-tablet").removeSuffix("-car")}", latest.version)
         assertTrue(latest.moduleGroups.size >= 3)
@@ -2002,14 +2002,14 @@ class UiAlignmentRegressionTest {
         assertTrue("我的页 VIP 权益中心卡片应使用精简无重复的小字文案", vipCardCode.contains("每日签到 · 畅享无损") && vipCardCode.contains("免费领取"))
 
         val gradleCode = java.io.File(projectRoot, "app/build.gradle.kts").readModuleSourceText(Charsets.UTF_8)
-        assertEquals("1.8.0", com.concept.music.ui.settings.extractVersionFromGradleText(gradleCode))
+        assertEquals("1.8.1", com.concept.music.ui.settings.extractVersionFromGradleText(gradleCode))
     }
 
     @Test
     fun `v1_2_0全版本更新日志与KRC歌词HTML实体反转义及高清封面分类验证`() {
-        // 1. 验证更新日志完整记录每次发布的版本：v1.8.0 ~ v1.0.0
+        // 1. 验证更新日志完整记录每次发布的版本：v1.8.1 ~ v1.0.0
         val versions = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY.map { it.version }
-        assertEquals(listOf("v1.8.0", "v1.7.0", "v1.6.3", "v1.6.2", "v1.6.1", "v1.6.0", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), versions)
+        assertEquals(listOf("v1.8.1", "v1.8.0", "v1.7.0", "v1.6.3", "v1.6.2", "v1.6.1", "v1.6.0", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), versions)
 
         // 2. 验证 KRC / LRC 歌词 HTML 实体（如 &apos;）自动反转义（解决图三 Vibe 英文歌词显示 &apos; 问题）
         val rawKrcLine = "[1000,3000]<0,500,0>And <500,800,0>it&apos;s <1300,700,0>goin&apos; <2000,1000,0>home"
@@ -2301,15 +2301,15 @@ class UiAlignmentRegressionTest {
         assertTrue("PlaylistDetailScreen 切换排序标题时下方曲目列表应挂载 rememberCategorySwitchGraphicModifier(sortMode.ordinal)", plDetailCode.contains("rememberCategorySwitchGraphicModifier(sortMode.ordinal)"))
         assertFalse("PlaylistDetailScreen 排序标题栏不应带有 horizontalCategorySwipe 左右滑动切换功能", plDetailCode.contains(".horizontalCategorySwipe("))
 
-        // 3. 验证全版本更新日志防覆盖归档机制（完整包含 v1.3.0 ~ v1.8.0 等全部 28 个版本且未来新版本自动前置不覆盖）
+        // 3. 验证全版本更新日志防覆盖归档机制（完整包含 v1.3.0 ~ v1.8.1 等全部 29 个版本且未来新版本自动前置不覆盖）
         val changelogHistory = com.concept.music.ui.settings.PROJECT_CHANGELOG_HISTORY
-        assertEquals(listOf("v1.8.0", "v1.7.0", "v1.6.3", "v1.6.2", "v1.6.1", "v1.6.0", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), changelogHistory.map { it.version })
+        assertEquals(listOf("v1.8.1", "v1.8.0", "v1.7.0", "v1.6.3", "v1.6.2", "v1.6.1", "v1.6.0", "v1.5.6", "v1.5.5", "v1.5.4", "v1.5.3", "v1.5.2", "v1.5.1", "v1.5.0", "v1.4.2", "v1.4.1", "v1.4.0", "v1.3.6", "v1.3.5", "v1.3.4", "v1.3.3", "v1.3.2", "v1.3.1", "v1.3.0", "v1.2.0", "v1.1.0", "v1.0.2", "v1.0.1", "v1.0.0"), changelogHistory.map { it.version })
         val futureResolved = com.concept.music.ui.settings.resolveChangelogHistory(
-            com.concept.music.ui.components.AppVersionInfo(rawVersionName = "1.9.0", versionCode = 30L)
+            com.concept.music.ui.components.AppVersionInfo(rawVersionName = "1.9.0", versionCode = 31L)
         )
-        assertEquals("未来发布新版本时应自动前置追加而不覆盖 v1.8.0 或 v1.3.0", 29, futureResolved.size)
+        assertEquals("未来发布新版本时应自动前置追加而不覆盖 v1.8.1 或 v1.3.0", 30, futureResolved.size)
         assertEquals("v1.9.0", futureResolved[0].version)
-        assertEquals("v1.8.0", futureResolved[1].version)
+        assertEquals("v1.8.1", futureResolved[1].version)
         assertTrue("v1.3.0 必须始终保留在历史更新日志中", futureResolved.any { it.version == "v1.3.0" })
 
         // 4. 验证检查更新多通道并发竞速且 HasUpdate 仅展示新版本号而不直接输出 Markdown 更新内容
@@ -4308,5 +4308,70 @@ class UiAlignmentRegressionTest {
             settingsPlaybackCode.contains("sleepExitAppOnFinish") &&
                 settingsPlaybackCode.contains("播完退出并关闭应用")
         )
+    }
+
+    @Test
+    fun testSixSiteWidePolishDetailsRegressionGuards() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+
+        // B1. 全局错误横幅去半透明与硬件 shadowElevation，改为 100% 不透明 + ConceptSoftFloatingVisibility + conceptSoftPopupShadow
+        val overlaysCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/navigation/MainGlobalOverlaysHost.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertFalse("PlayerErrorBannerOverlay 不应保留半透明 0xF01B2333", overlaysCode.contains("Color(0xF01B2333)"))
+        assertFalse("PlayerErrorBannerOverlay 不应保留硬件 shadowElevation = 10.dp", overlaysCode.contains("shadowElevation = 10.dp"))
+        assertTrue(
+            "PlayerErrorBannerOverlay 应使用 ConceptSoftFloatingVisibility、conceptSoftPopupShadow 与不透明 0xFF1B2333",
+            overlaysCode.contains("ConceptSoftFloatingVisibility(") &&
+                overlaysCode.contains("conceptSoftPopupShadow(") &&
+                overlaysCode.contains("Color(0xFF1B2333)")
+        )
+
+        // B2. 本地音乐动态音律柱与本地/云盘等宽数字 tnum
+        val localTabCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/LocalMusicTabContent.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue("LocalTrackRowCard 应接入 PlayingAudioWaveIndicator", localTabCode.contains("PlayingAudioWaveIndicator("))
+        assertTrue("LocalTrackRowCard 两位编号应启用 fontFeatureSettings = \"tnum\"", localTabCode.contains("fontFeatureSettings = \"tnum\""))
+
+        val cloudRowCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/cloud/CloudDiskSongRowAndDialogs.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue("CloudSongRow 两位编号应启用 fontFeatureSettings = \"tnum\"", cloudRowCode.contains("fontFeatureSettings = \"tnum\""))
+
+        // B3. 本地/云盘切换筛选或排序自动平滑回顶
+        assertTrue("LocalMusicTabContent 切换筛选/排序应自动 smoothFastScrollToItem(0)", localTabCode.contains("lastCommittedFilterSort"))
+        val cloudCompCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/CloudDiskComponents.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue("CloudDiskTabContent 切换排序应自动回顶", cloudCompCode.contains("if (changed && listState.firstVisibleItemIndex > 0)"))
+
+        // B4. 听歌排行接入 FloatingScrollToTopButton 与 FloatingLocateCurrentSongButton
+        val listenRankCompCode = java.io.File(
+            projectRoot,
+            "app/src/main/java/com/concept/music/ui/library/ListenRankComponents.kt"
+        ).readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "ListenRankContentStage 应接入 FloatingScrollToTopButton、FloatingLocateCurrentSongButton 与 conceptBackdropSource",
+            listenRankCompCode.contains("FloatingScrollToTopButton(") &&
+                listenRankCompCode.contains("FloatingLocateCurrentSongButton(") &&
+                listenRankCompCode.contains("conceptBackdropSource(")
+        )
+
+        // B6. 四处浅色残留硬件 shadowElevation 全部收口归零
+        val libCompCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LibraryScreenComponents.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("LibraryScreenComponents 不应残留 shadowElevation = if (isDark) 0.dp else 5.dp", libCompCode.contains("else 5.dp"))
+        val localCompCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LocalMusicComponents.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("LocalMusicComponents 不应残留 shadowElevation = 6.dp", localCompCode.contains("shadowElevation = 6.dp"))
+        val localCloudCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/library/LocalAndCloudMusicScreen.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("LocalCloudSegmentedPillSwitcher 不应残留 shadowElevation = if (isDark) 0.dp else 2.dp", localCloudCode.contains("else 2.dp"))
+        val hdPreviewCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/HdArtworkPreviewAndSaver.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("HdArtworkPreviewAndSaver 不应残留非零硬件 shadowElevation", Regex("shadowElevation\\s*=\\s*[1-9]").containsMatchIn(hdPreviewCode))
     }
 }

@@ -32,6 +32,53 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.8.1",
+        date = "2026-12-31",
+        tag = "音频架构重大升级与全站细节精修版 · 纯 C++17 用户态 UAC1/UAC2 USB DAC 真独占引擎、24-bit Hi-Res 精度根治、睡眠定时关闭退出应用与 6 项全站体验打磨",
+        summary = "针对外接 USB DAC 硬件独占与高解析无损输出痛点（Issue #9）推出路线 B 用户态 UAC1/UAC2 USB DAC 真独占驱动引擎：采用零第三方依赖纯 C++17 直调 Linux 内核 usbdevfs，在 Android 8.0–17 全机型绕过系统 AudioFlinger 重采样与通知混音，彻底解决 24-bit Hi-Res FLAC 在解码阶段被截断为 16-bit 的问题，支持自动切换 44.1–384 kHz 采样率、异步反馈时钟校准、防炸耳 DAC 硬件音量与 0 dB 满幅锁定二次确认、热拔出安全自愈以及关闭即秒归还内核 snd-usb-audio 驱动无需重插（车机独立版物理排除零增量）；同步新增睡眠定时「到点关闭应用」、本地/云盘/听歌排行右下角悬浮定位当前播放按钮，并完成全局错误横幅去阴影闪烁、拖拽排序不透明柔影修复、动态音律柱与 tnum 等宽对齐、筛选/排序自动回顶、极简英文文案与残留浅色硬件阴影收口等全站细节精修",
+        highlights = listOf(
+            "零三方依赖纯 C++17 用户态 UAC1/UAC2 USB DAC 真独占引擎（解决 Issue #9）：Android 8–17 全机型通过 UsbManager 授权直驱外接小尾巴/解码耳放（16KB 页对齐，Release 压缩约 100 KB，非独占态零加载/零开销，车机版物理排除），实现真 24/32-bit 源码输出、异步反馈时钟校准、热拔出安全退流与关闭秒归还系统驱动无需重插",
+            "根治 24-bit Hi-Res FLAC 截断与双模式防炸耳控制：开启 DefaultAudioSink Float 直通彻底修复 FFmpeg 24-bit 被截成 16-bit 的问题；设置页与播放页快捷面板保留「硬件直管独占（推荐）」与「系统直连（保留通知音）」双模式切换；首次接管默认按当前媒体音量映射并设 -12 dB 防炸耳上限，支持手机物理音量键 120Hz 无阻塞调节 DAC 硬件音量及默认关闭、需二次确认的「0 dB 满幅直出锁定」",
+            "睡眠定时到点自动关闭应用：在播放页定时抽屉与「设置 → 播放与外设」同步新增「定时结束自动关闭应用」独立开关，支持时间倒计时与「播完当前歌曲后停止」双模式，到点自动平滑退播、停止白噪音与桌面歌词并安全结束服务与进程",
+            "本地音乐、音乐云盘与听歌排行体验对齐：三页全面接入右下角实时毛玻璃悬浮「定位当前播放」与「返回顶部」按钮（兼容听歌排行 Top 3 领奖台偏移与三周期横滑顶栏同步）；本地歌曲播放态升级动态音律柱、本地/云盘序号补齐 tnum 等宽字体，切换筛选或排序自动平滑回顶并补齐极简英文文案",
+            "全站不透明柔影视觉收口与并发/120Hz 加固：全局错误横幅与自建歌单拖拽排序浮起行彻底消除半透明叠加硬件阴影闪烁，统一全站残留浅色硬件阴影为柔影或纯色分层；C++ 音频热路径引入 shared_mutex 防并发释放竞态、不支持采样率自动回落防变调，USB 广播与硬件音量全异步化且播放页顶栏精确切片零冗余重组"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、零三方依赖纯 C++17 用户态 UAC1/UAC2 USB DAC 真独占引擎（解决 Issue #9）",
+                points = listOf(
+                    "全新自研纯 C++17 Linux usbdevfs 原生等时传输引擎（libbreeze_usbdac.so，无 libusb 依赖、严格遵循 GPL-3.0，原生开启 16KB ELF 页对齐兼容 Android 15/16/17，Release 纯 arm64-v8a 压缩体积仅约 100 KB；仅接入并授权后懒加载，常态零冷启/内存/线程开销，车机独立版通过 Gradle 物理剔除实现零体积增量）",
+                    "完整实现 UAC1 / UAC2 原始描述符解析（Clock Source 0x0A Layout 3 采样率范围查询、Feature Unit 0x06 硬件音量/静音控制、最优 AltSetting 与带宽匹配）、~200ms 无锁 SPSC RingBuffer、PRIO -16 独立高优先级 ISO 线程（8× 预分配 URB + 16.16/10.14 异步反馈 ±2% 钳位校准），支持 44.1–384 kHz 原生切钟，遇到不支持采样率自动返回 -ENOTSUP 回落系统路由防变调",
+                    "实现热拔出 USBDEVFS_DISCARDURB 瞬时中止与 shared_mutex 并发释放保护（防 SIGSEGV 崩溃），退出独占自动切回 AltSetting 0 并调用 USBDEVFS_CONNECT 立即重绑内核 snd-usb-audio 驱动，关闭开关后无需重新拔插小尾巴即可立即恢复微信/系统发声",
+                    "修复 FFmpeg 24-bit Hi-Res FLAC 截断为 16-bit 问题：启用 DefaultAudioSink.Builder.setEnableFloatOutput(true) 并构建单布尔快路径 UsbRoutingAudioSink，保留完整 24-bit 动态精度与熄屏 Audio Offload；USB 独占下跳过首帧软件防爆音乘算确保自第 1 帧起 Bit-Perfect 直通"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、USB 双模式交互面板、防炸耳硬件音量与 120Hz 无阻塞控制",
+                points = listOf(
+                    "在「设置 → 播放与外设」与播放页 USB 快捷控制面板保留「硬件直管独占（推荐，绕过系统 SRC）」与「系统直连（保留来电/微信提示音）」双模式实时切换，提供一键「授权访问 DAC」按钮（Android 14–17 显式包名 PendingIntent + RECEIVER_NOT_EXPORTED）与真实协议/异步时钟/位深遥测展示",
+                    "首次接管支持硬件音量的 DAC 时，读取当前手机媒体音量比例映射并默认施加 -12 dB 安全起步上限防高敏耳塞炸耳；提供默认关闭、需二次安全弹窗确认的「0 dB 满幅直出锁定（台放专用）」选项",
+                    "硬件独占激活时支持手机物理音量键平滑步进（±5%）调节 DAC 硬件音量；USB 权限/拔出广播通过 goAsync() 全异步离主线程处理，硬件音量滑块与按键采用无阻塞最新值合并（Coalescing）下发，配合播放页顶栏 UsbPlayerTopBarUiSlice 精确切片订阅，确保 120Hz 滑动与调音零掉帧、零冗余重组"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、睡眠定时自动关闭应用与本地/云盘/听歌排行悬浮定位升级",
+                points = listOf(
+                    "睡眠定时新增「定时结束自动关闭应用」独立持久化开关（同步覆盖播放页定时抽屉、设置页定时卡片与倒计时状态文案），支持倒计时结束或「播完当前歌曲后」两种模式自动触发：平滑停止播放、释放白噪音与系统桌面歌词并优雅结束后台服务与任务栈",
+                    "本地音乐、个人音乐云盘与听歌排行三大列表页面全面接入右下角实时毛玻璃悬浮「定位当前播放」与「返回顶部」按钮（听歌排行精准兼容 Top 3 领奖台偏移并修复三周期横滑时顶栏滚动分隔线状态同步）",
+                    "本地音乐与云盘切换音质筛选或排序方式时，若已向下滚动自动平滑回顶；本地播放态曲目升级动态音律柱（暂停自动停帧 0 FPS 省电），本地与云盘左侧两位序号统一补齐 tnum 等宽数字并完善本地/云盘极简英文文案"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、全站不透明柔影与浅色硬件阴影统一收口",
+                points = listOf(
+                    "重构全局错误提示横幅（PlayerErrorBannerOverlay）为 ConceptSoftFloatingVisibility + conceptSoftPopupShadow + 100% 不透明深色底色（shadowElevation = 0.dp），彻底消除淡入淡出末帧硬件阴影闪烁",
+                    "修复歌单管理弹窗与自建歌单拖拽排序浮起行的半透明叠加硬件阴影泛灰伪影，统一改用不透明表面色配柔影分层；同步收口「我的」页名片、本地筛选胶囊、云盘操作条及高清封面预览残留硬件 shadowElevation，补齐多组自动化回归单元测试守护"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.8.0",
         date = "2026-12-29",
         tag = "重大架构与交互体验正式版 · 无圆点凝光彗星进度条、日夜自适应微风声羽图标、全站 120Hz 连选与四梯队 Tag 动效、全仓模块化重构与三端包体再瘦身",

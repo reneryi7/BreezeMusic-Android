@@ -8,6 +8,36 @@
 
 ---
 
+## [1.8.1] - 2026-12-31
+
+### 新增 (Added)
+- **零第三方依赖纯 C++17 用户态 UAC1/UAC2 USB DAC 真独占引擎（手机版 / 平板版专属，解决 [Issue #9](https://github.com/reneryi7/BreezeMusic-Android/issues/9)）**：
+  - 自研零第三方 C/C++ 库依赖的 Linux NDK `<linux/usbdevice_fs.h>` 原生等时传输驱动引擎（`libbreeze_usbdac.so`，严格遵循 `GPL-3.0`，开启 `-Wl,-z,max-page-size=16384` 原生兼容 Android 15/16/17 16KB 页对齐；Release 纯 64 位 `arm64-v8a` 压缩体积约 `100 KB`，**仅在接入并获授权后懒加载**，默认态零冷启/内存/线程开销；**车机独立版物理排除零体积增长、零 USB 权限**）。
+  - 完整支持 UAC1/UAC2 原始描述符解析（Clock Source `0x0A` Layout 3 采样率范围探测、Feature Unit `0x06` 硬件音量/静音控制、最优 AltSetting 匹配）、约 `200ms` 无锁 SPSC RingBuffer、高优先级原生 ISO 推流线程（`PRIO -16`、8× 预分配 URB 与 16.16/10.14 异步反馈 `±2%` 钳位校准），在 Android 8.0–17 全机型绕过系统 AudioFlinger 重采样与通知音混音，实现真 24/32-bit 源码输出与 `44.1–384 kHz` 自动切换。
+  - 新增 `UsbHostExclusiveSession`（Android 14–17 显式包名 `FLAG_MUTABLE` `PendingIntent` 权限弹窗、`RECEIVER_NOT_EXPORTED` 及按设备记录拒权状态防反复弹窗），退出独占自动切回 `AltSetting 0` 并通过 `USBDEVFS_CONNECT` **立即归还系统内核 `snd-usb-audio` 驱动**，关闭开关后无需重新拔插小尾巴即可恢复系统/微信声音。
+  - **双模式切换与防炸耳硬件音量保护**：在「设置 → 播放与外设」与播放页 USB 快捷控制面板保留 **「硬件直管独占（推荐，绕过系统 SRC）」** 与 **「系统直连（保留来电/微信提示音）」** 双模式切换；首次接管默认按手机媒体音量比例映射并施加 `-12 dB` 安全起步上限，支持手机物理音量键平滑步进（`±5%`）调节 DAC 硬件音量，并提供默认关闭、开启需弹窗二次确认的 **「0 dB 满幅直出锁定（台放专用）」**。
+- **睡眠定时「到点自动关闭应用」开关**：
+  - 在播放页睡眠定时抽屉与「设置 → 播放与外设」同步新增「定时结束自动关闭应用」持久化选项，完整兼容倒计时与「播完当前歌曲后停止」双模式；到点后自动平滑停止播放、释放白噪音与系统桌面歌词并优雅结束后台服务与任务栈。
+- **本地音乐、音乐云盘与听歌排行接入右下角悬浮定位按钮**：
+  - 为本地音乐、个人音乐云盘与「听歌排行」页面统一补齐右下角实时毛玻璃悬浮「定位当前播放」与「返回顶部」按钮，听歌排行精准兼容 Top 3 领奖台偏移并同步三周期横滑时的顶栏滚动分隔线状态。
+
+### 优化 (Changed)
+- **USB 硬件独占并发稳定性与 120Hz 无阻塞控制专项加固**：
+  - C++ 引擎引入 `std::shared_mutex` 保护 `writePcm`/`getStats` 音频热路径与 `configureStream`/`stopStream`/`closeDevice` 释放路径，彻底杜绝热拔出或中途关闭独占时的并发释放竞态；遇到 DAC 不原生支持的采样率直接返回 `-ENOTSUP` 平滑回落系统 `DefaultAudioSink` 重采样，绝不变调断播。
+  - 将 `ACTION_USB_PERMISSION` 与热拔出广播处理通过 `goAsync()` 移出主线程，并为硬件音量滑块与物理音量键引入无阻塞最新值合并（Coalescing）后台派发通道；播放页双顶栏改为 `UsbPlayerTopBarUiSlice` 精确切片订阅，确保 120Hz 滑动与调音零卡顿、零冗余重组。
+- **本地音乐与音乐云盘细节打磨**：
+  - 本地当前播放曲目升级为动态音律柱（`PlayingAudioWaveIndicator`，暂停态自动停帧 0 FPS），本地与云盘左侧两位序号统一补齐 `tnum` 等宽数字防抖动；
+  - 切换音质筛选或排序方式且列表已向下滚动时自动平滑回顶；补齐本地/云盘溢出菜单、搜索框占位、筛选/排序锚点浮窗及空态引导的极简英文文案。
+
+### 修复 (Fixed)
+- **根治 24-bit Hi-Res FLAC 在解码阶段被截断为 16-bit（解决 [Issue #9](https://github.com/reneryi7/BreezeMusic-Android/issues/9)）**：
+  - 在 `PlaybackService` 开启 `DefaultAudioSink.Builder.setEnableFloatOutput(true)` 并构建零开销可切换 `UsbRoutingAudioSink`，使 `FfmpegAudioRenderer.shouldOutputFloat()` 返回 `true` 保留完整 24-bit 动态精度（熄屏 `OUTPUT_MODE_OFFLOAD` 与常规解码零退化）；USB 独占态下跳过 `ConceptMasteringAudioProcessor` 首帧软件防爆音乘算，确保自第 1 帧起 100% Bit-Perfect 直通。
+- **修复全局错误提示横幅、拖拽排序行与全站浅色模式残留硬件阴影闪烁/泛灰**：
+  - 将 `PlayerErrorBannerOverlay` 重构为 `ConceptSoftFloatingVisibility` + `conceptSoftPopupShadow` + 100% 不透明底色（`shadowElevation = 0.dp`），彻底消除淡入淡出末帧硬件阴影闪烁；
+  - 修复自建歌单与歌单管理弹窗拖拽排序浮起行的半透明叠加硬件阴影伪影，并统一收口「我的」页名片、本地筛选胶囊、云盘操作条及高清封面预览残留硬件 `shadowElevation`；同步补齐多组三端单元测试回归守护。
+
+---
+
 ## [1.8.0] - 2026-12-29
 
 ### 新增 (Added)
@@ -519,7 +549,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...v1.7.0
 [1.6.3]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.2...v1.6.3

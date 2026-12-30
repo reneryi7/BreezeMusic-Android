@@ -29,9 +29,10 @@ This project incorporates or references open-source research and libraries from 
 * **AndroidX Core KTX / Lifecycle (`lifecycle-runtime-ktx`, `lifecycle-runtime-compose`, `lifecycle-viewmodel-compose`) / Activity Compose / Navigation Compose / WebKit / ProfileInstaller** — Apache-2.0 License (https://developer.android.com/jetpack/androidx)
 * **Android Core Library Desugaring (`com.android.tools:desugar_jdk_libs`)** — GNU General Public License v2.0 with Classpath Exception (https://github.com/google/desugar_jdk_libs; declared for AAR metadata compatibility and trimmed by R8 at `minSdk = 26`)
 
-### Media Playback & Imaging
+### Media Playback, USB Audio & Imaging
 * **AndroidX Media3 (`media3-exoplayer`, `media3-session`, `media3-common`)** — Apache-2.0 License (https://developer.android.com/media/media3)
 * **Jellyfin Media3 FFmpeg Decoder (`org.jellyfin.media3:media3-ffmpeg-decoder`)** — GNU General Public License v3.0 (GPL-3.0) wrapping FFmpeg (LGPL-2.1+ / GPL) (https://github.com/jellyfin/jellyfin-androidx-media)
+* **BreezeMusic Native User-Space USB DAC Engine (`app/src/main/cpp/usbdac/`)** — Original zero-third-party-dependency C++17 implementation authored for BreezeMusic Android under GNU General Public License v3.0 (GPL-3.0), interacting directly with standard Linux kernel UAPI `<linux/usbdevice_fs.h>` provided by Android NDK (no external `libusb` or third-party C/C++ libraries bundled).
 * **Coil Compose & Coil GIF (`io.coil-kt:coil-compose`, `coil-gif`)** — Apache-2.0 License (https://coil-kt.github.io/coil/)
 
 ### Networking & Serialization
