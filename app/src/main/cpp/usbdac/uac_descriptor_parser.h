@@ -19,6 +19,15 @@ constexpr uint8_t kIsoSyncAsync = 1;
 constexpr uint8_t kIsoSyncAdaptive = 2;
 constexpr uint8_t kIsoSyncSync = 3;
 
+struct UacFeatureUnitSummary {
+    uint8_t id = 0;
+    uint8_t sourceId = 0;
+    bool hasMasterVolume = false;
+    bool hasChannelVolume = false;
+    bool hasMasterMute = false;
+    bool hasChannelMute = false;
+};
+
 struct UacAltSetting {
     uint8_t interfaceNum = 0;
     uint8_t altSetting = 0;
@@ -37,6 +46,23 @@ struct UacAltSetting {
     std::vector<uint32_t> uac1SampleRates;
 };
 
+struct UacInAltSetting {
+    uint8_t interfaceNum = 0;
+    uint8_t altSetting = 0;
+    uint8_t channels = 0;
+    uint8_t subslotSize = 0;
+    uint8_t bitResolution = 0;
+    uint8_t epInAddress = 0;
+    uint16_t epInMaxPacket = 0;
+    uint8_t epInInterval = 1;
+    uint8_t epInSyncType = 0;
+};
+
+struct IsoUrbPipelineConfig {
+    int packetsPerUrb = 8;
+    int numOutUrbs = 8;
+};
+
 struct UacParsedDevice {
     int uacVersion = 0; // 2 = UAC2, 1 = UAC1, 0 = unsupported
     uint8_t configValue = 1;
@@ -51,7 +77,10 @@ struct UacParsedDevice {
     bool hasMasterMute = false;
     bool hasChannelMute = false;
     bool descriptorIndicatesHighSpeed = false;
+    bool descriptorIndicatesFullSpeed = false;
+    std::vector<UacFeatureUnitSummary> playbackFeatureUnits;
     std::vector<UacAltSetting> outAltSettings;
+    std::vector<UacInAltSetting> inAltSettings;
 
     bool isValid() const {
         return (uacVersion == 1 || uacVersion == 2) && !outAltSettings.empty();
@@ -73,7 +102,7 @@ std::vector<uint32_t> parseUac2ClockRateRange(const uint8_t* data, size_t length
 /**
  * Select the best Audio Streaming OUT alternate setting for the requested stream format.
  * Returns index into device.outAltSettings, or -1 if none can carry the stream.
- * `skipMask` is a bitmask of already-failed alt setting indices (for -ENOSPC fallback).
+ * `skipMask` is a bitmask of already-failed alt setting indices (for -ENOSPC/submit fallback).
  */
 int selectBestAltSetting(
     const UacParsedDevice& device,
@@ -85,9 +114,24 @@ int selectBestAltSetting(
 );
 
 /**
+ * Find a matching AS IN alternate setting for implicit feedback when an Async OUT endpoint
+ * has no explicit feedback IN endpoint. Returns index into device.inAltSettings or -1.
+ */
+int findImplicitFeedbackInAlt(
+    const UacParsedDevice& device,
+    const UacAltSetting& outAlt
+);
+
+/**
  * Compute USB transfer intervals per second for an ISO endpoint.
  */
 uint32_t computeIntervalsPerSec(uint8_t bInterval, bool isHighSpeed);
+
+/**
+ * Compute dynamic ISO URB pipeline geometry targeting ~32-40ms total in-flight depth
+ * to absorb mobile OS scheduler jitter (e.g. HyperOS big/little core migration) without underruns.
+ */
+IsoUrbPipelineConfig computeIsoUrbPipeline(uint32_t intervalsPerSec);
 
 /**
  * Minimum effective bit depth corresponding to Media3/Kotlin PCM encoding.

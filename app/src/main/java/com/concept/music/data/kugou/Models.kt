@@ -387,6 +387,18 @@ class ApiFailure(val code: Int?, message: String, val eventId: String? = null) :
     override fun toString(): String = "${message ?: "请求失败"}${code?.let { "（$it）" }.orEmpty()}"
 }
 
+enum class AccompanySourceType {
+    NONE,
+    /** Tier 1 · 酷狗官方 VIP 魔法多轨 (.mkv Track 0 离线 AI 分离伴奏，0ms 歌词同步) */
+    MAGIC_MULTITRACK,
+    /** Tier 2 · 酷狗官方曲库高品/无损原版或 KTV 版伴奏 */
+    OFFICIAL_CATALOG,
+    /** Tier 3 · 酷狗唱唱白名单官方/打分伴奏池 */
+    KTV_SING_POOL
+}
+
+class NoOfficialAccompanyAvailableException(message: String) : Exception(message)
+
 data class PlaybackResult(
     val url: String,
     val actualQuality: com.concept.music.data.model.AudioQuality,
@@ -395,5 +407,7 @@ data class PlaybackResult(
     val climaxStartMs: Long = 0L,
     val climaxEndMs: Long = 0L,
     val isFreePart: Boolean = false,
-    val resolvedHash: String = ""
+    val resolvedHash: String = "",
+    val accompanySourceType: AccompanySourceType = AccompanySourceType.NONE,
+    val isMultiTrackMkv: Boolean = false
 )

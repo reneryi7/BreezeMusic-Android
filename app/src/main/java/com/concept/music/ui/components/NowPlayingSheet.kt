@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.Song
@@ -73,8 +75,11 @@ import com.concept.music.ui.theme.ConceptCyanAccent
 import com.concept.music.ui.theme.ConceptVioletAccent
 import com.concept.music.ui.theme.ConceptMotion
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.LocalOverlaySheetDismissRegistry
+import com.concept.music.ui.theme.OverlaySheetDismissRegistry
 import com.concept.music.ui.theme.SystemBarAppearanceEffect
 import com.concept.music.ui.theme.VipGold
+import com.concept.music.ui.theme.isConceptDarkTheme
 import com.concept.music.ui.theme.rememberIsScreenActiveAndVisible
 import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.theme.rememberOklabAnimatedColorState
@@ -149,6 +154,9 @@ fun NowPlayingSheet(
     climaxModeEnabled: Boolean = false,
     climaxUnlockedForCurrentSong: Boolean = false,
     accompanyModeEnabled: Boolean = false,
+    accompanySourceType: com.concept.music.data.kugou.AccompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
+    realtimeVocalSuppressionEnabled: Boolean = false,
+    realtimeVocalRetentionRatio: Float = 0.0f,
     onDismiss: () -> Unit,
     onDismissByGesture: () -> Unit = onDismiss,
     onTogglePlay: () -> Unit,
@@ -191,6 +199,8 @@ fun NowPlayingSheet(
     onToggleClimaxMode: () -> Unit = {},
     onUnlockFullTrack: () -> Unit = {},
     onToggleAccompanyMode: () -> Unit = {},
+    onToggleRealtimeVocalSuppression: () -> Unit = {},
+    onSetRealtimeVocalRetentionRatio: (Float) -> Unit = {},
     onReorderQueueByMood: (String) -> String = { "" },
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onSwitchRecentQueue: (String) -> Unit = {},
@@ -229,29 +239,14 @@ fun NowPlayingSheet(
     var isLandscapeMode by remember { mutableStateOf(false) }
     var isExitingLandscapeTransition by remember { mutableStateOf(false) }
     var enteredLandscapeViaSensor by remember { mutableStateOf(false) }
-    var showQueueSheet by remember { mutableStateOf(false) }
-    var showQualityDialog by remember { mutableStateOf(false) }
-    var showAudioEffectScreen by remember { mutableStateOf(false) }
-    var showDetailSheet by remember { mutableStateOf(false) }
-    var showLyricSettingsDialog by remember { mutableStateOf(false) }
-    var showSleepTimerDialog by remember { mutableStateOf(false) }
-    var showSpeedPitchDialog by remember { mutableStateOf(false) }
-    var showLyricPosterDialog by remember { mutableStateOf(false) }
-    var isLyricPosterDismissing by remember { mutableStateOf(false) }
-    var isLyricPosterOpaqueCovered by remember { mutableStateOf(false) }
-    val openLyricPoster: () -> Unit = {
-        isLyricPosterDismissing = false
-        isLyricPosterOpaqueCovered = false
-        showLyricPosterDialog = true
-    }
-    var showShareSongSheet by remember { mutableStateOf(false) }
     var showDoubleTapHeart by remember { mutableStateOf(false) }
-    var showMoreControlSheet by remember { mutableStateOf(false) }
-    var showDownloadDialog by remember { mutableStateOf(false) }
-    var showCoverPreviewDialog by remember { mutableStateOf(false) }
-    var showArtistPickerDialog by remember { mutableStateOf(false) }
+    // 独立弹窗状态宿主：彻底隔离更多抽屉与所有二级弹窗状态读写，切换弹窗时 1,700+ 行播放页主体 0 次重组
+    val overlayState = remember { NowPlayingOverlayState() }
+    val openLyricPoster: () -> Unit = remember(overlayState) {
+        { overlayState.openLyricPoster() }
+    }
     LaunchedEffect(song.id) {
-        showArtistPickerDialog = false
+        overlayState.showArtistPickerDialog = false
     }
     var tabletForcedRotationDeg by remember { mutableFloatStateOf(90f) }
     val adaptiveInfo = com.concept.music.ui.theme.LocalConceptAdaptiveInfo.current
@@ -300,48 +295,29 @@ fun NowPlayingSheet(
     // 严格限制横屏自动触发与动态渲染范围：
     // 1. 结合外部播放页可见态 (isVisibleOnScreen)、屏幕亮屏交互与窗口可见态 (rememberIsScreenActiveAndVisible)
     //    以及内部全屏弹窗遮挡，统一生成 isPlayerRenderActive，确保不在播放页、被遮挡或熄屏时全部 0 FPS 彻底停渲；
-    // 2. 横放进横屏仅在封面播放页 (!showLyricView) 且无弹窗遮挡时触发。
-    var showCarQuickControlSheet by remember { mutableStateOf(false) }
-    var showUsbQuickControlSheet by remember { mutableStateOf(false) }
+    // 2. 横放进横屏仅在封面播放页 (!showLyricView) 且无任何弹窗遮挡 (!hasAnyModalOpen) 时触发，
+    //    使用 derivedStateOf 聚合读取，保证在「更多抽屉 → 音质/倍速/定时/下载/详情」切换期间不触发播放页主体重组与传感器重启。
     val playerReducedMotion = com.concept.music.ui.theme.LocalReducedMotionEnabled.current
-    val lyricPosterEnterCoverDelayMs = if (playerReducedMotion) {
-        LYRIC_POSTER_ENTER_OPAQUE_REDUCED_MOTION_DELAY_MS
-    } else {
-        LYRIC_POSTER_ENTER_OPAQUE_DELAY_MS
-    }
-    LaunchedEffect(showLyricPosterDialog, isLyricPosterDismissing, isLargeScreen, lyricPosterEnterCoverDelayMs) {
-        if (!showLyricPosterDialog) {
-            isLyricPosterDismissing = false
-            isLyricPosterOpaqueCovered = false
-            return@LaunchedEffect
-        }
-        if (isLyricPosterDismissing || isLargeScreen) {
-            isLyricPosterOpaqueCovered = false
-            return@LaunchedEffect
-        }
-        delay(lyricPosterEnterCoverDelayMs)
-        if (showLyricPosterDialog && !isLyricPosterDismissing && !isLargeScreen) {
-            isLyricPosterOpaqueCovered = true
-        }
-    }
     val isScreenActiveAndVisible = rememberIsScreenActiveAndVisible()
-    val isInnerFullScreenOverlayOpen = shouldInnerOverlaySuspendPlayerRender(
-        showAudioEffectScreen = showAudioEffectScreen,
-        showCoverPreviewDialog = showCoverPreviewDialog,
-        showLyricPosterDialog = showLyricPosterDialog,
-        isLyricPosterDismissing = isLyricPosterDismissing,
-        isLyricPosterOpaqueCovered = isLyricPosterOpaqueCovered,
-        isLargeScreen = isLargeScreen
-    )
+    val isInnerFullScreenOverlayOpen by remember(overlayState, isLargeScreen) {
+        derivedStateOf {
+            shouldInnerOverlaySuspendPlayerRender(
+                showAudioEffectScreen = overlayState.showAudioEffectScreen,
+                showCoverPreviewDialog = overlayState.showCoverPreviewDialog,
+                showLyricPosterDialog = overlayState.showLyricPosterDialog,
+                isLyricPosterDismissing = overlayState.isLyricPosterDismissing,
+                isLyricPosterOpaqueCovered = overlayState.isLyricPosterOpaqueCovered,
+                isLargeScreen = isLargeScreen
+            )
+        }
+    }
+    val hasAnyModalOpen by remember(overlayState) {
+        derivedStateOf { overlayState.hasAnyModalOpen }
+    }
     val isPlayerRenderActive = isVisibleOnScreen && isScreenActiveAndVisible && !isInnerFullScreenOverlayOpen
     val canSensorTriggerLandscape = isPlayerRenderActive &&
         !showLyricView &&
-        !showQueueSheet &&
-        !showMoreControlSheet &&
-        !showCarQuickControlSheet &&
-        !showUsbQuickControlSheet &&
-        !showLyricSettingsDialog &&
-        !showShareSongSheet &&
+        !hasAnyModalOpen &&
         motionOrientationPermissionEnabled
     val shouldListenOrientationSensor = isPlayerRenderActive &&
         (canSensorTriggerLandscape || (isLandscapeMode && enteredLandscapeViaSensor))
@@ -538,25 +514,11 @@ fun NowPlayingSheet(
         }
     }
 
-    // 内部子面板/横屏/歌词页返回拦截器：供 MainActivity 根级 BackHandler 优先调用（规避 Android 14+ / ColorOS 嵌套 AnimatedVisibility 返回漏截，
-    // 并对全量页内子弹窗/抽屉提供退场期二次返回安全兜底，避免误关整个播放页）
+    // 内部子面板/横屏/歌词页返回拦截器：供 MainActivity 根级 BackHandler 优先调用，
+    // 统一经由 overlayState.requestDismissTopOverlay() 触发顶层 ConceptAnimatedOverlaySheet 临界阻尼平滑退场动画（绝不硬闪灭）
     val consumeInnerBackState = rememberUpdatedState<() -> Boolean> {
         when {
-            showUsbQuickControlSheet -> { showUsbQuickControlSheet = false; true }
-            showCarQuickControlSheet -> { showCarQuickControlSheet = false; true }
-            showArtistPickerDialog -> { showArtistPickerDialog = false; true }
-            showCoverPreviewDialog -> { showCoverPreviewDialog = false; true }
-            showAudioEffectScreen -> { showAudioEffectScreen = false; true }
-            showLyricPosterDialog -> { showLyricPosterDialog = false; true }
-            showDownloadDialog -> { showDownloadDialog = false; true }
-            showShareSongSheet -> { showShareSongSheet = false; true }
-            showDetailSheet -> { showDetailSheet = false; true }
-            showSpeedPitchDialog -> { showSpeedPitchDialog = false; true }
-            showSleepTimerDialog -> { showSleepTimerDialog = false; true }
-            showQualityDialog -> { showQualityDialog = false; true }
-            showMoreControlSheet -> { showMoreControlSheet = false; true }
-            showQueueSheet -> { showQueueSheet = false; true }
-            showLyricSettingsDialog -> { showLyricSettingsDialog = false; true }
+            overlayState.requestDismissTopOverlay() -> true
             effectiveLandscape -> { exitLandscape(); true }
             showLyricView -> { showLyricView = false; true }
             else -> false
@@ -661,26 +623,35 @@ fun NowPlayingSheet(
     )
 
     // 封面智能动态流光取色（支持主色、副色、第三极光点缀色三色提取）：
-    // 优先 0ms 同步命中内存取色缓存，消除打开播放页或回放已听曲目时的 850ms 全树色彩渐变风暴
-    var extractedPalette by remember {
-        val prewarmed = resolveCachedCoverPaletteSync(song.coverUrl)
-        mutableStateOf(prewarmed ?: DEFAULT_STATIC_COVER_PALETTE)
+    // 强绑定来源封面 URL（CoverPaletteSnapshot），切至未缓存新歌时绝不用旧歌色板同步给 SystemLyricBridge 造成缓存投毒
+    var extractedPaletteSnapshot by remember {
+        val initialUrl = song.coverUrl.trim()
+        val prewarmed = resolveCachedCoverPaletteSync(initialUrl)
+        mutableStateOf(
+            if (prewarmed != null) {
+                Pair(initialUrl, prewarmed)
+            } else {
+                Pair("", DEFAULT_STATIC_COVER_PALETTE)
+            }
+        )
     }
+    val extractedPalette = extractedPaletteSnapshot.second
     LaunchedEffect(song.id, song.coverUrl) {
-        if (song.coverUrl.isNotBlank()) {
-            val cached = resolveCachedCoverPaletteSync(song.coverUrl)
+        val trimmedUrl = song.coverUrl.trim()
+        if (trimmedUrl.isNotBlank()) {
+            val cached = resolveCachedCoverPaletteSync(trimmedUrl)
             if (cached != null) {
-                extractedPalette = cached
+                extractedPaletteSnapshot = trimmedUrl to cached
             } else {
                 val palette = withContext(Dispatchers.IO) {
-                    extractCoverMeshColors(context, song.coverUrl)
+                    extractCoverMeshColors(context, trimmedUrl)
                 }
                 if (palette != null) {
-                    extractedPalette = palette
+                    extractedPaletteSnapshot = trimmedUrl to palette
                 }
             }
         } else {
-            extractedPalette = DEFAULT_STATIC_COVER_PALETTE
+            extractedPaletteSnapshot = "" to DEFAULT_STATIC_COVER_PALETTE
         }
     }
     val targetAccentPrimary = if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary
@@ -748,17 +719,29 @@ fun NowPlayingSheet(
         label = "activeTertiaryAccent"
     )
 
-    // 仅在目标取色板/开关变更时同步一次桌面歌词高亮色（绝不监听 120Hz 中间帧，彻底消除 100 次/曲 LaunchedEffect 重启风暴）
-    LaunchedEffect(extractedPalette, song.coverUrl, dynamicCoverAccentEnabled) {
-        val targetPrimary = (if (dynamicCoverAccentEnabled) extractedPalette.dominantAccent else ConceptPrimary)
-            .readableOnDarkSurface(minLuminance = 0.46f)
-        val targetSecondary = (if (dynamicCoverAccentEnabled) extractedPalette.secondaryAccent else ConceptCyanAccent)
-            .readableOnDarkSurface(minLuminance = 0.50f)
-        SystemLyricBridge.updateDynamicCoverColors(
-            primaryHex = targetPrimary.toArgb().toLong() and 0xFFFFFFFFL,
-            secondaryHex = targetSecondary.toArgb().toLong() and 0xFFFFFFFFL,
-            coverUrl = song.coverUrl
-        )
+    // 仅在取色快照 URL 与当前歌曲封面严格匹配（或关闭动态取色/无封面）时同步一次桌面歌词 OKLCH 高可读配色，彻底根除缓存投毒
+    LaunchedEffect(extractedPaletteSnapshot, song.coverUrl, dynamicCoverAccentEnabled) {
+        val trimmedUrl = song.coverUrl.trim()
+        val (snapshotUrl, snapshotPalette) = extractedPaletteSnapshot
+        if (!dynamicCoverAccentEnabled) {
+            SystemLyricBridge.updateDynamicCoverPalette(
+                palette = null,
+                coverUrl = trimmedUrl.takeIf { it.isNotEmpty() },
+                dynamicCoverAccentEnabled = false
+            )
+        } else if (trimmedUrl.isEmpty()) {
+            SystemLyricBridge.updateDynamicCoverPalette(
+                palette = null,
+                coverUrl = "",
+                dynamicCoverAccentEnabled = true
+            )
+        } else if (snapshotUrl == trimmedUrl) {
+            SystemLyricBridge.updateDynamicCoverPalette(
+                palette = snapshotPalette,
+                coverUrl = trimmedUrl,
+                dynamicCoverAccentEnabled = true
+            )
+        }
     }
 
     val effectiveLyricPositionMs = (currentPositionMs + lyricOffsetMs).coerceAtLeast(0L)
@@ -777,7 +760,7 @@ fun NowPlayingSheet(
         if (onOpenViperEffectPage != null) {
             onOpenViperEffectPage()
         } else {
-            showAudioEffectScreen = true
+            overlayState.showAudioEffectScreen = true
         }
     }
 
@@ -1009,15 +992,15 @@ fun NowPlayingSheet(
                     onSeekToLyricLine = onSeekToLyricLine,
                     onToggleFavorite = onToggleFavorite,
                     onCyclePlayMode = onCyclePlayMode,
-                    onOpenQueue = { showQueueSheet = true },
+                    onOpenQueue = { overlayState.showQueueSheet = true },
                     onToggleTranslation = onToggleTranslation,
                     onTogglePhonetic = onTogglePhonetic,
-                    onOpenLyricSettings = { showLyricSettingsDialog = true },
+                    onOpenLyricSettings = { overlayState.showLyricSettingsDialog = true },
                     onSelectCoverStyle = onSelectLandscapeCoverStyle,
                     onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
                     onSelectLandscapeImmersiveBackgroundStyle = onSelectLandscapeImmersiveBackgroundStyle,
-                    onLongPressCover = { showCoverPreviewDialog = true },
-                    onQualityClick = { showQualityDialog = true },
+                    onLongPressCover = { overlayState.showCoverPreviewDialog = true },
+                    onQualityClick = { overlayState.openQualityDialog() },
                     onAddToPlaylist = onAddToPlaylist,
                     onOpenLyricPoster = openLyricPoster,
                     onToggleDesktopLyric = {
@@ -1025,7 +1008,7 @@ fun NowPlayingSheet(
                     },
                     onOpenAudioEffect = openViperAction,
                     onOpenComments = onOpenComments,
-                    onOpenMoreSheet = { showMoreControlSheet = true },
+                    onOpenMoreSheet = { overlayState.openMoreControlSheet() },
                     onCoverStagePositioned = onCoverStagePositioned,
                     onVinylSwipeActiveChanged = { isVinylSwipeActive = it },
                     isRenderActive = isPlayerRenderActive
@@ -1122,19 +1105,19 @@ fun NowPlayingSheet(
                             onDismiss = onDismiss,
                             onQualityClick = {
                                 if (song.isLocalSong) {
-                                    showDetailSheet = true
+                                    overlayState.openDetailSheet()
                                 } else {
-                                    showQualityDialog = true
+                                    overlayState.openQualityDialog()
                                 }
                             },
                             onUnlockFullTrack = {
                                 onUnlockFullTrack()
                                 Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
                             },
-                            onOpenSleepTimer = { showSleepTimerDialog = true },
-                            onOpenCarControl = { showCarQuickControlSheet = true },
-                            onOpenUsbControl = { showUsbQuickControlSheet = true },
-                            onShareClick = { showShareSongSheet = true }
+                            onOpenSleepTimer = { overlayState.openSleepTimerDialog() },
+                            onOpenCarControl = { overlayState.showCarQuickControlSheet = true },
+                            onOpenUsbControl = { overlayState.showUsbQuickControlSheet = true },
+                            onShareClick = { overlayState.showShareSongSheet = true }
                         )
                     } else {
                         RedesignedTopHeaderBar(
@@ -1158,19 +1141,19 @@ fun NowPlayingSheet(
                             },
                             onQualityClick = {
                                 if (song.isLocalSong) {
-                                    showDetailSheet = true
+                                    overlayState.openDetailSheet()
                                 } else {
-                                    showQualityDialog = true
+                                    overlayState.openQualityDialog()
                                 }
                             },
                             onUnlockFullTrack = {
                                 onUnlockFullTrack()
                                 Toast.makeText(context, "已解锁本曲完整播放", Toast.LENGTH_SHORT).show()
                             },
-                            onOpenSleepTimer = { showSleepTimerDialog = true },
-                            onOpenCarControl = { showCarQuickControlSheet = true },
-                            onOpenUsbControl = { showUsbQuickControlSheet = true },
-                            onShareClick = { showShareSongSheet = true }
+                            onOpenSleepTimer = { overlayState.openSleepTimerDialog() },
+                            onOpenCarControl = { overlayState.showCarQuickControlSheet = true },
+                            onOpenUsbControl = { overlayState.showUsbQuickControlSheet = true },
+                            onShareClick = { overlayState.showShareSongSheet = true }
                         )
                     }
                 }
@@ -1306,15 +1289,15 @@ fun NowPlayingSheet(
                                     SystemLyricBridge.toggleDesktopLyricWithPermissionCheck(context)
                                 },
                                 onEnterLandscape = { enterLandscape(false) },
-                                onOpenMoreSheet = { showMoreControlSheet = true },
+                                onOpenMoreSheet = { overlayState.openMoreControlSheet() },
                                 onSeekTo = onSeekTo,
                                 onTogglePlay = onTogglePlay,
                                 onPrevious = onPrevious,
                                 onNext = onNext,
                                 onCyclePlayMode = onCyclePlayMode,
-                                onOpenQueue = { showQueueSheet = true },
+                                onOpenQueue = { overlayState.showQueueSheet = true },
                                 onOpenComments = onOpenComments,
-                                onLongPressCover = { showCoverPreviewDialog = true },
+                                onLongPressCover = { overlayState.showCoverPreviewDialog = true },
                                 isRenderActive = isPlayerRenderActive && !showLyricView
                             )
                         } else {
@@ -1361,15 +1344,15 @@ fun NowPlayingSheet(
                                 SystemLyricBridge.toggleDesktopLyricWithPermissionCheck(context)
                             },
                             onEnterLandscape = { enterLandscape(false) },
-                            onOpenMoreSheet = { showMoreControlSheet = true },
+                            onOpenMoreSheet = { overlayState.openMoreControlSheet() },
                             onSeekTo = onSeekTo,
                             onTogglePlay = onTogglePlay,
                             onPrevious = onPrevious,
                             onNext = onNext,
                             onCyclePlayMode = onCyclePlayMode,
-                            onOpenQueue = { showQueueSheet = true },
+                            onOpenQueue = { overlayState.showQueueSheet = true },
                             onOpenComments = onOpenComments,
-                            onLongPressCover = { showCoverPreviewDialog = true },
+                            onLongPressCover = { overlayState.showCoverPreviewDialog = true },
                             onCoverStagePositioned = onCoverStagePositioned,
                             onVinylSwipeActiveChanged = { isVinylSwipeActive = it },
                             isRenderActive = isPlayerRenderActive && !showLyricView
@@ -1408,7 +1391,7 @@ fun NowPlayingSheet(
                             onToggleFavorite = onToggleFavorite,
                             onToggleTranslation = onToggleTranslation,
                             onTogglePhonetic = onTogglePhonetic,
-                            onOpenLyricSettings = { showLyricSettingsDialog = true }
+                            onOpenLyricSettings = { overlayState.showLyricSettingsDialog = true }
                         )
                     }
                 }
@@ -1417,52 +1400,63 @@ fun NowPlayingSheet(
             }
         }
 
-        // 播放队列弹窗（融合封面动态取色，置于根全屏 Box 内以完整覆盖横竖屏全窗口）
-    if (showQueueSheet) {
-        NowPlayingAccentColorScope {
-            QueueBottomSheet(
-                queue = queue,
-                currentIndex = currentIndex,
-                recentQueues = recentQueues,
-                activeQueueId = activeQueueId,
-                playMode = playMode,
-                climaxModeEnabled = climaxModeEnabled,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                onToggleClimaxMode = onToggleClimaxMode,
-                onCyclePlayMode = onCyclePlayMode,
-                onSwitchRecentQueue = onSwitchRecentQueue,
-                onDeleteRecentQueue = onDeleteRecentQueue,
-                onDismiss = { showQueueSheet = false },
-                onSongClick = {
-                    onPlayQueueSong(it)
-                },
-                onRemoveSong = onRemoveFromQueue,
-                onClear = onClearQueue,
-                onReorderQueueByMood = onReorderQueueByMood,
-                onMoveQueueItem = onMoveQueueItem
-            )
-        }
-    }
-
-    // 更多设置抽屉（含歌手主页、所属专辑直达入口）
-    if (showMoreControlSheet) {
-        NowPlayingAccentColorScope {
-            PlayerMoreControlSheet(
-                song = song,
-                coverStyle = coverStyle,
-                playerBackgroundStyle = playerBackgroundStyle,
-                dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
-                currentQualityLabel = currentQualityLabel,
-                climaxModeEnabled = climaxModeEnabled,
-                accompanyModeEnabled = accompanyModeEnabled,
-                playbackSpeed = playbackSpeed,
-                playbackPitch = playbackPitch,
-                sleepTimerRemainingSec = sleepTimerRemainingSec,
-                sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
-                sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
-                accentColor = targetAccentPrimary,
-                secondaryAccentColor = targetAccentSecondary,
+        // 独立兄弟宿主承载全部抽屉/弹窗与共享单暗幕，切换二级弹窗时播放页主体 0 次重组且全链路稳传目标封面色
+        NowPlayingOverlaysHost(
+            overlayState = overlayState,
+            song = song,
+            lyricData = lyricData,
+            currentLyricIndex = currentLyricIndex,
+            queue = queue,
+            currentIndex = currentIndex,
+            recentQueues = recentQueues,
+            activeQueueId = activeQueueId,
+            playMode = playMode,
+            coverStyle = coverStyle,
+            playerBackgroundStyle = playerBackgroundStyle,
+            dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
+            currentQualityLabel = currentQualityLabel,
+            climaxModeEnabled = climaxModeEnabled,
+            accompanyModeEnabled = accompanyModeEnabled,
+            accompanySourceType = accompanySourceType,
+            realtimeVocalSuppressionEnabled = realtimeVocalSuppressionEnabled,
+            realtimeVocalRetentionRatio = realtimeVocalRetentionRatio,
+            playbackSpeed = playbackSpeed,
+            playbackPitch = playbackPitch,
+            linkPitchToSpeed = linkPitchToSpeed,
+            sleepTimerRemainingSec = sleepTimerRemainingSec,
+            sleepTimerSelectedPresetMinutes = sleepTimerSelectedPresetMinutes,
+            sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
+            sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+            sleepExitAppOnFinish = sleepExitAppOnFinish,
+            lyricFontSize = lyricFontSize,
+            lyricTranslationScale = lyricTranslationScale,
+            lyricAlignment = lyricAlignment,
+            lyricWordByWord = lyricWordByWord,
+            lyricBlurEnabled = lyricBlurEnabled,
+            lyricBlurIntensity = lyricBlurIntensity,
+            lyricLineSpacing = lyricLineSpacing,
+            manualLyricOffsetMs = manualLyricOffsetMs,
+            bluetoothLyricOffsetMs = bluetoothLyricOffsetMs,
+            isCarLyricCompensationActive = isCarLyricCompensationActive,
+            lyricHighlightTheme = lyricHighlightTheme,
+            lyricBackgroundDim = lyricBackgroundDim,
+            lyricKeepScreenOn = lyricKeepScreenOn,
+            songDetail = songDetail,
+            effectiveLandscape = effectiveLandscape,
+            isLargeScreen = isLargeScreen,
+            reducedMotion = playerReducedMotion,
+            targetAccentPrimary = targetAccentPrimary,
+            targetAccentSecondary = targetAccentSecondary,
+            targetAccentTertiary = targetAccentTertiary,
+            onToggleClimaxMode = onToggleClimaxMode,
+            onCyclePlayMode = onCyclePlayMode,
+            onSwitchRecentQueue = onSwitchRecentQueue,
+            onDeleteRecentQueue = onDeleteRecentQueue,
+            onPlayQueueSong = onPlayQueueSong,
+            onRemoveFromQueue = onRemoveFromQueue,
+            onClearQueue = onClearQueue,
+            onReorderQueueByMood = onReorderQueueByMood,
+            onMoveQueueItem = onMoveQueueItem,
             onSelectCoverStyle = { chosen ->
                 onSelectCoverStyle(chosen)
                 // 在横屏/平板横屏中通过更多面板切换黑胶或方形时同步横屏封面形态，选沉浸渐变则保留横屏独立封面偏好
@@ -1472,218 +1466,628 @@ fun NowPlayingSheet(
             },
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
-            onToggleClimaxMode = onToggleClimaxMode,
             onToggleAccompanyMode = onToggleAccompanyMode,
-            onOpenSpeedPitch = {
-                showMoreControlSheet = false
-                showSpeedPitchDialog = true
-            },
-            onOpenSleepTimer = {
-                showMoreControlSheet = false
-                showSleepTimerDialog = true
-            },
-            onOpenQualitySelect = {
-                showMoreControlSheet = false
-                showQualityDialog = true
-            },
-            onOpenSongDetail = {
-                showMoreControlSheet = false
-                showDetailSheet = true
-            },
-            onOpenArtist = {
-                showMoreControlSheet = false
-                val artistNames = parseSongArtistNames(song.artist)
-                if (artistNames.size >= 2) {
-                    showArtistPickerDialog = true
+            onToggleRealtimeVocalSuppression = onToggleRealtimeVocalSuppression,
+            onSetRealtimeVocalRetentionRatio = onSetRealtimeVocalRetentionRatio,
+            onOpenArtist = onOpenArtist,
+            onOpenSingleArtist = onOpenSingleArtist,
+            onOpenAlbum = onOpenAlbum,
+            onSelectQuality = onSelectQuality,
+            onSetLyricFontSize = onSetLyricFontSize,
+            onSetLyricTranslationScale = onSetLyricTranslationScale,
+            onSetLyricAlignment = onSetLyricAlignment,
+            onSetLyricWordByWord = onSetLyricWordByWord,
+            onSetLyricBlurEnabled = onSetLyricBlurEnabled,
+            onSetLyricBlurIntensity = onSetLyricBlurIntensity,
+            onSetLyricLineSpacing = onSetLyricLineSpacing,
+            onSetLyricOffsetMs = onSetLyricOffsetMs,
+            onSetLyricHighlightTheme = onSetLyricHighlightTheme,
+            onSetLyricBackgroundDim = onSetLyricBackgroundDim,
+            onSetLyricKeepScreenOn = onSetLyricKeepScreenOn,
+            onSetSleepStopAfterCurrentSongPref = onSetSleepStopAfterCurrentSongPref,
+            onSetSleepExitAppOnFinishPref = onSetSleepExitAppOnFinishPref,
+            onSetSleepTimer = onSetSleepTimer,
+            onCancelSleepTimer = onCancelSleepTimer,
+            onSetPlaybackSpeed = onSetPlaybackSpeed,
+            onSetPlaybackPitch = onSetPlaybackPitch,
+            onSetLinkPitchToSpeed = onSetLinkPitchToSpeed,
+            onResetSpeedAndPitch = onResetSpeedAndPitch,
+            onSyncCarLyricOffset = onSyncCarLyricOffset
+        )
+    }
+    }
+}
+
+/**
+ * 播放页浮层与弹窗独立状态容器：
+ * - 将全部 15 路二级弹窗与共享暗幕接力状态封装在稳定对象中，隔离 `NowPlayingSheet` 顶层主体组合树；
+ * - 统一管理 `OverlaySheetDismissRegistry`，确保根级返回手势触发顶层弹窗的临界阻尼退场动画而非硬闪灭；
+ * - 托管「更多抽屉 → 音质/倍速/定时/下载/详情/多歌手」共享单暗幕，切弹窗全程背景暗幕恒定无闪烁。
+ */
+@Stable
+internal class NowPlayingOverlayState {
+    var showQueueSheet by mutableStateOf(false)
+    var showMoreControlSheet by mutableStateOf(false)
+    var showQualityDialog by mutableStateOf(false)
+    var showSpeedPitchDialog by mutableStateOf(false)
+    var showSleepTimerDialog by mutableStateOf(false)
+    var showDownloadDialog by mutableStateOf(false)
+    var showDetailSheet by mutableStateOf(false)
+    var showLyricSettingsDialog by mutableStateOf(false)
+    var showShareSongSheet by mutableStateOf(false)
+    var showCarQuickControlSheet by mutableStateOf(false)
+    var showUsbQuickControlSheet by mutableStateOf(false)
+    var showArtistPickerDialog by mutableStateOf(false)
+    var showCoverPreviewDialog by mutableStateOf(false)
+    var showAudioEffectScreen by mutableStateOf(false)
+    var showLyricPosterDialog by mutableStateOf(false)
+    var isLyricPosterDismissing by mutableStateOf(false)
+    var isLyricPosterOpaqueCovered by mutableStateOf(false)
+
+    val dismissRegistry = OverlaySheetDismissRegistry()
+    var sharedScrimClosing by mutableStateOf(false)
+    var isHandoffKeepScrim by mutableStateOf(false)
+    val sharedScrimDragDecay = mutableFloatStateOf(0f)
+
+    val sharedScrimOverlayCount: Int
+        get() = (if (showMoreControlSheet) 1 else 0) +
+            (if (showQualityDialog) 1 else 0) +
+            (if (showSpeedPitchDialog) 1 else 0) +
+            (if (showSleepTimerDialog) 1 else 0) +
+            (if (showDownloadDialog) 1 else 0) +
+            (if (showDetailSheet) 1 else 0) +
+            (if (showArtistPickerDialog) 1 else 0)
+
+    val hasSharedScrimOverlayOpen: Boolean
+        get() = sharedScrimOverlayCount > 0
+
+    val hasAnyModalOpen: Boolean
+        get() = showQueueSheet ||
+            showMoreControlSheet ||
+            showQualityDialog ||
+            showSpeedPitchDialog ||
+            showSleepTimerDialog ||
+            showDownloadDialog ||
+            showDetailSheet ||
+            showLyricSettingsDialog ||
+            showShareSongSheet ||
+            showCarQuickControlSheet ||
+            showUsbQuickControlSheet ||
+            showArtistPickerDialog ||
+            showCoverPreviewDialog ||
+            showAudioEffectScreen ||
+            showLyricPosterDialog
+
+    fun openMoreControlSheet() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showMoreControlSheet = true
+    }
+
+    fun openQualityDialog() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showQualityDialog = true
+    }
+
+    fun openSpeedPitchDialog() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showSpeedPitchDialog = true
+    }
+
+    fun openSleepTimerDialog() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showSleepTimerDialog = true
+    }
+
+    fun openDownloadDialog() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showDownloadDialog = true
+    }
+
+    fun openDetailSheet() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showDetailSheet = true
+    }
+
+    fun openArtistPickerDialog() {
+        sharedScrimClosing = false
+        isHandoffKeepScrim = false
+        sharedScrimDragDecay.floatValue = 0f
+        showArtistPickerDialog = true
+    }
+
+    fun openLyricPoster() {
+        isLyricPosterDismissing = false
+        isLyricPosterOpaqueCovered = false
+        showLyricPosterDialog = true
+    }
+
+    fun prepareMoreSheetHandoff(keepSharedScrim: Boolean) {
+        isHandoffKeepScrim = keepSharedScrim
+        sharedScrimClosing = !keepSharedScrim
+    }
+
+    fun onSharedOverlayDismissStart() {
+        if (!isHandoffKeepScrim && sharedScrimOverlayCount <= 1) {
+            sharedScrimClosing = true
+        }
+    }
+
+    fun onSharedOverlayClosed(clearFlag: () -> Unit) {
+        clearFlag()
+        sharedScrimDragDecay.floatValue = 0f
+        if (!hasSharedScrimOverlayOpen) {
+            sharedScrimClosing = false
+            isHandoffKeepScrim = false
+        }
+    }
+
+    fun requestDismissTopOverlay(): Boolean {
+        if (showCoverPreviewDialog) {
+            showCoverPreviewDialog = false
+            return true
+        }
+        if (showAudioEffectScreen) {
+            showAudioEffectScreen = false
+            return true
+        }
+        // 优先走 ConceptAnimatedOverlaySheet 注册表，播放完整临界阻尼退场动画
+        if (dismissRegistry.triggerTopDismiss()) {
+            return true
+        }
+        return when {
+            showUsbQuickControlSheet -> { showUsbQuickControlSheet = false; true }
+            showCarQuickControlSheet -> { showCarQuickControlSheet = false; true }
+            showArtistPickerDialog -> { onSharedOverlayClosed { showArtistPickerDialog = false }; true }
+            showLyricPosterDialog -> { showLyricPosterDialog = false; true }
+            showDownloadDialog -> { onSharedOverlayClosed { showDownloadDialog = false }; true }
+            showShareSongSheet -> { showShareSongSheet = false; true }
+            showDetailSheet -> { onSharedOverlayClosed { showDetailSheet = false }; true }
+            showSpeedPitchDialog -> { onSharedOverlayClosed { showSpeedPitchDialog = false }; true }
+            showSleepTimerDialog -> { onSharedOverlayClosed { showSleepTimerDialog = false }; true }
+            showQualityDialog -> { onSharedOverlayClosed { showQualityDialog = false }; true }
+            showMoreControlSheet -> { onSharedOverlayClosed { showMoreControlSheet = false }; true }
+            showQueueSheet -> { showQueueSheet = false; true }
+            showLyricSettingsDialog -> { showLyricSettingsDialog = false; true }
+            else -> false
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingOverlaysHost(
+    overlayState: NowPlayingOverlayState,
+    song: Song,
+    lyricData: LyricData,
+    currentLyricIndex: Int,
+    queue: List<Song>,
+    currentIndex: Int,
+    recentQueues: List<SavedPlayQueue>,
+    activeQueueId: String,
+    playMode: PlayMode,
+    coverStyle: CoverStyle,
+    playerBackgroundStyle: PlayerBackgroundStyle,
+    dynamicCoverAccentEnabled: Boolean,
+    currentQualityLabel: String,
+    climaxModeEnabled: Boolean,
+    accompanyModeEnabled: Boolean,
+    accompanySourceType: com.concept.music.data.kugou.AccompanySourceType,
+    realtimeVocalSuppressionEnabled: Boolean,
+    realtimeVocalRetentionRatio: Float,
+    playbackSpeed: Float,
+    playbackPitch: Float,
+    linkPitchToSpeed: Boolean,
+    sleepTimerRemainingSec: Long,
+    sleepTimerSelectedPresetMinutes: Int,
+    sleepStopAfterCurrentSong: Boolean,
+    sleepPendingStopAtTrackEnd: Boolean,
+    sleepExitAppOnFinish: Boolean,
+    lyricFontSize: Float,
+    lyricTranslationScale: Float,
+    lyricAlignment: LyricAlignment,
+    lyricWordByWord: Boolean,
+    lyricBlurEnabled: Boolean,
+    lyricBlurIntensity: Float,
+    lyricLineSpacing: Float,
+    manualLyricOffsetMs: Long,
+    bluetoothLyricOffsetMs: Long,
+    isCarLyricCompensationActive: Boolean,
+    lyricHighlightTheme: LyricHighlightTheme,
+    lyricBackgroundDim: Float,
+    lyricKeepScreenOn: Boolean,
+    songDetail: SongDetailInfo?,
+    effectiveLandscape: Boolean,
+    isLargeScreen: Boolean,
+    reducedMotion: Boolean,
+    targetAccentPrimary: Color,
+    targetAccentSecondary: Color,
+    targetAccentTertiary: Color,
+    onToggleClimaxMode: () -> Unit,
+    onCyclePlayMode: () -> Unit,
+    onSwitchRecentQueue: (String) -> Unit,
+    onDeleteRecentQueue: (String) -> Unit,
+    onPlayQueueSong: (Song) -> Unit,
+    onRemoveFromQueue: (Song) -> Unit,
+    onClearQueue: () -> Unit,
+    onReorderQueueByMood: (String) -> String,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onSelectCoverStyle: (CoverStyle) -> Unit,
+    onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
+    onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
+    onToggleAccompanyMode: () -> Unit,
+    onToggleRealtimeVocalSuppression: () -> Unit,
+    onSetRealtimeVocalRetentionRatio: (Float) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenSingleArtist: ((artistName: String, resolvedArtistId: String?) -> Unit)?,
+    onOpenAlbum: (Song) -> Unit,
+    onSelectQuality: (AudioQuality) -> Unit,
+    onSetLyricFontSize: (Float) -> Unit,
+    onSetLyricTranslationScale: (Float) -> Unit,
+    onSetLyricAlignment: (LyricAlignment) -> Unit,
+    onSetLyricWordByWord: (Boolean) -> Unit,
+    onSetLyricBlurEnabled: (Boolean) -> Unit,
+    onSetLyricBlurIntensity: (Float) -> Unit,
+    onSetLyricLineSpacing: (Float) -> Unit,
+    onSetLyricOffsetMs: (Long) -> Unit,
+    onSetLyricHighlightTheme: (LyricHighlightTheme) -> Unit,
+    onSetLyricBackgroundDim: (Float) -> Unit,
+    onSetLyricKeepScreenOn: (Boolean) -> Unit,
+    onSetSleepStopAfterCurrentSongPref: (Boolean) -> Unit,
+    onSetSleepExitAppOnFinishPref: (Boolean) -> Unit,
+    onSetSleepTimer: (Int, Boolean) -> Unit,
+    onCancelSleepTimer: () -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit,
+    onSetPlaybackPitch: (Float) -> Unit,
+    onSetLinkPitchToSpeed: (Boolean) -> Unit,
+    onResetSpeedAndPitch: () -> Unit,
+    onSyncCarLyricOffset: () -> Unit
+) {
+    val isDark = isConceptDarkTheme()
+    val sharedScrimTargetAlpha = if (isDark) 0.56f else 0.52f
+    val hasSharedScrimOpen = overlayState.hasSharedScrimOverlayOpen
+    val shouldShowSharedScrim = hasSharedScrimOpen && !overlayState.sharedScrimClosing
+    val sharedScrimAnim = remember {
+        Animatable(
+            initialValue = 0f,
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        )
+    }
+
+    LaunchedEffect(hasSharedScrimOpen) {
+        if (!hasSharedScrimOpen) {
+            overlayState.sharedScrimClosing = false
+            overlayState.isHandoffKeepScrim = false
+            overlayState.sharedScrimDragDecay.floatValue = 0f
+        }
+    }
+
+    LaunchedEffect(shouldShowSharedScrim, sharedScrimTargetAlpha, reducedMotion) {
+        val target = if (shouldShowSharedScrim) sharedScrimTargetAlpha else 0f
+        if (sharedScrimAnim.value != target || sharedScrimAnim.targetValue != target) {
+            sharedScrimAnim.animateTo(
+                targetValue = target,
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
+                } else if (shouldShowSharedScrim) {
+                    ConceptMotion.spatialSheetSpring(visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD)
                 } else {
-                    onOpenArtist(song)
+                    ConceptMotion.spatialSheetExitSpring(visibilityThreshold = 0.0005f)
                 }
-            },
-            onOpenAlbum = {
-                showMoreControlSheet = false
-                onOpenAlbum(song)
-            },
-            onDownloadSong = {
-                showMoreControlSheet = false
-                showDownloadDialog = true
-            },
-            onDismiss = { showMoreControlSheet = false }
-        )
-        }
-    }
-
-    // 多音质下载与封面/歌词内嵌弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
-    if (showDownloadDialog) {
-        NowPlayingAccentColorScope {
-            SongDownloadDialog(
-                song = song,
-                isPlayerStyle = true,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                onDismiss = { showDownloadDialog = false }
             )
         }
     }
 
-    // 高定歌词海报工坊（退场首帧同步触发 onDismissStart 立即恢复播放页封面旋转与背景渲染，对齐评论/音效退场手感）
-    if (showLyricPosterDialog) {
-        LyricPosterDialog(
-            song = song,
-            lyricData = lyricData,
-            currentLyricIndex = currentLyricIndex,
-            onDismissStart = {
-                isLyricPosterDismissing = true
-                isLyricPosterOpaqueCovered = false
-            },
-            onDismiss = {
-                showLyricPosterDialog = false
-                isLyricPosterDismissing = false
-                isLyricPosterOpaqueCovered = false
+    val lyricPosterEnterCoverDelayMs = if (reducedMotion) {
+        LYRIC_POSTER_ENTER_OPAQUE_REDUCED_MOTION_DELAY_MS
+    } else {
+        LYRIC_POSTER_ENTER_OPAQUE_DELAY_MS
+    }
+    LaunchedEffect(
+        overlayState.showLyricPosterDialog,
+        overlayState.isLyricPosterDismissing,
+        isLargeScreen,
+        lyricPosterEnterCoverDelayMs
+    ) {
+        if (!overlayState.showLyricPosterDialog) {
+            overlayState.isLyricPosterDismissing = false
+            overlayState.isLyricPosterOpaqueCovered = false
+            return@LaunchedEffect
+        }
+        if (overlayState.isLyricPosterDismissing || isLargeScreen) {
+            overlayState.isLyricPosterOpaqueCovered = false
+            return@LaunchedEffect
+        }
+        delay(lyricPosterEnterCoverDelayMs)
+        if (overlayState.showLyricPosterDialog && !overlayState.isLyricPosterDismissing && !isLargeScreen) {
+            overlayState.isLyricPosterOpaqueCovered = true
+        }
+    }
+
+    // 共享单暗幕（纯 drawBehind 零重组、零 FBO；在「更多抽屉 → 音质/倍速/定时/下载/详情」交接全程恒定无闪烁）
+    if (hasSharedScrimOpen || sharedScrimAnim.value > 0.002f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(84f)
+                .drawBehind {
+                    val decay = overlayState.sharedScrimDragDecay.floatValue.coerceIn(0f, 0.85f)
+                    val a = (sharedScrimAnim.value * (1f - decay)).coerceIn(0f, 1f)
+                    if (a > 0.002f) {
+                        drawRect(color = Color.Black.copy(alpha = a))
+                    }
+                }
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalOverlaySheetDismissRegistry provides overlayState.dismissRegistry
+    ) {
+        // 播放队列弹窗（融合封面动态取色，置于根全屏 Box 内以完整覆盖横竖屏全窗口）
+        if (overlayState.showQueueSheet) {
+            NowPlayingAccentColorScope {
+                QueueBottomSheet(
+                    queue = queue,
+                    currentIndex = currentIndex,
+                    recentQueues = recentQueues,
+                    activeQueueId = activeQueueId,
+                    playMode = playMode,
+                    climaxModeEnabled = climaxModeEnabled,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    onToggleClimaxMode = onToggleClimaxMode,
+                    onCyclePlayMode = onCyclePlayMode,
+                    onSwitchRecentQueue = onSwitchRecentQueue,
+                    onDeleteRecentQueue = onDeleteRecentQueue,
+                    onDismiss = { overlayState.showQueueSheet = false },
+                    onSongClick = onPlayQueueSong,
+                    onRemoveSong = onRemoveFromQueue,
+                    onClear = onClearQueue,
+                    onReorderQueueByMood = onReorderQueueByMood,
+                    onMoveQueueItem = onMoveQueueItem
+                )
             }
-        )
-    }
+        }
 
-    // 竖屏播放页右上角分享歌曲弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
-    if (showShareSongSheet) {
-        NowPlayingAccentColorScope {
-            ShareMusicBottomSheet(
+        // 更多设置抽屉（共享单暗幕 + 临界阻尼快收轻接力，点击二级弹窗 ~105ms 顺滑浮现、0 暗幕闪烁）
+        if (overlayState.showMoreControlSheet) {
+            NowPlayingAccentColorScope {
+                PlayerMoreControlSheet(
+                    song = song,
+                    coverStyle = coverStyle,
+                    playerBackgroundStyle = playerBackgroundStyle,
+                    dynamicCoverAccentEnabled = dynamicCoverAccentEnabled,
+                    currentQualityLabel = currentQualityLabel,
+                    climaxModeEnabled = climaxModeEnabled,
+                    accompanyModeEnabled = accompanyModeEnabled,
+                    accompanySourceType = accompanySourceType,
+                    realtimeVocalSuppressionEnabled = realtimeVocalSuppressionEnabled,
+                    realtimeVocalRetentionRatio = realtimeVocalRetentionRatio,
+                    playbackSpeed = playbackSpeed,
+                    playbackPitch = playbackPitch,
+                    sleepTimerRemainingSec = sleepTimerRemainingSec,
+                    sleepStopAfterCurrentSong = sleepStopAfterCurrentSong,
+                    sleepPendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    onSelectCoverStyle = onSelectCoverStyle,
+                    onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
+                    onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
+                    onToggleClimaxMode = onToggleClimaxMode,
+                    onToggleAccompanyMode = onToggleAccompanyMode,
+                    onToggleRealtimeVocalSuppression = onToggleRealtimeVocalSuppression,
+                    onSetRealtimeVocalRetentionRatio = onSetRealtimeVocalRetentionRatio,
+                    onOpenSpeedPitch = { overlayState.openSpeedPitchDialog() },
+                    onOpenSleepTimer = { overlayState.openSleepTimerDialog() },
+                    onOpenQualitySelect = { overlayState.openQualityDialog() },
+                    onOpenSongDetail = { overlayState.openDetailSheet() },
+                    onOpenArtist = {
+                        val artistNames = parseSongArtistNames(song.artist)
+                        if (artistNames.size >= 2) {
+                            overlayState.openArtistPickerDialog()
+                        } else {
+                            onOpenArtist(song)
+                        }
+                    },
+                    onOpenAlbum = { onOpenAlbum(song) },
+                    onDownloadSong = { overlayState.openDownloadDialog() },
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showMoreControlSheet = false } },
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    externalScrimManaged = true,
+                    onExternalScrimDragDecayChanged = { decay ->
+                        overlayState.sharedScrimDragDecay.floatValue = decay
+                    },
+                    onPrepareHandoff = { keepScrim ->
+                        overlayState.prepareMoreSheetHandoff(keepScrim)
+                    }
+                )
+            }
+        }
+
+        // 多音质下载与封面/歌词内嵌弹窗（共享单暗幕 + 稳态封面色 + 错峰加载权限/音质）
+        if (overlayState.showDownloadDialog) {
+            NowPlayingAccentColorScope {
+                SongDownloadDialog(
+                    song = song,
+                    isPlayerStyle = true,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showDownloadDialog = false } }
+                )
+            }
+        }
+
+        // 高定歌词海报工坊（退场首帧同步触发 onDismissStart 立即恢复播放页封面旋转与背景渲染，对齐评论/音效退场手感）
+        if (overlayState.showLyricPosterDialog) {
+            LyricPosterDialog(
                 song = song,
-                isPlayerStyle = true,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                tertiaryAccentColor = activeTertiaryAccentState.value,
-                onDismiss = { showShareSongSheet = false },
-                onOpenLyricPoster = {
-                    showShareSongSheet = false
-                    openLyricPoster()
+                lyricData = lyricData,
+                currentLyricIndex = currentLyricIndex,
+                onDismissStart = {
+                    overlayState.isLyricPosterDismissing = true
+                    overlayState.isLyricPosterOpaqueCovered = false
+                },
+                onDismiss = {
+                    overlayState.showLyricPosterDialog = false
+                    overlayState.isLyricPosterDismissing = false
+                    overlayState.isLyricPosterOpaqueCovered = false
                 }
             )
         }
-    }
 
-    // 车载座舱声学快捷控制面板（仅手机端车载激活时由顶部胶囊呼出，融合封面动态取色系统）
-    if (showCarQuickControlSheet && !com.concept.music.BuildConfig.IS_TABLET_FLAVOR) {
-        NowPlayingAccentColorScope {
-            CarModeQuickControlSheet(
-                accentColor = targetAccentPrimary,
-                secondaryAccentColor = targetAccentSecondary,
-                onDismiss = { showCarQuickControlSheet = false },
-                onSyncLyricOffset = onSyncCarLyricOffset
-            )
+        // 竖屏播放页右上角分享歌曲弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
+        if (overlayState.showShareSongSheet) {
+            NowPlayingAccentColorScope {
+                ShareMusicBottomSheet(
+                    song = song,
+                    isPlayerStyle = true,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    tertiaryAccentColor = targetAccentTertiary,
+                    onDismiss = { overlayState.showShareSongSheet = false },
+                    onOpenLyricPoster = {
+                        overlayState.showShareSongSheet = false
+                        overlayState.openLyricPoster()
+                    }
+                )
+            }
         }
-    }
 
-    // USB DAC 硬件独占输出快捷控制面板（由顶部 USB 胶囊呼出，融合封面动态取色系统）
-    if (showUsbQuickControlSheet && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
-        NowPlayingAccentColorScope {
-            UsbExclusiveQuickControlSheet(
-                accentColor = targetAccentPrimary,
-                secondaryAccentColor = targetAccentSecondary,
-                onDismiss = { showUsbQuickControlSheet = false }
-            )
+        // 车载座舱声学快捷控制面板（仅手机端车载激活时由顶部胶囊呼出，融合封面动态取色系统）
+        if (overlayState.showCarQuickControlSheet && !com.concept.music.BuildConfig.IS_TABLET_FLAVOR) {
+            NowPlayingAccentColorScope {
+                CarModeQuickControlSheet(
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    onDismiss = { overlayState.showCarQuickControlSheet = false },
+                    onSyncLyricOffset = onSyncCarLyricOffset
+                )
+            }
         }
-    }
 
-    // 音质选择弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
-    if (showQualityDialog) {
-        NowPlayingAccentColorScope {
-            QualitySelectDialog(
-                availableQualities = song.effectiveQualities,
-                currentQualityLabel = currentQualityLabel,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                onDismiss = { showQualityDialog = false },
-                onSelectQuality = {
-                    onSelectQuality(it)
-                }
-            )
+        // USB DAC 硬件独占输出快捷控制面板（由顶部 USB 胶囊呼出，融合封面动态取色系统）
+        if (overlayState.showUsbQuickControlSheet && !com.concept.music.BuildConfig.IS_CAR_FLAVOR) {
+            NowPlayingAccentColorScope {
+                UsbExclusiveQuickControlSheet(
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    onDismiss = { overlayState.showUsbQuickControlSheet = false }
+                )
+            }
         }
-    }
 
-    // 独立蝰蛇音效与专业均衡器页面
-    if (showAudioEffectScreen) {
-        AudioEffectDialog(onDismiss = { showAudioEffectScreen = false })
-    }
-
-    // 重构版歌词设置面板（移除音译/翻译/桌面歌词冗余设置）
-    if (showLyricSettingsDialog) {
-        NowPlayingAccentColorScope {
-            LyricSettingsDialog(
-                fontSize = lyricFontSize,
-                translationScale = lyricTranslationScale,
-                alignment = lyricAlignment,
-            wordByWord = lyricWordByWord,
-            blurEnabled = lyricBlurEnabled,
-            blurIntensity = lyricBlurIntensity,
-            lineSpacing = lyricLineSpacing,
-            offsetMs = manualLyricOffsetMs,
-            bluetoothOffsetMs = bluetoothLyricOffsetMs,
-            isCarBluetoothOffset = isCarLyricCompensationActive,
-            highlightTheme = lyricHighlightTheme,
-            backgroundDim = lyricBackgroundDim,
-            keepScreenOn = lyricKeepScreenOn,
-            dynamicAccentColor = activeAccentColorState.value,
-            secondaryAccentColor = activeSecondaryAccentState.value,
-            onSetFontSize = onSetLyricFontSize,
-            onSetTranslationScale = onSetLyricTranslationScale,
-            onSetAlignment = onSetLyricAlignment,
-            onSetWordByWord = onSetLyricWordByWord,
-            onSetBlurEnabled = onSetLyricBlurEnabled,
-            onSetBlurIntensity = onSetLyricBlurIntensity,
-            onSetLineSpacing = onSetLyricLineSpacing,
-            onSetOffsetMs = onSetLyricOffsetMs,
-            onSetHighlightTheme = onSetLyricHighlightTheme,
-            onSetBackgroundDim = onSetLyricBackgroundDim,
-            onSetKeepScreenOn = onSetLyricKeepScreenOn,
-            onDismiss = { showLyricSettingsDialog = false }
-        )
+        // 音质选择弹窗（共享单暗幕 + 稳态封面色 + 纯 GPU 柔影 0 首帧卡顿）
+        if (overlayState.showQualityDialog) {
+            NowPlayingAccentColorScope {
+                QualitySelectDialog(
+                    availableQualities = song.effectiveQualities,
+                    currentQualityLabel = currentQualityLabel,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showQualityDialog = false } },
+                    onSelectQuality = onSelectQuality
+                )
+            }
         }
-    }
 
-    // 睡眠定时器弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
-    if (showSleepTimerDialog) {
-        NowPlayingAccentColorScope {
-            SleepTimerDialog(
-                remainingSec = sleepTimerRemainingSec,
-                stopAfterCurrentSong = sleepStopAfterCurrentSong,
-                pendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
-                selectedPresetMinutes = sleepTimerSelectedPresetMinutes,
-                exitAppOnFinish = sleepExitAppOnFinish,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                onToggleStopAfterSongPref = onSetSleepStopAfterCurrentSongPref,
-                onToggleExitAppOnFinishPref = onSetSleepExitAppOnFinishPref,
-                onSetTimer = { mins, stopCurrent ->
-                    onSetSleepTimer(mins, stopCurrent)
-                },
-                onCancelTimer = {
-                    onCancelSleepTimer()
-                },
-                onDismiss = { showSleepTimerDialog = false }
-            )
+        // 独立蝰蛇音效与专业均衡器页面
+        if (overlayState.showAudioEffectScreen) {
+            AudioEffectDialog(onDismiss = { overlayState.showAudioEffectScreen = false })
         }
-    }
 
-    // 倍速与变调弹窗（融合封面动态取色系统，明暗双主题自动映射色阶）
-    if (showSpeedPitchDialog) {
-        NowPlayingAccentColorScope {
-            SpeedPitchDialog(
-                speed = playbackSpeed,
-                pitch = playbackPitch,
-                linkPitchToSpeed = linkPitchToSpeed,
-                accentColor = activeAccentColorState.value,
-                secondaryAccentColor = activeSecondaryAccentState.value,
-                onSetSpeed = onSetPlaybackSpeed,
-                onSetPitch = onSetPlaybackPitch,
-                onSetLinkPitch = onSetLinkPitchToSpeed,
-                onReset = onResetSpeedAndPitch,
-                onDismiss = { showSpeedPitchDialog = false }
-            )
+        // 重构版歌词设置面板（移除音译/翻译/桌面歌词冗余设置）
+        if (overlayState.showLyricSettingsDialog) {
+            NowPlayingAccentColorScope {
+                LyricSettingsDialog(
+                    fontSize = lyricFontSize,
+                    translationScale = lyricTranslationScale,
+                    alignment = lyricAlignment,
+                    wordByWord = lyricWordByWord,
+                    blurEnabled = lyricBlurEnabled,
+                    blurIntensity = lyricBlurIntensity,
+                    lineSpacing = lyricLineSpacing,
+                    offsetMs = manualLyricOffsetMs,
+                    bluetoothOffsetMs = bluetoothLyricOffsetMs,
+                    isCarBluetoothOffset = isCarLyricCompensationActive,
+                    highlightTheme = lyricHighlightTheme,
+                    backgroundDim = lyricBackgroundDim,
+                    keepScreenOn = lyricKeepScreenOn,
+                    dynamicAccentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    onSetFontSize = onSetLyricFontSize,
+                    onSetTranslationScale = onSetLyricTranslationScale,
+                    onSetAlignment = onSetLyricAlignment,
+                    onSetWordByWord = onSetLyricWordByWord,
+                    onSetBlurEnabled = onSetLyricBlurEnabled,
+                    onSetBlurIntensity = onSetLyricBlurIntensity,
+                    onSetLineSpacing = onSetLyricLineSpacing,
+                    onSetOffsetMs = onSetLyricOffsetMs,
+                    onSetHighlightTheme = onSetLyricHighlightTheme,
+                    onSetBackgroundDim = onSetLyricBackgroundDim,
+                    onSetKeepScreenOn = onSetLyricKeepScreenOn,
+                    onDismiss = { overlayState.showLyricSettingsDialog = false }
+                )
+            }
         }
-    }
 
-        // 歌曲技术参数详情弹窗（即使 songDetail 尚未异步填充，也立即基于当前 Song 渲染参数卡片，并融合封面动态取色）
-        if (showDetailSheet) {
+        // 睡眠定时器弹窗（共享单暗幕 + 稳态封面色 + 纯 GPU 柔影）
+        if (overlayState.showSleepTimerDialog) {
+            NowPlayingAccentColorScope {
+                SleepTimerDialog(
+                    remainingSec = sleepTimerRemainingSec,
+                    stopAfterCurrentSong = sleepStopAfterCurrentSong,
+                    pendingStopAtTrackEnd = sleepPendingStopAtTrackEnd,
+                    selectedPresetMinutes = sleepTimerSelectedPresetMinutes,
+                    exitAppOnFinish = sleepExitAppOnFinish,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    onToggleStopAfterSongPref = onSetSleepStopAfterCurrentSongPref,
+                    onToggleExitAppOnFinishPref = onSetSleepExitAppOnFinishPref,
+                    onSetTimer = onSetSleepTimer,
+                    onCancelTimer = onCancelSleepTimer,
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showSleepTimerDialog = false } }
+                )
+            }
+        }
+
+        // 倍速与变调弹窗（共享单暗幕 + 稳态封面色 + 纯 GPU 柔影）
+        if (overlayState.showSpeedPitchDialog) {
+            NowPlayingAccentColorScope {
+                SpeedPitchDialog(
+                    speed = playbackSpeed,
+                    pitch = playbackPitch,
+                    linkPitchToSpeed = linkPitchToSpeed,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    onSetSpeed = onSetPlaybackSpeed,
+                    onSetPitch = onSetPlaybackPitch,
+                    onSetLinkPitch = onSetLinkPitchToSpeed,
+                    onReset = onResetSpeedAndPitch,
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showSpeedPitchDialog = false } }
+                )
+            }
+        }
+
+        // 歌曲技术参数详情弹窗（共享单暗幕 + 稳态封面色 + 错峰请求详情）
+        if (overlayState.showDetailSheet) {
             val effectiveDetail = songDetail ?: remember(song) {
                 com.concept.music.data.vip.VipManager.music.songDetail(song)
             }
@@ -1691,15 +2095,17 @@ fun NowPlayingSheet(
                 SongDetailSheet(
                     detail = effectiveDetail,
                     isPlayerStyle = true,
-                    accentColor = activeAccentColorState.value,
-                    secondaryAccentColor = activeSecondaryAccentState.value,
-                    onDismiss = { showDetailSheet = false }
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showDetailSheet = false } }
                 )
             }
         }
 
         // 播放页长按黑胶/方形封面：高清封面预览与纯图标下载按钮（无文字说明）
-        if (showCoverPreviewDialog) {
+        if (overlayState.showCoverPreviewDialog) {
             NowPlayingAccentColorScope {
                 HdArtworkPreviewDialog(
                     artworkUrl = song.coverUrl,
@@ -1708,35 +2114,36 @@ fun NowPlayingSheet(
                     category = ArtworkDownloadCategory.SONG_COVER,
                     songForFallback = song,
                     iconOnlySaveButton = true,
-                    accentColor = activeAccentColorState.value,
-                    onDismiss = { showCoverPreviewDialog = false }
+                    accentColor = targetAccentPrimary,
+                    onDismiss = { overlayState.showCoverPreviewDialog = false }
                 )
             }
         }
 
-        // 播放页内多歌手（>=2位）选择悬浮窗：适配播放页封面动态流光配色
-        if (showArtistPickerDialog) {
+        // 播放页内多歌手（>=2位）选择悬浮窗：共享单暗幕 + 稳态封面色
+        if (overlayState.showArtistPickerDialog) {
             val artistNames = remember(song.artist) { parseSongArtistNames(song.artist) }
             NowPlayingAccentColorScope {
                 ArtistSelectionFloatingDialog(
                     song = song,
                     artistNames = artistNames,
                     isPlayerStyle = true,
-                    accentColor = activeAccentColorState.value,
-                    secondaryAccentColor = activeSecondaryAccentState.value,
+                    accentColor = targetAccentPrimary,
+                    secondaryAccentColor = targetAccentSecondary,
+                    externalScrimManaged = true,
+                    onDismissStart = { overlayState.onSharedOverlayDismissStart() },
                     onSelectArtist = { chosenName, resolvedId ->
-                        showArtistPickerDialog = false
+                        overlayState.onSharedOverlayClosed { overlayState.showArtistPickerDialog = false }
                         if (onOpenSingleArtist != null) {
                             onOpenSingleArtist(chosenName, resolvedId)
                         } else {
                             onOpenArtist(song.copy(artist = chosenName, artistId = resolvedId.orEmpty()))
                         }
                     },
-                    onDismiss = { showArtistPickerDialog = false }
+                    onDismiss = { overlayState.onSharedOverlayClosed { overlayState.showArtistPickerDialog = false } }
                 )
             }
         }
-    }
     }
 }
 

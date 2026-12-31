@@ -13,6 +13,7 @@ import com.concept.music.data.model.CommentTargetType
 import com.concept.music.data.model.Song
 import com.concept.music.data.model.SongComment
 import com.concept.music.data.vip.VipManager
+import com.concept.music.service.AudioEffectManager
 import com.concept.music.service.PlaybackCoordinator
 import com.concept.music.service.AudioFocusMode
 import com.concept.music.service.HeadsetClickSensitivity
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun MusicPlayerViewModel.setPreferredQualityImpl(quality: AudioQuality) {
     if (mutableState.value.preferredQuality == quality) return
@@ -106,6 +108,7 @@ internal fun MusicPlayerViewModel.setLandscapeImmersiveBackgroundStyleImpl(style
 
 internal fun MusicPlayerViewModel.setDynamicCoverAccentEnabledImpl(enabled: Boolean) {
     mutableState.update { it.copy(dynamicCoverAccentEnabled = enabled) }
+    SystemLyricBridge.setDynamicCoverAccentEnabled(enabled)
     persistPlaybackStateAsync()
 }
 
@@ -737,32 +740,193 @@ internal fun MusicPlayerViewModel.unlockFullTrackForCurrentSongImpl() {
 internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
     val stBefore = mutableState.value
     val currentSong = stBefore.currentSong
-    if (currentSong != null && currentSong.isLocalSong) {
+    if (currentSong != null && (currentSong.isLocalSong || currentSong.isCloudSong)) {
         if (stBefore.accompanyModeEnabled) {
-            mutableState.update { it.copy(accompanyModeEnabled = false) }
+            PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+            mutableState.update {
+                it.copy(
+                    accompanyModeEnabled = false,
+                    accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE
+                )
+            }
         }
-        postError("本地歌曲暂不支持伴奏模式")
+        postError("本地/云盘歌曲无云端官方伴奏，可开启「实时消原音」体验伴奏")
         return
     }
     val nextAccompany = !stBefore.accompanyModeEnabled
-    mutableState.update { it.copy(accompanyModeEnabled = nextAccompany) }
-    val st = mutableState.value
-    val song = st.currentSong ?: return
-    // 暂停态切换伴奏模式仅更新开关并清理待播缓冲项，绝不打断暂停强行恢复起播
-    if (!st.isPlaying && activePlayer?.isPlaying != true && resolveJob?.isActive != true && !isPendingStartupAutoPlay) {
+    if (!nextAccompany) {
+        // 关闭云端伴奏，切回原唱
+        PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+        mutableState.update {
+            it.copy(
+                accompanyModeEnabled = false,
+                accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE
+            )
+        }
+        val st = mutableState.value
+        val song = st.currentSong ?: return
+        if (!st.isPlaying && activePlayer?.isPlaying != true && resolveJob?.isActive != true && !isPendingStartupAutoPlay) {
+            activePlayer?.clearMediaItems()
+            return
+        }
+        val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+        playSong(
+            song = song.copy(playUrl = ""),
+            queue = st.playlistQueue,
+            seekToPositionMs = currentPosition,
+            preserveListenSession = true,
+            isPersonalFm = st.isPersonalFmQueue,
+            queueSourceKey = st.activeQueueSourceKey
+        )
+        return
+    }
+
+    val song = currentSong
+    if (song == null) {
+        PlaybackCoordinator.accompanyModeEnabledSnapshot = true
+        if (stBefore.realtimeVocalSuppressionEnabled) {
+            AudioEffectManager.setRealtimeVocalSuppression(false)
+        }
+        mutableState.update {
+            it.copy(
+                accompanyModeEnabled = true,
+                realtimeVocalSuppressionEnabled = false
+            )
+        }
+        return
+    }
+
+    // 暂停态直接打开伴奏开关并清除旧缓冲，待下次点击播放按云端三层伴奏解析
+    val isActivelyPlaying = stBefore.isPlaying || activePlayer?.isPlaying == true || resolveJob?.isActive == true || isPendingStartupAutoPlay
+    if (!isActivelyPlaying) {
+        PlaybackCoordinator.accompanyModeEnabledSnapshot = true
+        if (stBefore.realtimeVocalSuppressionEnabled) {
+            AudioEffectManager.setRealtimeVocalSuppression(false)
+        }
+        mutableState.update {
+            it.copy(
+                accompanyModeEnabled = true,
+                realtimeVocalSuppressionEnabled = false
+            )
+        }
         activePlayer?.clearMediaItems()
         return
     }
-    val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
-    val updatedSong = song.copy(playUrl = "")
-    playSong(
-        song = updatedSong,
-        queue = st.playlistQueue,
-        seekToPositionMs = currentPosition,
-        preserveListenSession = true,
-        isPersonalFm = st.isPersonalFmQueue,
-        queueSourceKey = st.activeQueueSourceKey
+
+    // 播放中开启云端官方伴奏：先在后台 IO 预探云端三层伴奏，保持当前原唱零中断；
+    // 命中高质伴奏后再关闭互斥的「实时消原音」并无缝切流；无官方伴奏则零中断保留原唱并提示改用「实时消原音」
+    val targetSongId = song.id
+    viewModelScope.launch {
+        val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
+        val playQuality = if (prefQuality in song.effectiveQualities) prefQuality else song.highestQuality
+        val preProbe = withContext(Dispatchers.IO) {
+            try {
+                VipManager.music.resolvePlayback(song, playQuality, useAccompaniment = true)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val stNow = mutableState.value
+        if (stNow.currentSong?.id != targetSongId) return@launch
+        if (preProbe == null || preProbe.url.isBlank()) {
+            postError("《${song.title}》暂无云端官方伴奏，可开启「实时消原音」")
+            return@launch
+        }
+
+        // 命中高质官方伴奏：与「实时消原音」互斥关闭避免二次损伤，然后平滑切入伴奏流
+        PlaybackCoordinator.accompanyModeEnabledSnapshot = true
+        if (stNow.realtimeVocalSuppressionEnabled) {
+            AudioEffectManager.setRealtimeVocalSuppression(false)
+        }
+        val sourceHint = when (preProbe.accompanySourceType) {
+            com.concept.music.data.kugou.AccompanySourceType.MAGIC_MULTITRACK -> "已切换 AI 魔法多轨伴奏"
+            com.concept.music.data.kugou.AccompanySourceType.OFFICIAL_CATALOG -> "已切换官方高品伴奏"
+            com.concept.music.data.kugou.AccompanySourceType.KTV_SING_POOL -> "已切换 KTV 原版伴奏"
+            else -> "已开启 KTV 伴奏"
+        }
+        mutableState.update { cur ->
+            cur.copy(
+                accompanyModeEnabled = true,
+                accompanySourceType = preProbe.accompanySourceType,
+                realtimeVocalSuppressionEnabled = false,
+                error = sourceHint,
+                errorEventId = nextErrorEventId(cur.errorEventId)
+            )
+        }
+        val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: stNow.currentPositionMs
+        playSong(
+            song = song.copy(playUrl = ""),
+            queue = stNow.playlistQueue,
+            seekToPositionMs = currentPosition,
+            preserveListenSession = true,
+            isPersonalFm = stNow.isPersonalFmQueue,
+            queueSourceKey = stNow.activeQueueSourceKey
+        )
+    }
+}
+
+/**
+ * 独立手动「实时消原音」端侧 64-bit STFT 人声抑制开关：
+ * - 在线与本地歌曲均即时生效（0ms 重缓冲、0ms 歌词偏移）；
+ * - 与云端「KTV 伴奏」互斥联动：开启时若正在播云端伴奏，自动切回高清原曲再实时消原音，避免双重损伤。
+ */
+internal fun MusicPlayerViewModel.toggleRealtimeVocalSuppressionImpl() {
+    val stBefore = mutableState.value
+    val nextEnabled = !stBefore.realtimeVocalSuppressionEnabled
+    if (!nextEnabled) {
+        AudioEffectManager.setRealtimeVocalSuppression(false, stBefore.realtimeVocalRetentionRatio)
+        mutableState.update { it.copy(realtimeVocalSuppressionEnabled = false) }
+        return
+    }
+
+    val usbBypassNow = AudioEffectManager.usbExclusiveHardwareBypass
+    AudioEffectManager.setRealtimeVocalSuppression(true, stBefore.realtimeVocalRetentionRatio)
+
+    val wasCloudAccompany = stBefore.accompanyModeEnabled
+    if (wasCloudAccompany) {
+        PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+    }
+    mutableState.update { cur ->
+        cur.copy(
+            realtimeVocalSuppressionEnabled = true,
+            accompanyModeEnabled = false,
+            accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
+            error = if (usbBypassNow) {
+                "已开启实时消原音（当前 USB 硬件独占会旁路软件音效，关闭 USB 独占即可生效）"
+            } else null,
+            errorEventId = if (usbBypassNow) nextErrorEventId(cur.errorEventId) else cur.errorEventId
+        )
+    }
+
+    // 若此前处于云端伴奏态，平滑切回高清原曲供端侧 STFT 实时消原音
+    val song = stBefore.currentSong
+    if (wasCloudAccompany && song != null && !song.isLocalSong) {
+        val isActivelyPlaying = stBefore.isPlaying || activePlayer?.isPlaying == true || resolveJob?.isActive == true
+        if (isActivelyPlaying) {
+            val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: stBefore.currentPositionMs
+            playSong(
+                song = song.copy(playUrl = ""),
+                queue = stBefore.playlistQueue,
+                seekToPositionMs = currentPosition,
+                preserveListenSession = true,
+                isPersonalFm = stBefore.isPersonalFmQueue,
+                queueSourceKey = stBefore.activeQueueSourceKey
+            )
+        } else {
+            activePlayer?.clearMediaItems()
+        }
+    }
+}
+
+internal fun MusicPlayerViewModel.setRealtimeVocalRetentionRatioImpl(ratio: Float) {
+    val clamped = if (ratio.isFinite()) ratio.coerceIn(0f, 0.5f) else 0f
+    AudioEffectManager.setRealtimeVocalSuppression(
+        enabled = mutableState.value.realtimeVocalSuppressionEnabled,
+        vocalRetentionRatio = clamped
     )
+    mutableState.update { it.copy(realtimeVocalRetentionRatio = clamped) }
 }
 
 internal fun MusicPlayerViewModel.triggerClimaxSmoothFadeIn() {

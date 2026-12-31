@@ -1,5 +1,6 @@
 package com.concept.music.ui.components
 
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +16,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -249,10 +252,11 @@ fun SongDownloadDialog(
     onOpenDownloadSettings: (() -> Unit)? = null,
     isPlayerStyle: Boolean = false,
     accentColor: Color = ConceptPrimary,
-    secondaryAccentColor: Color = ConceptCyanAccent
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    externalScrimManaged: Boolean = false
 ) {
     val context = LocalContext.current
-    val downloadConfig by MusicDownloadManager.config.collectAsState()
+    val downloadConfig by MusicDownloadManager.config.collectAsStateWithLifecycle()
     val isCloudOriginal = song.isCloudSong
     var enrichedSong by remember(song.id, song.hash) { mutableStateOf(song) }
     var resolvingQualities by remember(song.id, song.hash) { mutableStateOf(!isCloudOriginal) }
@@ -263,6 +267,9 @@ fun SongDownloadDialog(
             return@LaunchedEffect
         }
         resolvingQualities = true
+        // 错峰避开弹窗入场动画峰值期，杜绝首帧网络/重组抢占主线程造成打开掉帧
+        withFrameNanos { }
+        delay(140L)
         val fetched = runCatching {
             VipManager.music.enrichSongsPrivilegeLite(listOf(song)).firstOrNull()
         }.getOrNull()
@@ -303,24 +310,29 @@ fun SongDownloadDialog(
     }
 
     var pendingQualityAfterPerm by remember { mutableStateOf<AudioQuality?>(null) }
-    val storagePermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { resultMap ->
-        val allGranted = resultMap.values.all { it }
-        val targetQ = pendingQualityAfterPerm ?: selectedQuality
-        pendingQualityAfterPerm = null
-        if (allGranted || AppPermissionManager.hasMusicDownloadStoragePermission(context)) {
-            MusicDownloadManager.enqueueDownload(context, enrichedSong, targetQ)
-            onDismiss()
-        } else {
-            Toast.makeText(
-                context,
-                "未授予存储权限，将尝试通过系统 MediaStore 保存至公共音乐目录",
-                Toast.LENGTH_SHORT
-            ).show()
-            MusicDownloadManager.enqueueDownload(context, enrichedSong, targetQ)
-            onDismiss()
+    // Android 10 (API 29+) 走 MediaStore 无需运行时存储权限，跳过首帧无意义的 ActivityResultLauncher 注册开销
+    val legacyStoragePermLauncher = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestMultiplePermissions()
+        ) { resultMap ->
+            val allGranted = resultMap.values.all { it }
+            val targetQ = pendingQualityAfterPerm ?: selectedQuality
+            pendingQualityAfterPerm = null
+            if (allGranted || AppPermissionManager.hasMusicDownloadStoragePermission(context)) {
+                MusicDownloadManager.enqueueDownload(context, enrichedSong, targetQ)
+                onDismiss()
+            } else {
+                Toast.makeText(
+                    context,
+                    "未授予存储权限，将尝试通过系统 MediaStore 保存至公共音乐目录",
+                    Toast.LENGTH_SHORT
+                ).show()
+                MusicDownloadManager.enqueueDownload(context, enrichedSong, targetQ)
+                onDismiss()
+            }
         }
+    } else {
+        null
     }
 
     val configuration = LocalConfiguration.current
@@ -371,7 +383,8 @@ fun SongDownloadDialog(
         onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = if (isPlayerStyle && !isDark) 0.52f else 0.56f,
-        zIndex = 92f
+        zIndex = 92f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = Modifier
@@ -385,7 +398,8 @@ fun SongDownloadDialog(
                 .conceptSoftPopupShadow(
                     cornerRadius = 26.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -762,10 +776,13 @@ fun SongDownloadDialog(
                                         song = enrichedSong,
                                         quality = selectedQuality,
                                         onPermissionRequired = { perms ->
-                                            requestedPermission = true
-                                            pendingQualityAfterPerm = selectedQuality
-                                            runCatching { storagePermLauncher.launch(perms) }
-                                                .onFailure { isSubmitting = false }
+                                            val launcher = legacyStoragePermLauncher
+                                            if (launcher != null) {
+                                                requestedPermission = true
+                                                pendingQualityAfterPerm = selectedQuality
+                                                runCatching { launcher.launch(perms) }
+                                                    .onFailure { isSubmitting = false }
+                                            }
                                         }
                                     )
                                     // Android 9 及以下首次需要动态申请存储权限时暂不关闭弹窗，等待 storagePermLauncher 回调入队后再关闭

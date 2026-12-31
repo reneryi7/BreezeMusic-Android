@@ -1148,7 +1148,7 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
-                val useAccompany = mutableState.value.accompanyModeEnabled && !nextSong.isLocalSong
+                val useAccompany = mutableState.value.accompanyModeEnabled && !nextSong.isLocalSong && !nextSong.isCloudSong
                 val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
                     prefQuality
                 } else nextSong.highestQuality
@@ -1174,11 +1174,17 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                             }
                         }
                     } else null
-                    val playRes = VipManager.music.resolvePlayback(
-                        nextSong,
-                        nextQuality,
-                        useAccompaniment = useAccompany
-                    )
+                    val playRes = if (useAccompany) {
+                        try {
+                            VipManager.music.resolvePlayback(nextSong, nextQuality, useAccompaniment = true)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            VipManager.music.resolvePlayback(nextSong, nextQuality, useAccompaniment = false)
+                        }
+                    } else {
+                        VipManager.music.resolvePlayback(nextSong, nextQuality, useAccompaniment = false)
+                    }
                     lyricDef.await()
                     commentCountDef?.await()
                     playRes
@@ -1208,11 +1214,18 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                             climaxEndMs = nextResult.climaxEndMs.takeIf { it > 0L } ?: nextSong.climaxEndMs
                         )
                         songsByMediaId[nextMediaId] = resolvedNextSong
+                        val nextIsAccStream = nextResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
                         val nextCacheKey = AudioCacheManager.buildCacheKey(
                             hash = nextResult.resolvedHash.ifBlank { resolvedNextSong.hash },
                             qualityApiValue = resolvedQuality.apiValue,
-                            isFreePart = nextResult.isFreePart
+                            isFreePart = nextResult.isFreePart,
+                            isAccompaniment = nextIsAccStream
                         )
+                        val nextExtras = android.os.Bundle().apply {
+                            if (nextResult.isMultiTrackMkv) {
+                                putBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+                            }
+                        }
                         val nextItem = MediaItem.Builder()
                             .setMediaId(nextMediaId)
                             .setUri(nextResult.url)
@@ -1224,6 +1237,7 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                                     .setAlbumTitle(nextSong.album)
                                     .setArtworkUri(nextSong.coverUrl.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
                                     .setUserRating(androidx.media3.common.HeartRating(nextSong.isFavorite))
+                                    .setExtras(nextExtras)
                                     .build()
                             ).build()
 

@@ -245,7 +245,7 @@ internal fun MusicPlayerViewModel.playSongImpl(
     resolveJob = viewModelScope.launch {
         try {
             val prefQuality = qualityOverride ?: resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
-            var useAccompany = mutableState.value.accompanyModeEnabled && !song.isLocalSong
+            var useAccompany = mutableState.value.accompanyModeEnabled && !song.isLocalSong && !song.isCloudSong
             val playQuality = if (qualityOverride != null) {
                 qualityOverride
             } else if (prefQuality in song.effectiveQualities) {
@@ -270,15 +270,19 @@ internal fun MusicPlayerViewModel.playSongImpl(
                 } catch (_: Exception) {
                     null
                 }
-                if (accResult != null && accResult.url.isNotBlank()) {
+                if (accResult != null && accResult.url.isNotBlank() &&
+                    accResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
+                ) {
                     accResult
                 } else {
-                    // 伴奏解析失败：自动关闭伴奏并回退原唱播放，绝不触发 tryAutoSkipUnavailableSong 误标无版权连环跳歌
+                    // 云端三层均无高质伴奏：保持曲目播放不中断、自动退回本首原唱并提示可改用「实时消原音」
                     useAccompany = false
+                    PlaybackCoordinator.accompanyModeEnabledSnapshot = false
                     mutableState.update { cur ->
                         cur.copy(
                             accompanyModeEnabled = false,
-                            error = "《${song.title}》暂无伴奏版本，已切换回原唱",
+                            accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
+                            error = "《${song.title}》暂无云端官方伴奏，已切回原唱（可开启「实时消原音」）",
                             errorEventId = nextErrorEventId(cur.errorEventId)
                         )
                     }
@@ -337,11 +341,18 @@ internal fun MusicPlayerViewModel.playSongImpl(
                     climaxEndMs = playbackResult.climaxEndMs.takeIf { it > 0L } ?: song.climaxEndMs
                 )
                 val mId = mediaId(rSong)
+                val isAccStream = playbackResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
                 val sCacheKey = AudioCacheManager.buildCacheKey(
                     hash = playbackResult.resolvedHash.ifBlank { rSong.hash },
                     qualityApiValue = rQuality.apiValue,
-                    isFreePart = playbackResult.isFreePart
+                    isFreePart = playbackResult.isFreePart,
+                    isAccompaniment = isAccStream
                 )
+                val metaExtras = android.os.Bundle().apply {
+                    if (playbackResult.isMultiTrackMkv) {
+                        putBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+                    }
+                }
                 val mItem = MediaItem.Builder()
                     .setMediaId(mId)
                     .setUri(url)
@@ -360,6 +371,7 @@ internal fun MusicPlayerViewModel.playSongImpl(
                                         )
                                 )
                             )
+                            .setExtras(metaExtras)
                             .build()
                     ).build()
                 ListenStatsCoordinator.registerSongs(list)
@@ -474,6 +486,7 @@ internal fun MusicPlayerViewModel.playSongImpl(
                     currentPositionMs = targetSeekMs,
                     currentQualityLabel = qualityLabel,
                     isPlaying = nextIsPlaying,
+                    accompanySourceType = if (useAccompany) playbackResult.accompanySourceType else com.concept.music.data.kugou.AccompanySourceType.NONE,
                     songDetail = VipManager.music.songDetail(resolvedSong)
                 )
             }

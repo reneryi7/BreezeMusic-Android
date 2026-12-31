@@ -157,18 +157,28 @@ fun FloatingLyricOverlay(
     )
 
     val scheme = state.desktopColorScheme
-    val playedStartColor by animateColorAsState(
-        targetValue = Color(state.effectivePlayedStartHex),
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    val playedStartColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+        targetColor = Color(state.effectivePlayedStartHex),
+        durationMs = 480,
         label = "desktopPlayedStartColor"
     )
-    val playedEndColor by animateColorAsState(
-        targetValue = Color(state.effectivePlayedEndHex),
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    val playedEndColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+        targetColor = Color(state.effectivePlayedEndHex),
+        durationMs = 480,
         label = "desktopPlayedEndColor"
     )
-    val unplayedColor = Color(scheme.unplayedHex).copy(
-        alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
+    val hudTopColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+        targetColor = Color(state.effectiveHudTopHex),
+        durationMs = 480,
+        label = "desktopHudTopColor"
+    )
+    val hudBottomColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+        targetColor = Color(state.effectiveHudBottomHex),
+        durationMs = 480,
+        label = "desktopHudBottomColor"
+    )
+    val unplayedColor = Color(state.effectiveUnplayedHex).copy(
+        alpha = state.effectiveUnplayedAlpha
     )
     val textShadow = remember(scheme, density) {
         with(density) {
@@ -255,8 +265,8 @@ fun FloatingLyricOverlay(
                                     .background(
                                         brush = Brush.verticalGradient(
                                             colors = listOf(
-                                                Color(0xFF131D31).copy(alpha = 0.85f * hudAlpha),
-                                                Color(0xFF0A101D).copy(alpha = 0.90f * hudAlpha)
+                                                hudTopColor.copy(alpha = 0.85f * hudAlpha),
+                                                hudBottomColor.copy(alpha = 0.90f * hudAlpha)
                                             )
                                         ),
                                         shape = panelShape
@@ -481,9 +491,7 @@ fun FloatingLyricOverlay(
                                 .graphicsLayer { alpha = settingsAlpha }
                         ) {
                             DesktopExpandableSettingsSection(
-                                selectedScheme = state.desktopColorScheme,
-                                dynamicCoverPrimaryHex = state.dynamicCoverPrimaryHex,
-                                dynamicCoverSecondaryHex = state.dynamicCoverSecondaryHex,
+                                state = state,
                                 fontSizeSp = state.desktopFontSize,
                                 accentColor = playedStartColor,
                                 onSelectScheme = { SystemLyricBridge.setDesktopColorScheme(it) },
@@ -569,6 +577,16 @@ private fun DesktopUnifiedAnimatedLyricRow(
         }
         val glowPaint = remember {
             android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                isFakeBoldText = true
+                textAlign = android.graphics.Paint.Align.LEFT
+            }
+        }
+        val strokePaint = remember {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeCap = android.graphics.Paint.Cap.ROUND
+                strokeJoin = android.graphics.Paint.Join.ROUND
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 isFakeBoldText = true
                 textAlign = android.graphics.Paint.Align.LEFT
@@ -705,6 +723,7 @@ private fun DesktopUnifiedAnimatedLyricRow(
                             reducedMotion = reducedMotion,
                             rowAlpha = 1f,
                             readabilityShadowColor = shadowBaseRgbInt,
+                            strokePaint = strokePaint,
                             cullOffsetX = baseX,
                             cullViewportWidth = cullW
                         )

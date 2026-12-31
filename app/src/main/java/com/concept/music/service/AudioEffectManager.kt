@@ -270,7 +270,29 @@ object AudioEffectManager {
     }
 
     /**
-     * 判断当前音效/调音台/座舱叠加层是否处于 100% 纯净直通态（零 EQ、零响度均衡、零声道偏移、零座舱 DSP），
+     * 独立手动「实时消原音」端侧 64-bit STFT 人声抑制开关与原唱保留比例（0.0 = 纯伴奏，0.5 = 轻导唱）。
+     * 独立于 EQ 预设持久状态：未开启时零堆分配、零 CPU 开销且不影响熄屏 Audio Offload。
+     */
+    @Volatile
+    var realtimeVocalSuppressionEnabled: Boolean = false
+        internal set
+
+    @Volatile
+    var realtimeVocalRetentionRatio: Float = 0.0f
+        internal set
+
+    fun setRealtimeVocalSuppression(enabled: Boolean, vocalRetentionRatio: Float = realtimeVocalRetentionRatio) {
+        val clampedRetention = if (vocalRetentionRatio.isFinite()) vocalRetentionRatio.coerceIn(0f, 0.5f) else 0f
+        if (realtimeVocalSuppressionEnabled == enabled && abs(realtimeVocalRetentionRatio - clampedRetention) < 0.001f) {
+            return
+        }
+        realtimeVocalSuppressionEnabled = enabled
+        realtimeVocalRetentionRatio = clampedRetention
+        bumpDspConfigVersion()
+    }
+
+    /**
+     * 判断当前音效/调音台/座舱叠加层是否处于 100% 纯净直通态（零 EQ、零响度均衡、零声道偏移、零座舱 DSP、零实时消原音），
      * 供 `PlaybackService` 动态决策熄屏 Media3 Audio Offload 硬件低功耗下沉资格。
      */
     fun isPureBypassState(
@@ -278,6 +300,7 @@ object AudioEffectManager {
         overlay: CarCabinDspOverlay = carCabinOverlay
     ): Boolean {
         if (usbExclusiveHardwareBypass) return true
+        if (realtimeVocalSuppressionEnabled) return false
         val balance = if (st.channelBalance.isFinite()) st.channelBalance.coerceIn(-1f, 1f) else 0f
         val hasOfficialActive = st.activeSourceType == SoundEffectSourceType.OFFICIAL_ONLINE && st.activeOfficialEffect != null
         val dspActive = st.isEnabled && (st.currentPreset != EffectPreset.OFF || hasOfficialActive) && !st.isAbBypassActive

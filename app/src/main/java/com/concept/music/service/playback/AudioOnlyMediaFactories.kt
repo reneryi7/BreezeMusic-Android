@@ -16,6 +16,7 @@ import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.flac.FlacExtractor
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
@@ -59,7 +60,12 @@ internal class AudioOnlyExtractorsFactory : ExtractorsFactory {
         OggExtractor(),
         WavExtractor(),
         AdtsExtractor(),
-        AmrExtractor()
+        AmrExtractor(),
+        // 轻量支持酷狗官方 magic_acappella 双音轨 .mkv 伴奏流（显式禁用字幕解析器，包体增量极小）
+        MatroskaExtractor(
+            SubtitleParser.Factory.UNSUPPORTED,
+            MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA
+        )
     )
 }
 

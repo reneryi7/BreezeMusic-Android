@@ -382,14 +382,13 @@ private fun PlumpDesktopCloseCanvasIcon(
  */
 @Composable
 internal fun DesktopExpandableSettingsSection(
-    selectedScheme: DesktopLyricColorScheme,
-    dynamicCoverPrimaryHex: Long,
-    dynamicCoverSecondaryHex: Long,
+    state: com.concept.music.service.SystemLyricState,
     fontSizeSp: Float,
     accentColor: Color,
     onSelectScheme: (DesktopLyricColorScheme) -> Unit,
     onChangeFontSize: (Float) -> Unit
 ) {
+    val selectedScheme = state.desktopColorScheme
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -444,11 +443,10 @@ internal fun DesktopExpandableSettingsSection(
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        if (scheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
-                                            listOf(Color(dynamicCoverPrimaryHex), Color(dynamicCoverSecondaryHex))
-                                        } else {
-                                            listOf(Color(scheme.playedStartHex), Color(scheme.playedEndHex))
-                                        }
+                                        listOf(
+                                            Color(state.swatchStartHex(scheme)),
+                                            Color(state.swatchEndHex(scheme))
+                                        )
                                     )
                                 ),
                             contentAlignment = Alignment.Center

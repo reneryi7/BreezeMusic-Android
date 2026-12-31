@@ -21,6 +21,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -171,7 +173,8 @@ fun SongDetailSheet(
     onDismissStart: () -> Unit = {},
     isPlayerStyle: Boolean = false,
     accentColor: Color = ConceptPrimary,
-    secondaryAccentColor: Color = ConceptCyanAccent
+    secondaryAccentColor: Color = ConceptCyanAccent,
+    externalScrimManaged: Boolean = false
 ) {
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
@@ -215,6 +218,8 @@ fun SongDetailSheet(
         key1 = detail.song.id,
         key2 = detail.song.actualPlayQuality
     ) {
+        withFrameNanos { }
+        delay(140L)
         value = runCatching { VipManager.music.fetchSongDetail(detail.song) }.getOrDefault(detail)
     }
     val rankingSummary by produceState<com.concept.music.data.model.SongRankingSummary?>(
@@ -222,6 +227,8 @@ fun SongDetailSheet(
         key1 = detail.song.albumAudioId,
         key2 = detail.song.mixSongId
     ) {
+        withFrameNanos { }
+        delay(140L)
         value = runCatching { VipManager.music.songRankingSummary(detail.song) }.getOrNull()
     }
 
@@ -236,7 +243,8 @@ fun SongDetailSheet(
         onDismissStart = onDismissStart,
         isLandscape = isLandscape,
         scrimAlpha = if (isPlayerStyle) (if (isDark) 0.56f else 0.52f) else 0.54f,
-        zIndex = 90f
+        zIndex = 90f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = (if (isLandscape) {
@@ -254,7 +262,8 @@ fun SongDetailSheet(
                 .conceptSoftPopupShadow(
                     cornerRadius = if (isLandscape) 26.dp else 28.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(panelBrush)

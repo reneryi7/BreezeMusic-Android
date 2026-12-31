@@ -494,10 +494,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // 若当前处于伴奏模式且播放异常，优先自动关闭伴奏并回退原唱播放，绝不误判为无版权连环跳歌
             if (failedSong != null && st.accompanyModeEnabled && !failedSong.isLocalSong) {
                 val retryPos = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+                PlaybackCoordinator.accompanyModeEnabledSnapshot = false
                 mutableState.update { cur ->
                     cur.copy(
                         accompanyModeEnabled = false,
-                        error = "《${failedSong.title}》伴奏播放异常，已切换回原唱",
+                        accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
+                        error = "《${failedSong.title}》云端伴奏播放异常，已切回原唱（可尝试「实时消原音」）",
                         errorEventId = nextErrorEventId(cur.errorEventId)
                     )
                 }
@@ -1876,6 +1878,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setClimaxMode(enabled: Boolean) = setClimaxModeImpl(enabled)
     fun unlockFullTrackForCurrentSong() = unlockFullTrackForCurrentSongImpl()
     fun toggleAccompanyMode() = toggleAccompanyModeImpl()
+    fun toggleRealtimeVocalSuppression() = toggleRealtimeVocalSuppressionImpl()
+    fun setRealtimeVocalRetentionRatio(ratio: Float) = setRealtimeVocalRetentionRatioImpl(ratio)
     fun openCommentsForSong(targetSong: Song?) = openCommentsForSongImpl(targetSong)
     fun closeCommentsForTargetSong() = closeCommentsForTargetSongImpl()
     fun setCommentType(type: String) = setCommentTypeImpl(type)

@@ -48,7 +48,12 @@ data class NativeUsbStreamStats(
     val ringBufferedBytes: Long = 0L,
     val isAsyncFeedbackActive: Boolean = false,
     val deviceFaulted: Boolean = false,
-    val lastErrorCode: Int = 0
+    val lastErrorCode: Int = 0,
+    val urbSubmitted: Long = 0L,
+    val urbCompletedOk: Long = 0L,
+    val urbFailed: Long = 0L,
+    val lastUrbErrno: Int = 0,
+    val nonZeroPcmFrames: Long = 0L
 )
 
 /**
@@ -63,7 +68,7 @@ object UsbDacNativeBridge {
     const val ENC_PCM_32 = 3
     const val ENC_PCM_FLOAT = 4
 
-    const val STATS_ARRAY_SIZE = 7
+    const val STATS_ARRAY_SIZE = 12
 
     private val loadLock = Any()
     @Volatile
@@ -101,10 +106,16 @@ object UsbDacNativeBridge {
         else -> ENC_PCM_16
     }
 
-    fun openDevice(fd: Int, rawDescriptors: ByteArray, isHighSpeedHint: Int = -1): Long {
+    fun openDevice(
+        fd: Int,
+        rawDescriptors: ByteArray,
+        isHighSpeedHint: Int = -1,
+        vendorId: Int = 0,
+        productId: Int = 0
+    ): Long {
         if (!ensureLoaded()) return -38L // -ENOSYS
         return try {
-            nativeOpenDevice(fd, rawDescriptors, isHighSpeedHint)
+            nativeOpenDevice(fd, rawDescriptors, isHighSpeedHint, vendorId, productId)
         } catch (_: Throwable) {
             -38L
         }
@@ -199,7 +210,7 @@ object UsbDacNativeBridge {
     }
 
     fun readStreamStatsInto(handle: Long, outStats: LongArray): Boolean {
-        if (!libraryLoaded || handle <= 0L || outStats.size < STATS_ARRAY_SIZE) return false
+        if (!libraryLoaded || handle <= 0L || outStats.size < 7) return false
         return try {
             nativeGetStreamStats(handle, outStats)
         } catch (_: Throwable) {
@@ -217,8 +228,22 @@ object UsbDacNativeBridge {
             ringBufferedBytes = arr[3],
             isAsyncFeedbackActive = arr[4] != 0L,
             deviceFaulted = arr[5] != 0L,
-            lastErrorCode = arr[6].toInt()
+            lastErrorCode = arr[6].toInt(),
+            urbSubmitted = arr[7],
+            urbCompletedOk = arr[8],
+            urbFailed = arr[9],
+            lastUrbErrno = arr[10].toInt(),
+            nonZeroPcmFrames = arr[11]
         )
+    }
+
+    fun getDiagnosticsString(handle: Long): String {
+        if (!libraryLoaded || handle <= 0L) return ""
+        return try {
+            nativeGetDiagnosticsString(handle).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     fun setHardwareVolume(handle: Long, unit256Db: Int): Int {
@@ -231,6 +256,15 @@ object UsbDacNativeBridge {
         return try { nativeSetHardwareMute(handle, muted) } catch (_: Throwable) { -19 }
     }
 
+    fun setSoftwareGain(handle: Long, linearGain: Float) {
+        if (!libraryLoaded || handle <= 0L) return
+        try {
+            nativeSetSoftwareGain(handle, linearGain.coerceIn(0f, 1f))
+        } catch (_: Throwable) {
+            // Ignore in JVM tests
+        }
+    }
+
     fun closeDevice(handle: Long) {
         if (!libraryLoaded || handle <= 0L) return
         try {
@@ -240,7 +274,13 @@ object UsbDacNativeBridge {
         }
     }
 
-    private external fun nativeOpenDevice(fd: Int, rawDescriptors: ByteArray, isHighSpeedHint: Int): Long
+    private external fun nativeOpenDevice(
+        fd: Int,
+        rawDescriptors: ByteArray,
+        isHighSpeedHint: Int,
+        vendorId: Int,
+        productId: Int
+    ): Long
     private external fun nativeGetCapabilities(handle: Long): IntArray?
     private external fun nativeConfigureStream(
         handle: Long,
@@ -259,7 +299,9 @@ object UsbDacNativeBridge {
         length: Int
     ): Int
     private external fun nativeGetStreamStats(handle: Long, outStats: LongArray): Boolean
+    private external fun nativeGetDiagnosticsString(handle: Long): String?
     private external fun nativeSetHardwareVolume(handle: Long, unit256Db: Int): Int
     private external fun nativeSetHardwareMute(handle: Long, muted: Boolean): Int
+    private external fun nativeSetSoftwareGain(handle: Long, linearGain: Float)
     private external fun nativeCloseDevice(handle: Long)
 }

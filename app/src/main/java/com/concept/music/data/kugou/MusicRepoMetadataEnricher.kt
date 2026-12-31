@@ -710,6 +710,10 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             ?: privObj.longVal("mixsongid")?.takeIf { it > 0L }
             ?: s.albumAudioId
 
+        val resolvedMultitrackHash = transParam?.text("hash_multitrack")?.takeIf { isValidHash(it) }
+            ?: privObj.text("hash_multitrack")?.takeIf { isValidHash(it) }
+            ?: s.hashMultitrack
+
         s.copy(
             hash = primaryHash,
             hash128 = stdHash,
@@ -717,6 +721,7 @@ internal suspend fun MusicApiRepository.enrichSongsPrivilegeLiteImpl(songs: List
             hash320 = hqHash,
             hashFlac = sqHash,
             hashHiRes = if (hasHiRes) resHash else "",
+            hashMultitrack = resolvedMultitrackHash,
             fileSize128 = if (mp3StdSize > 0L) mp3StdSize else if (stdSize > 0L) stdSize else s.fileSize128,
             fileSize320 = if (hqSize > 0L) hqSize else s.fileSize320,
             fileSizeFlac = if (sqSize > 0L) sqSize else s.fileSizeFlac,

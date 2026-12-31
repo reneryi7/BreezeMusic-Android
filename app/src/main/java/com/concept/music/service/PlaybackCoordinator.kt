@@ -1091,6 +1091,11 @@ object PlaybackCoordinator {
      * 距当前曲目交叉起点前 7 秒在后台 IO 解析下一曲流媒体地址并追加至播放器队列，
      * 使熄屏/退后台状态下的双轨等功率交叉混音同样 100% 稳定触发。
      */
+    @Volatile
+    internal var accompanyModeEnabledSnapshot: Boolean = false
+
+    internal const val EXTRA_IS_MULTITRACK_ACCOMPANY = "breeze_multitrack_accompany"
+
     internal fun preloadNextSongInBackground(
         context: Context,
         player: Player,
@@ -1123,8 +1128,14 @@ object PlaybackCoordinator {
             } else {
                 nextSong.highestQuality
             }
+            val wantAccompany = accompanyModeEnabledSnapshot && !nextSong.isLocalSong && !nextSong.isCloudSong
             val playbackResult = withContext(Dispatchers.IO) {
-                suspendRunCatching {
+                val accRes = if (wantAccompany) {
+                    suspendRunCatching {
+                        VipManager.music.resolvePlayback(nextSong, targetQuality, useAccompaniment = true)
+                    }.getOrNull()
+                } else null
+                accRes ?: suspendRunCatching {
                     VipManager.music.resolvePlayback(nextSong, targetQuality, useAccompaniment = false)
                 }.getOrNull()
             } ?: return@launch
@@ -1136,10 +1147,12 @@ object PlaybackCoordinator {
             val resolvedHash = playbackResult.resolvedHash.ifBlank {
                 nextSong.hashForQuality(playbackResult.actualQuality).ifBlank { nextSong.hash }
             }
+            val isAccStream = playbackResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
             val cacheKey = AudioCacheManager.buildCacheKey(
                 hash = resolvedHash,
                 qualityApiValue = playbackResult.actualQuality.apiValue,
-                isFreePart = playbackResult.isFreePart
+                isFreePart = playbackResult.isFreePart,
+                isAccompaniment = isAccStream
             )
             val isLikedNow = withContext(Dispatchers.IO) {
                 val likedList = runCatching {
@@ -1151,6 +1164,11 @@ object PlaybackCoordinator {
             if (expectedCurrentMediaId != null && player.currentMediaItem?.mediaId != expectedCurrentMediaId) return@launch
             if (player.currentMediaItemIndex + 1 < player.mediaItemCount) return@launch
 
+            val metaExtras = android.os.Bundle().apply {
+                if (playbackResult.isMultiTrackMkv) {
+                    putBoolean(EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+                }
+            }
             val nextItem = MediaItem.Builder()
                 .setMediaId(nextSong.id)
                 .setUri(playbackResult.url)
@@ -1158,6 +1176,7 @@ object PlaybackCoordinator {
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(nextSong.title)
+                        .setExtras(metaExtras)
                         .setArtist(nextSong.artist)
                         .setAlbumTitle(nextSong.album)
                         .setArtworkUri(nextSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))

@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.media.AudioManager
 import android.os.Build
@@ -15,10 +16,13 @@ import androidx.core.content.ContextCompat
 import com.concept.music.BuildConfig
 import java.nio.ByteBuffer
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.pow
 
 enum class UsbPermissionState {
     NOT_NEEDED,
@@ -34,6 +38,18 @@ enum class UsbExclusiveEngineMode {
     SYSTEM_DIRECT_ONLY
 }
 
+/**
+ * USB 硬件独占音量控制兼容模式：
+ * - [AUTO_HARDWARE]：默认推荐，通过 DAC 硬件 Feature Unit 无损调音（100% Bit-Perfect，含首次接管 -12 dB 防炸耳上限）；
+ * - [FIXED_0DB_SOFTWARE_VOL]：兼容模式，将 DAC 硬件增益固定于 0 dB 并解静音，由高精 64-bit 引擎执行软件衰减（用于绕过个别固件 FU 寄存器静音死锁）；
+ * - [FIXED_0DB_LOCK]：台放/耳放专用，锁定 DAC 0 dB 满幅直出且不衰减（需二次安全确认）。
+ */
+enum class UsbHardwareVolumeMode {
+    AUTO_HARDWARE,
+    FIXED_0DB_SOFTWARE_VOL,
+    FIXED_0DB_LOCK
+}
+
 data class UsbHostSessionSnapshot(
     val detectedDeviceId: Int = 0,
     val detectedDeviceName: String = "",
@@ -45,6 +61,7 @@ data class UsbHostSessionSnapshot(
     val activeStreamConfig: NativeUsbStreamConfig? = null,
     val hardwareVolumePercent: Float = 0.5f,
     val hardwareVolumeUnit256Db: Int = 0,
+    val hardwareVolumeMode: UsbHardwareVolumeMode = UsbHardwareVolumeMode.AUTO_HARDWARE,
     val isAsyncFeedbackActive: Boolean = false,
     val underrunCount: Long = 0L,
     val lastErrorReason: String = ""
@@ -54,8 +71,8 @@ data class UsbHostSessionSnapshot(
  * Android USB Host 权限授权、外设探测、原生引擎托管与防炸耳硬件音量会话管理器（兼容 Android 8–17 / API 26–37）：
  * - 车机独立版 (`IS_CAR_FLAVOR`) 零操作物理隔离；
  * - 未开启开关或处于 `SYSTEM_DIRECT_ONLY` 时零原生库加载、零权限打扰；
- * - 开启硬件独占且接入 USB DAC 时，使用 Android 14–17 显式包名 + `FLAG_MUTABLE` `PendingIntent` 拉起系统 USB 独占授权框；
- * - 退出独占时通过 C++ `USBDEVFS_CONNECT` 秒级归还内核 `snd-usb-audio` 驱动，无需重新拔插小尾巴。
+ * - 打开设备时协同 Android `UsbDeviceConnection.claimInterface(intf, true)` + `setInterface(alt)` 激活高通/Android xHCI 周期带宽；
+ * - 音频流配置失败时立刻关闭会话并经 C++ `USBDEVFS_CONNECT` 归还内核 `snd-usb-audio` 驱动，杜绝独占假活与无声死锁。
  */
 object UsbHostExclusiveSession {
     const val ACTION_USB_PERMISSION = "com.concept.music.action.USB_DAC_PERMISSION"
@@ -64,8 +81,7 @@ object UsbHostExclusiveSession {
     private val permissionReqSeq = AtomicInteger(4100)
     private val deniedDeviceIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
 
-    // 惰性后台单线程执行器：常规未接入 USB DAC 时零线程创建、零内存占用；
-    // 收到系统 USB 广播（权限回调/热拔出）或拖动硬件音量滑块时，彻底避免在主线程阻塞执行 USBDEVFS_CONTROL / thread.join()
+    // 惰性后台单线程执行器：常规未接入 USB DAC 时零线程创建、零内存占用
     private val usbEventExecutor by lazy {
         Executors.newSingleThreadExecutor { r ->
             Thread(r, "breeze-usb-host-event").apply { isDaemon = true }
@@ -96,6 +112,8 @@ object UsbHostExclusiveSession {
     @Volatile
     private var activeCapabilities: NativeUsbDacCapabilities? = null
     @Volatile
+    private var activeParsedModel: UacParsedDescriptorModel? = null
+    @Volatile
     private var activeStreamConfig: NativeUsbStreamConfig? = null
 
     @Volatile
@@ -107,7 +125,17 @@ object UsbHostExclusiveSession {
     @Volatile
     private var lastNonFixedVolumePercent: Float = 0.5f
     @Volatile
-    private var fixedFullScaleEnabled: Boolean = false
+    private var hardwareVolumeMode: UsbHardwareVolumeMode = UsbHardwareVolumeMode.AUTO_HARDWARE
+
+    // Kotlin 侧轻量诊断探针（仅按需读取，0 后台线程）
+    @Volatile
+    private var lastSinkDeckSlotId: Int = -1
+    @Volatile
+    private var lastSinkPlayRequested: Boolean = false
+    private val sinkConfigureAttempts = AtomicInteger(0)
+    private val sinkNonZeroCalls = AtomicLong(0L)
+    @Volatile
+    private var lastAndroidSetInterfaceSummary: String = "none"
 
     @Volatile
     private var _snapshot: UsbHostSessionSnapshot = UsbHostSessionSnapshot()
@@ -118,6 +146,9 @@ object UsbHostExclusiveSession {
 
     @Volatile
     var onHardwareDetachedOrFaulted: ((deviceName: String, wasActive: Boolean) -> Unit)? = null
+
+    @Volatile
+    var onStreamConfigureFailedFallback: ((reason: String) -> Unit)? = null
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -200,39 +231,110 @@ object UsbHostExclusiveSession {
 
     fun currentCapabilities(): NativeUsbDacCapabilities? = activeCapabilities
 
+    fun getHardwareVolumeMode(): UsbHardwareVolumeMode = hardwareVolumeMode
+
+    fun isFixedFullScaleEnabled(): Boolean = hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
+
     fun setFixedFullScalePreference(enabled: Boolean) {
-        fixedFullScaleEnabled = enabled
+        val next = when {
+            enabled -> UsbHardwareVolumeMode.FIXED_0DB_LOCK
+            hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK -> UsbHardwareVolumeMode.AUTO_HARDWARE
+            else -> hardwareVolumeMode
+        }
+        setHardwareVolumeModePreference(next)
+    }
+
+    fun setHardwareVolumeModePreference(mode: UsbHardwareVolumeMode) {
+        hardwareVolumeMode = mode
         synchronized(sessionLock) {
             val handle = activeNativeHandle
             val vr = activeCapabilities?.volumeRange
-            if (handle > 0L && vr != null && vr.supported) {
-                val targetUnits = if (enabled) {
-                    UacDescriptorModel.snapToVolumeResolution(
-                        0.coerceIn(vr.minUnit256Db, vr.maxUnit256Db),
-                        vr.minUnit256Db,
-                        vr.maxUnit256Db,
-                        vr.resUnit256Db
-                    )
-                } else {
-                    // 退出满幅锁定后安全回落至先前的合理音量（且不超过 -12 dB 防误伤）
-                    UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
+            if (handle > 0L) {
+                applyVolumeModeToActiveHandleLocked(handle, vr, mode)
+                publishSnapshotLocked()
+            } else {
+                _snapshot = _snapshot.copy(hardwareVolumeMode = mode)
+                onSessionStateChanged?.invoke(_snapshot)
+            }
+        }
+    }
+
+    private fun applyVolumeModeToActiveHandleLocked(
+        handle: Long,
+        vr: NativeUsbVolumeRange?,
+        mode: UsbHardwareVolumeMode
+    ) {
+        when (mode) {
+            UsbHardwareVolumeMode.AUTO_HARDWARE -> {
+                UsbDacNativeBridge.setSoftwareGain(handle, 1.0f)
+                if (vr != null && vr.supported) {
+                    val safeUnits = UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
                         systemVolumeFraction = lastNonFixedVolumePercent.coerceIn(0.15f, 0.85f),
                         minUnit256Db = vr.minUnit256Db,
                         maxUnit256Db = vr.maxUnit256Db,
                         resUnit256Db = vr.resUnit256Db,
                         fixedFullScale = false
                     )
+                    UsbDacNativeBridge.setHardwareMute(handle, false)
+                    if (UsbDacNativeBridge.setHardwareVolume(handle, safeUnits) == 0) {
+                        currentVolumeUnit256Db = safeUnits
+                        currentVolumePercent = UacDescriptorModel.unit256DbToPercent(safeUnits, vr.minUnit256Db, vr.maxUnit256Db)
+                    }
                 }
-                if (UsbDacNativeBridge.setHardwareVolume(handle, targetUnits) == 0) {
-                    currentVolumeUnit256Db = targetUnits
-                    currentVolumePercent = UacDescriptorModel.unit256DbToPercent(targetUnits, vr.minUnit256Db, vr.maxUnit256Db)
-                    publishSnapshotLocked()
+            }
+            UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL -> {
+                if (vr != null && vr.supported) {
+                    val zeroDbUnits = UacDescriptorModel.snapToVolumeResolution(
+                        0.coerceIn(vr.minUnit256Db, vr.maxUnit256Db),
+                        vr.minUnit256Db,
+                        vr.maxUnit256Db,
+                        vr.resUnit256Db
+                    )
+                    UsbDacNativeBridge.setHardwareMute(handle, false)
+                    UsbDacNativeBridge.setHardwareVolume(handle, zeroDbUnits)
+                }
+                val safePct = lastNonFixedVolumePercent.coerceIn(0.12f, 0.65f)
+                val swUnits = softwarePercentToUnit256Db(safePct)
+                currentVolumePercent = safePct
+                currentVolumeUnit256Db = swUnits
+                UsbDacNativeBridge.setSoftwareGain(handle, unit256DbToLinearGain(swUnits))
+            }
+            UsbHardwareVolumeMode.FIXED_0DB_LOCK -> {
+                UsbDacNativeBridge.setSoftwareGain(handle, 1.0f)
+                if (vr != null && vr.supported) {
+                    val zeroDbUnits = UacDescriptorModel.snapToVolumeResolution(
+                        0.coerceIn(vr.minUnit256Db, vr.maxUnit256Db),
+                        vr.minUnit256Db,
+                        vr.maxUnit256Db,
+                        vr.resUnit256Db
+                    )
+                    UsbDacNativeBridge.setHardwareMute(handle, false)
+                    UsbDacNativeBridge.setHardwareVolume(handle, zeroDbUnits)
+                    currentVolumeUnit256Db = zeroDbUnits
+                    currentVolumePercent = UacDescriptorModel.unit256DbToPercent(zeroDbUnits, vr.minUnit256Db, vr.maxUnit256Db)
+                } else {
+                    currentVolumeUnit256Db = 0
+                    currentVolumePercent = 1.0f
                 }
             }
         }
     }
 
-    fun isFixedFullScaleEnabled(): Boolean = fixedFullScaleEnabled
+    private fun softwarePercentToUnit256Db(percent: Float): Int {
+        return UacDescriptorModel.percentToUnit256Db(
+            percent = percent.coerceIn(0f, 1f),
+            minUnit256Db = -60 * 256,
+            maxUnit256Db = 0,
+            resUnit256Db = 128
+        )
+    }
+
+    private fun unit256DbToLinearGain(unit256Db: Int): Float {
+        if (unit256Db <= -60 * 256) return 0f
+        if (unit256Db >= 0) return 1f
+        val db = unit256Db / 256.0
+        return 10.0.pow(db / 20.0).toFloat().coerceIn(0f, 1f)
+    }
 
     fun findConnectedUsbAudioDac(context: Context): UsbDevice? {
         if (BuildConfig.IS_CAR_FLAVOR) return null
@@ -277,12 +379,6 @@ object UsbHostExclusiveSession {
         }
     }
 
-    /**
-     * 尝试激活或刷新用户态 USB 硬件独占会话：
-     * - 未接入 USB DAC 时关闭已有会话并更新快照；
-     * - 已获授权时直接打开并接管 DAC；
-     * - 未授权时按 `userInitiated` 门控拉起系统 USB Host 权限授权弹窗。
-     */
     fun ensureSessionForDevice(
         context: Context,
         device: UsbDevice?,
@@ -303,11 +399,9 @@ object UsbHostExclusiveSession {
         }.getOrNull() ?: return _snapshot
 
         synchronized(sessionLock) {
-            // 若已接管同一台设备且健康，直接返回当前快照
             if (activeNativeHandle > 0L && activeUsbDevice?.deviceId == device.deviceId) {
                 return _snapshot
             }
-            // 若更换了另一台 DAC，先安全归还旧设备
             if (activeNativeHandle > 0L) {
                 closeSessionLocked(isDetached = false)
             }
@@ -320,7 +414,6 @@ object UsbHostExclusiveSession {
                 return _snapshot
             }
 
-            // 未获 USB Host 权限
             if (!userInitiated && device.deviceId in deniedDeviceIds) {
                 _snapshot = UsbHostSessionSnapshot(
                     detectedDeviceId = device.deviceId,
@@ -329,6 +422,7 @@ object UsbHostExclusiveSession {
                     productId = device.productId,
                     permissionState = UsbPermissionState.DENIED,
                     isHardwareClaimed = false,
+                    hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "已取消 USB 硬件直管授权，点击「授权访问 DAC」可重新启用独占"
                 )
                 onSessionStateChanged?.invoke(_snapshot)
@@ -357,6 +451,7 @@ object UsbHostExclusiveSession {
                     productId = device.productId,
                     permissionState = UsbPermissionState.WAITING_PERMISSION,
                     isHardwareClaimed = false,
+                    hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "等待您在系统弹窗中允许访问 $devName 以启用真·硬件独占"
                 )
                 onSessionStateChanged?.invoke(_snapshot)
@@ -369,7 +464,8 @@ object UsbHostExclusiveSession {
                 vendorId = device.vendorId,
                 productId = device.productId,
                 permissionState = UsbPermissionState.WAITING_PERMISSION,
-                isHardwareClaimed = false
+                isHardwareClaimed = false,
+                hardwareVolumeMode = hardwareVolumeMode
             )
             onSessionStateChanged?.invoke(_snapshot)
             return _snapshot
@@ -404,11 +500,33 @@ object UsbHostExclusiveSession {
                     productId = target.productId,
                     permissionState = UsbPermissionState.DENIED,
                     isHardwareClaimed = false,
+                    hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "您拒绝了 USB 硬件访问权限，已回退为系统音频直连"
                 )
                 onSessionStateChanged?.invoke(_snapshot)
             }
         }
+    }
+
+    private fun claimAndroidAudioInterfacesLocked(conn: UsbDeviceConnection, device: UsbDevice) {
+        val claimedIds = HashSet<Int>()
+        for (i in 0 until device.interfaceCount) {
+            val intf = device.getInterface(i)
+            if (intf.interfaceClass != UsbConstants.USB_CLASS_AUDIO) continue
+            if (claimedIds.add(intf.id)) {
+                runCatching { conn.claimInterface(intf, true) }
+            }
+        }
+    }
+
+    private fun findAndroidUsbInterface(device: UsbDevice, interfaceNum: Int, altSetting: Int): UsbInterface? {
+        for (i in 0 until device.interfaceCount) {
+            val intf = device.getInterface(i)
+            if (intf.id == interfaceNum && intf.alternateSetting == altSetting) {
+                return intf
+            }
+        }
+        return null
     }
 
     private fun openAndClaimLocked(ctx: Context, usbMgr: UsbManager, device: UsbDevice) {
@@ -421,6 +539,7 @@ object UsbHostExclusiveSession {
                 productId = device.productId,
                 permissionState = UsbPermissionState.GRANTED,
                 isHardwareClaimed = false,
+                hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "当前构建环境未载入原生 USB 驱动库，已自动回退为系统音频直连"
             )
             onSessionStateChanged?.invoke(_snapshot)
@@ -439,13 +558,23 @@ object UsbHostExclusiveSession {
                 productId = device.productId,
                 permissionState = UsbPermissionState.GRANTED,
                 isHardwareClaimed = false,
+                hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "打开 USB 设备描述符失败，已自动回退为系统音频直连"
             )
             onSessionStateChanged?.invoke(_snapshot)
             return
         }
 
-        val handle = UsbDacNativeBridge.openDevice(fd, rawDesc, -1)
+        // 先通过 Android 框架同步剥离并 claim 全部 Audio 接口，协助高通/Android xHCI 驱动同步状态
+        claimAndroidAudioInterfacesLocked(conn, device)
+
+        val handle = UsbDacNativeBridge.openDevice(
+            fd = fd,
+            rawDescriptors = rawDesc,
+            isHighSpeedHint = -1,
+            vendorId = device.vendorId,
+            productId = device.productId
+        )
         if (handle <= 0L) {
             runCatching { conn.close() }
             _snapshot = UsbHostSessionSnapshot(
@@ -455,6 +584,7 @@ object UsbHostExclusiveSession {
                 productId = device.productId,
                 permissionState = UsbPermissionState.GRANTED,
                 isHardwareClaimed = false,
+                hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "未能识别标准 UAC1/UAC2 PCM 音频接口 (code=$handle)，已回退系统直连"
             )
             onSessionStateChanged?.invoke(_snapshot)
@@ -466,29 +596,41 @@ object UsbHostExclusiveSession {
         activeUsbDevice = device
         activeNativeHandle = handle
         activeCapabilities = caps
+        activeParsedModel = runCatching { UacDescriptorModel.parseRawDescriptors(rawDesc) }.getOrNull()
         activeStreamConfig = null
+        sinkConfigureAttempts.set(0)
+        sinkNonZeroCalls.set(0L)
+        lastAndroidSetInterfaceSummary = "claimed"
 
-        // 防炸耳安全初始硬件音量映射：在开启任何音频流之前即压低至安全音量上限
         val vr = caps?.volumeRange
-        if (vr != null && vr.supported) {
-            val sysFraction = readSystemMediaVolumeFraction(ctx)
-            val safeUnits = UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
-                systemVolumeFraction = sysFraction,
-                minUnit256Db = vr.minUnit256Db,
-                maxUnit256Db = vr.maxUnit256Db,
-                resUnit256Db = vr.resUnit256Db,
-                fixedFullScale = fixedFullScaleEnabled
-            )
-            UsbDacNativeBridge.setHardwareMute(handle, false)
-            UsbDacNativeBridge.setHardwareVolume(handle, safeUnits)
-            currentVolumeUnit256Db = safeUnits
-            currentVolumePercent = UacDescriptorModel.unit256DbToPercent(safeUnits, vr.minUnit256Db, vr.maxUnit256Db)
-            if (!fixedFullScaleEnabled) {
-                lastNonFixedVolumePercent = currentVolumePercent
+        val sysFraction = readSystemMediaVolumeFraction(ctx)
+        lastNonFixedVolumePercent = sysFraction.coerceIn(0.15f, 0.85f)
+
+        when (hardwareVolumeMode) {
+            UsbHardwareVolumeMode.AUTO_HARDWARE -> {
+                UsbDacNativeBridge.setSoftwareGain(handle, 1.0f)
+                if (vr != null && vr.supported) {
+                    val safeUnits = UacDescriptorModel.computeSafeInitialHardwareVolumeUnit256Db(
+                        systemVolumeFraction = sysFraction,
+                        minUnit256Db = vr.minUnit256Db,
+                        maxUnit256Db = vr.maxUnit256Db,
+                        resUnit256Db = vr.resUnit256Db,
+                        fixedFullScale = false
+                    )
+                    UsbDacNativeBridge.setHardwareMute(handle, false)
+                    UsbDacNativeBridge.setHardwareVolume(handle, safeUnits)
+                    currentVolumeUnit256Db = safeUnits
+                    currentVolumePercent = UacDescriptorModel.unit256DbToPercent(safeUnits, vr.minUnit256Db, vr.maxUnit256Db)
+                    lastNonFixedVolumePercent = currentVolumePercent
+                } else {
+                    currentVolumeUnit256Db = 0
+                    currentVolumePercent = 1f
+                }
             }
-        } else {
-            currentVolumeUnit256Db = 0
-            currentVolumePercent = 1f
+            UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL,
+            UsbHardwareVolumeMode.FIXED_0DB_LOCK -> {
+                applyVolumeModeToActiveHandleLocked(handle, vr, hardwareVolumeMode)
+            }
         }
 
         publishSnapshotLocked()
@@ -509,7 +651,31 @@ object UsbHostExclusiveSession {
             if (handle <= 0L) {
                 return NativeUsbStreamConfig(-19, 0, 0, 0, 0, false)
             }
+            sinkConfigureAttempts.incrementAndGet()
             val nativeEnc = UsbDacNativeBridge.mapMedia3EncodingToNative(media3Encoding)
+
+            // 协同 Android UsbDeviceConnection.setInterface(alt)：在部分高通/Android xHCI 内核上可确保周期带宽表正确注册
+            val dev = activeUsbDevice
+            val conn = activeConnection
+            val parsed = activeParsedModel
+            val caps = activeCapabilities
+            if (dev != null && conn != null && parsed != null && parsed.isValid) {
+                val candAlt = UacDescriptorModel.selectBestAltSetting(
+                    device = parsed,
+                    sampleRateHz = sampleRateHz,
+                    nativeEncoding = nativeEnc,
+                    inputChannels = channels,
+                    isHighSpeed = caps?.isHighSpeed ?: (parsed.uacVersion == 2)
+                )
+                if (candAlt != null) {
+                    val usbIntf = findAndroidUsbInterface(dev, candAlt.interfaceNum, candAlt.altSetting)
+                    if (usbIntf != null) {
+                        val setOk = runCatching { conn.setInterface(usbIntf) }.getOrDefault(false)
+                        lastAndroidSetInterfaceSummary = "intf=${candAlt.interfaceNum}:alt=${candAlt.altSetting}(ok=$setOk)"
+                    }
+                }
+            }
+
             val res = UsbDacNativeBridge.configureStream(handle, sampleRateHz, nativeEnc, channels)
             if (res.isSuccess) {
                 activeStreamConfig = res
@@ -517,6 +683,50 @@ object UsbHostExclusiveSession {
             }
             return res
         }
+    }
+
+    /**
+     * 当 `UsbRoutingAudioSink.configure()` 遇到硬件切钟或首包 URB 提交失败时，
+     * 立即释放原生句柄并通过 `USBDEVFS_CONNECT` 归还内核 `snd-usb-audio` 驱动，
+     * 防止出现“驱动被剥离但 ExoPlayer 落回已死 AudioTrack 彻底无声”的僵死状态。
+     */
+    fun onStreamConfigureFailed(statusCode: Int, sampleRateHz: Int) {
+        val reason = "USB 硬件切流失败 (rate=${sampleRateHz}Hz, code=$statusCode)，已立即归还系统音频驱动确保出声"
+        synchronized(sessionLock) {
+            if (activeNativeHandle <= 0L) return
+            closeSessionLocked(isDetached = false, reason = reason)
+        }
+        onStreamConfigureFailedFallback?.invoke(reason)
+    }
+
+    fun recordSinkTelemetry(deckSlotId: Int, playRequested: Boolean, nonZeroBuffer: Boolean) {
+        lastSinkDeckSlotId = deckSlotId
+        lastSinkPlayRequested = playRequested
+        if (nonZeroBuffer) {
+            sinkNonZeroCalls.incrementAndGet()
+        }
+    }
+
+    fun buildDiagnosticsReport(): String {
+        val snap = _snapshot
+        val handle = activeNativeHandle
+        val nativeDiag = if (handle > 0L) UsbDacNativeBridge.getDiagnosticsString(handle) else ""
+        return buildString {
+            appendLine("=== BreezeMusic USB DAC Diagnostics ===")
+            appendLine("Device: ${snap.detectedDeviceName.ifBlank { "none" }} (${String.format(Locale.US, "%04X:%04X", snap.vendorId, snap.productId)})")
+            appendLine("Session: claimed=${snap.isHardwareClaimed} perm=${snap.permissionState} volMode=${snap.hardwareVolumeMode}")
+            appendLine("AndroidSetInterface: $lastAndroidSetInterfaceSummary")
+            appendLine("Sink: deckSlot=$lastSinkDeckSlotId playReq=$lastSinkPlayRequested cfgAttempts=${sinkConfigureAttempts.get()} nonZeroWrites=${sinkNonZeroCalls.get()}")
+            if (snap.lastErrorReason.isNotBlank()) {
+                appendLine("LastReason: ${snap.lastErrorReason}")
+            }
+            if (nativeDiag.isNotBlank()) {
+                appendLine("--- Native Engine ---")
+                appendLine(nativeDiag)
+            } else {
+                appendLine("Native Engine: inactive")
+            }
+        }.trim()
     }
 
     fun startStream(): Int {
@@ -551,18 +761,40 @@ object UsbHostExclusiveSession {
         return UsbDacNativeBridge.readStreamStatsInto(handle, outStats)
     }
 
+    fun isAdjustableVolumeAvailable(): Boolean {
+        val handle = activeNativeHandle
+        if (handle <= 0L) return false
+        return when (hardwareVolumeMode) {
+            UsbHardwareVolumeMode.FIXED_0DB_LOCK -> false
+            UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL -> true
+            UsbHardwareVolumeMode.AUTO_HARDWARE -> activeCapabilities?.volumeRange?.supported == true
+        }
+    }
+
     /**
-     * 120Hz UI / 实体音量键专用的无阻塞最新值合并（Coalescing）硬件音量调节：
-     * - 主线程仅执行纯内存 dB 映射与量化（0 锁、0 ioctl），立即返回最新 `(percent, dbLabel)` 保证滑块满帧跟手；
-     * - 后台单线程循环消费最新目标值并下发 `USBDEVFS_CONTROL`，连续拖动时自动丢弃中间过期值，彻底杜绝主线程卡顿与 ANR。
+     * 120Hz UI / 实体音量键专用的无阻塞最新值合并（Coalescing）音量调节：
+     * - 兼容 `AUTO_HARDWARE`（走 DAC Feature Unit）与 `FIXED_0DB_SOFTWARE_VOL`（走 64-bit 原生软件衰减）。
      */
     fun setHardwareVolumeNormalizedAsync(percent: Float): Pair<Float, String>? {
-        if (fixedFullScaleEnabled) return null
         val handle = activeNativeHandle
-        val vr = activeCapabilities?.volumeRange ?: return null
-        if (handle <= 0L || !vr.supported) return null
-
+        if (handle <= 0L) return null
         val clamped = percent.coerceIn(0f, 1f)
+
+        if (hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK) return null
+        if (hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL) {
+            val units = softwarePercentToUnit256Db(clamped)
+            val snappedPct = UacDescriptorModel.unit256DbToPercent(units, -60 * 256, 0)
+            val dbLabel = UacDescriptorModel.formatUnit256DbLabel(units)
+            currentVolumeUnit256Db = units
+            currentVolumePercent = snappedPct
+            lastNonFixedVolumePercent = snappedPct
+            UsbDacNativeBridge.setSoftwareGain(handle, unit256DbToLinearGain(units))
+            return snappedPct to dbLabel
+        }
+
+        val vr = activeCapabilities?.volumeRange ?: return null
+        if (!vr.supported) return null
+
         val units = UacDescriptorModel.percentToUnit256Db(clamped, vr.minUnit256Db, vr.maxUnit256Db, vr.resUnit256Db)
         val snappedPercent = UacDescriptorModel.unit256DbToPercent(units, vr.minUnit256Db, vr.maxUnit256Db)
         val dbLabel = UacDescriptorModel.formatUnit256DbLabel(units)
@@ -577,9 +809,7 @@ object UsbHostExclusiveSession {
     }
 
     fun adjustHardwareVolumeByStepAsync(deltaPercent: Float): Pair<Float, String>? {
-        if (!isSessionOpenAndReady() || fixedFullScaleEnabled) return null
-        val vr = activeCapabilities?.volumeRange ?: return null
-        if (!vr.supported) return null
+        if (!isAdjustableVolumeAvailable()) return null
         val next = (currentVolumePercent + deltaPercent).coerceIn(0f, 1f)
         return setHardwareVolumeNormalizedAsync(next)
     }
@@ -595,7 +825,7 @@ object UsbHostExclusiveSession {
                     synchronized(sessionLock) {
                         val handle = activeNativeHandle
                         val vr = activeCapabilities?.volumeRange
-                        if (handle > 0L && vr != null && vr.supported && !fixedFullScaleEnabled) {
+                        if (handle > 0L && vr != null && vr.supported && hardwareVolumeMode == UsbHardwareVolumeMode.AUTO_HARDWARE) {
                             if (vr.muteSupported) {
                                 UsbDacNativeBridge.setHardwareMute(handle, shouldMute)
                             }
@@ -605,7 +835,6 @@ object UsbHostExclusiveSession {
                 }
             } finally {
                 volumeDrainScheduled.set(false)
-                // 防竞态：若在退出瞬间刚好又有新值写入，补一次派发确保终态落盘
                 if (pendingVolumeUnits.get() != NO_PENDING_VOLUME_UNITS) {
                     scheduleVolumeDrain()
                 }
@@ -614,12 +843,22 @@ object UsbHostExclusiveSession {
     }
 
     fun setHardwareVolumeNormalized(percent: Float): Boolean {
-        if (fixedFullScaleEnabled) return false
+        if (hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK) return false
         synchronized(sessionLock) {
             val handle = activeNativeHandle
-            val vr = activeCapabilities?.volumeRange ?: return false
-            if (handle <= 0L || !vr.supported) return false
+            if (handle <= 0L) return false
             val clamped = percent.coerceIn(0f, 1f)
+            if (hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL) {
+                val units = softwarePercentToUnit256Db(clamped)
+                currentVolumeUnit256Db = units
+                currentVolumePercent = UacDescriptorModel.unit256DbToPercent(units, -60 * 256, 0)
+                lastNonFixedVolumePercent = currentVolumePercent
+                UsbDacNativeBridge.setSoftwareGain(handle, unit256DbToLinearGain(units))
+                publishSnapshotLocked()
+                return true
+            }
+            val vr = activeCapabilities?.volumeRange ?: return false
+            if (!vr.supported) return false
             val units = UacDescriptorModel.percentToUnit256Db(clamped, vr.minUnit256Db, vr.maxUnit256Db, vr.resUnit256Db)
             if (vr.muteSupported) {
                 UsbDacNativeBridge.setHardwareMute(handle, clamped <= 0.001f)
@@ -637,9 +876,7 @@ object UsbHostExclusiveSession {
     }
 
     fun adjustHardwareVolumeByStep(deltaPercent: Float): Float? {
-        if (!isSessionOpenAndReady() || fixedFullScaleEnabled) return null
-        val vr = activeCapabilities?.volumeRange ?: return null
-        if (!vr.supported) return null
+        if (!isAdjustableVolumeAvailable()) return null
         val next = (currentVolumePercent + deltaPercent).coerceIn(0f, 1f)
         return if (setHardwareVolumeNormalized(next)) currentVolumePercent else null
     }
@@ -695,6 +932,7 @@ object UsbHostExclusiveSession {
         activeConnection = null
         activeUsbDevice = null
         activeCapabilities = null
+        activeParsedModel = null
         activeStreamConfig = null
         pendingPermissionDeviceId = -1
 
@@ -708,6 +946,7 @@ object UsbHostExclusiveSession {
         _snapshot = UsbHostSessionSnapshot(
             permissionState = UsbPermissionState.NOT_NEEDED,
             isHardwareClaimed = false,
+            hardwareVolumeMode = hardwareVolumeMode,
             lastErrorReason = reason
         )
         onSessionStateChanged?.invoke(_snapshot)
@@ -727,6 +966,7 @@ object UsbHostExclusiveSession {
             activeStreamConfig = activeStreamConfig,
             hardwareVolumePercent = currentVolumePercent,
             hardwareVolumeUnit256Db = currentVolumeUnit256Db,
+            hardwareVolumeMode = hardwareVolumeMode,
             isAsyncFeedbackActive = activeStreamConfig?.isAsyncFeedback == true || _snapshot.isAsyncFeedbackActive,
             underrunCount = _snapshot.underrunCount,
             lastErrorReason = ""
@@ -741,11 +981,17 @@ object UsbHostExclusiveSession {
             activeConnection = null
             activeUsbDevice = null
             activeCapabilities = null
+            activeParsedModel = null
             activeStreamConfig = null
             pendingPermissionDeviceId = -1
-            fixedFullScaleEnabled = false
+            hardwareVolumeMode = UsbHardwareVolumeMode.AUTO_HARDWARE
             currentVolumePercent = 0.5f
             currentVolumeUnit256Db = 0
+            lastSinkDeckSlotId = -1
+            lastSinkPlayRequested = false
+            sinkConfigureAttempts.set(0)
+            sinkNonZeroCalls.set(0L)
+            lastAndroidSetInterfaceSummary = "none"
             deniedDeviceIds.clear()
             _snapshot = UsbHostSessionSnapshot()
         }

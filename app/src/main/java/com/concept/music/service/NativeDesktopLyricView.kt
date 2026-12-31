@@ -123,6 +123,8 @@ internal class NativeDesktopLyricView(
     internal var cachedGlassW = -1f
     internal var cachedGlassBottom = -1f
     internal var cachedGlassBaseAlphaTop = -1
+    internal var cachedGlassHudTopRgb = 0
+    internal var cachedGlassHudBotRgb = 0
     internal var cachedGlassBaseShader: LinearGradient? = null
 
     internal var cachedAccentLeft = -1f
@@ -143,6 +145,15 @@ internal class NativeDesktopLyricView(
         isFakeBoldText = true
         textAlign = Paint.Align.LEFT
     }
+    internal val desktopStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        typeface = Typeface.DEFAULT_BOLD
+        isFakeBoldText = true
+        textAlign = Paint.Align.LEFT
+    }
+    internal val oklabLerpScratch6 = FloatArray(6)
 
     // 播放页同款 420ms 句间平滑过渡、420ms 主题切色插值、指数时间追赶与 4.65 rad/s 间奏呼吸态
     internal var lastSongIdForMotion: String? = null
@@ -484,8 +495,8 @@ internal class NativeDesktopLyricView(
                     (nowMs - colorAnimStartMs).toFloat() / LyricMotionEngine.COLOR_TRANSITION_DURATION_MS.toFloat()
                 )
             } else 1f
-            colorAnimFromStart = LyricMotionEngine.lerpArgb(colorAnimFromStart, colorAnimTargetStart, prevT)
-            colorAnimFromEnd = LyricMotionEngine.lerpArgb(colorAnimFromEnd, colorAnimTargetEnd, prevT)
+            colorAnimFromStart = LyricMotionEngine.lerpOklabArgbZeroAlloc(colorAnimFromStart, colorAnimTargetStart, prevT, oklabLerpScratch6)
+            colorAnimFromEnd = LyricMotionEngine.lerpOklabArgbZeroAlloc(colorAnimFromEnd, colorAnimTargetEnd, prevT, oklabLerpScratch6)
             colorAnimTargetStart = targetStartColor
             colorAnimTargetEnd = targetEndColor
             colorAnimStartMs = nowMs
@@ -496,19 +507,21 @@ internal class NativeDesktopLyricView(
         val isColorTransitioning = colorRawT < 0.999f
         val colorEased = LyricMotionEngine.cubicBezierSmoothScroll(colorRawT)
         val startColor = if (isColorTransitioning) {
-            LyricMotionEngine.lerpArgb(colorAnimFromStart, colorAnimTargetStart, colorEased)
+            LyricMotionEngine.lerpOklabArgbZeroAlloc(colorAnimFromStart, colorAnimTargetStart, colorEased, oklabLerpScratch6)
         } else targetStartColor
         val endColor = if (isColorTransitioning) {
-            LyricMotionEngine.lerpArgb(colorAnimFromEnd, colorAnimTargetEnd, colorEased)
+            LyricMotionEngine.lerpOklabArgbZeroAlloc(colorAnimFromEnd, colorAnimTargetEnd, colorEased, oklabLerpScratch6)
         } else targetEndColor
         if (!isColorTransitioning) {
             colorAnimFromStart = targetStartColor
             colorAnimFromEnd = targetEndColor
             colorAnimStartMs = 0L
         }
-        val unplayedAlphaInt = (LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA * 255f).roundToInt().coerceIn(0, 255)
-        val unplayedColor = (scheme.unplayedHex.toInt() and 0x00FFFFFF) or (unplayedAlphaInt shl 24)
+        val unplayedAlphaInt = (st.effectiveUnplayedAlpha * 255f).roundToInt().coerceIn(0, 255)
+        val unplayedColor = (st.effectiveUnplayedHex.toInt() and 0x00FFFFFF) or (unplayedAlphaInt shl 24)
         val strokeColor = scheme.strokeHex.toInt()
+        val hudTopRgb = st.effectiveHudTopHex.toInt() and 0x00FFFFFF
+        val hudBotRgb = st.effectiveHudBottomHex.toInt() and 0x00FFFFFF
 
         val w = width.toFloat()
         val sideMargin = 10f * d
@@ -532,15 +545,19 @@ internal class NativeDesktopLyricView(
             if (cachedGlassBaseShader == null ||
                 abs(cachedGlassW - w) > 0.5f ||
                 abs(cachedGlassBottom - panelBottom) > 0.5f ||
-                cachedGlassBaseAlphaTop != baseAlphaTop
+                cachedGlassBaseAlphaTop != baseAlphaTop ||
+                cachedGlassHudTopRgb != hudTopRgb ||
+                cachedGlassHudBotRgb != hudBotRgb
             ) {
                 cachedGlassW = w
                 cachedGlassBottom = panelBottom
                 cachedGlassBaseAlphaTop = baseAlphaTop
+                cachedGlassHudTopRgb = hudTopRgb
+                cachedGlassHudBotRgb = hudBotRgb
                 cachedGlassBaseShader = LinearGradient(
                     0f, panelTop, 0f, panelBottom,
-                    (baseAlphaTop shl 24) or 0x121B2E,
-                    (baseAlphaBot shl 24) or 0x090E1A,
+                    (baseAlphaTop shl 24) or hudTopRgb,
+                    (baseAlphaBot shl 24) or hudBotRgb,
                     Shader.TileMode.CLAMP
                 )
             }
@@ -1186,6 +1203,7 @@ internal class NativeDesktopLyricView(
                             reducedMotion = reducedMotion,
                             rowAlpha = alphaClamped,
                             readabilityShadowColor = shadowColor,
+                            strokePaint = desktopStrokePaint,
                             cullOffsetX = baseX,
                             cullViewportWidth = cullViewportW
                         )
@@ -1248,6 +1266,23 @@ internal class NativeDesktopLyricView(
                     // 下一句预读：行级 alpha 已乘以 SECONDARY_LINE_ALPHA (0.58f)，本体使用纯未唱 RGB 保留清透预读感
                     scaleArgbAlpha((unplayedColor and 0x00FFFFFF) or (0xFF shl 24), alphaClamped)
                 }
+            }
+
+            // Pass 0A（整行非逐字/译文/预读行同步施加圆润微描边，严格与 Shader 分离确保纯白背景锐利可读）
+            val baseStrokeAlpha = LyricMotionEngine.computeDesktopStrokeAlpha(
+                glowAlpha = 0f,
+                rowAlpha = alphaClamped,
+                spec = spec
+            )
+            if (baseStrokeAlpha > 0.01f) {
+                desktopStrokePaint.shader = null
+                desktopStrokePaint.clearShadowLayer()
+                desktopStrokePaint.textSize = fontSizePx
+                desktopStrokePaint.typeface = mainTextPaint.typeface
+                desktopStrokePaint.isFakeBoldText = mainTextPaint.isFakeBoldText
+                desktopStrokePaint.strokeWidth = LyricMotionEngine.computeDesktopStrokeWidthPx(fontSizePx, d)
+                desktopStrokePaint.color = LyricMotionEngine.withAlphaArgb(shadowColor, baseStrokeAlpha)
+                canvas.drawText(displayText, startX, baselineY, desktopStrokePaint)
             }
 
             if (usesShader) {

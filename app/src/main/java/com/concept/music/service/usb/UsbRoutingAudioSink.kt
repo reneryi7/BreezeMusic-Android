@@ -24,22 +24,45 @@ import kotlin.math.sqrt
  * 零开销可切换 Media3 `AudioSink` 路由器（`UsbRoutingAudioSink`）：
  * 1. **非 USB 独占态（99% 常规听歌场景）**：单次 `@Volatile Boolean` 判定直通 `DefaultAudioSink`，
  *    零拷贝、零缓冲、零锁、零额外线程，完整保留 64-bit DSP、双轨交叉淡变与熄屏 Audio Offload；
- * 2. **24-bit Hi-Res 源码精度保障**：对 `PCM_16 / PCM_24 / PCM_32 / PCM_FLOAT` 声明 `SINK_FORMAT_SUPPORTED_DIRECTLY`，
- *    使 `FfmpegAudioRenderer.shouldOutputFloat()` 返回 `true` 保留 24-bit 完整动态精度；
- * 3. **用户态 USB 硬件独占激活态**：
- *    - `configure()` 内直接切换 DAC 采样率与 AltSetting，切歌无需重建 ExoPlayer；
- *    - `handleBuffer()` 仅做只读律动遥测（零字节修改 PCM），通过 DirectByteBuffer 零拷贝写入 C++ SPSC RingBuffer；
- *    - `getCurrentPositionUs()` 基于原生已完成 USB 帧数构建单调高精度硬件时钟，驱动 KRC 逐字歌词零偏移。
+ * 2. **完整 Media3 `play() -> configure() / flush() -> handleBuffer()` 生命周期状态机**：
+ *    持久化 `playRequested` 标志，彻底根治 `FfmpegAudioRenderer.onStarted()` 早于 `configure()` 调用 `play()`
+ *    导致原生引擎 `isPlaying_` 停留在 `false` 永远输出全零静音包的致命 Bug；
+ * 3. **全 Deck 换槽无缝门控**：仅当前主 Deck (`isDeckPrimaryProvider() == true`) 路由至 USB DAC，
+ *    `DualDeckCrossfadePlayer` 乒乓换槽后新主 Deck 仍具备完整 USB 硬件独占能力；
+ * 4. **硬件切流失败安全归还**：若原生 `configureStream()` 返回负错误码，立即回调归还内核 `snd-usb-audio` 驱动，
+ *    再交由 `delegate.configure()` 恢复系统出声，绝不落入无声死锁。
  */
 @OptIn(UnstableApi::class)
 class UsbRoutingAudioSink(
     private val delegate: DefaultAudioSink,
+    private val deckSlotId: Int = 0,
+    private val isDeckPrimaryProvider: () -> Boolean = { true },
     private val isUsbExclusiveReadyProvider: () -> Boolean = { UsbHostExclusiveSession.isSessionOpenAndReady() },
+    private val configureStreamAction: (sampleRateHz: Int, media3Encoding: Int, channels: Int) -> NativeUsbStreamConfig = { sr, enc, ch ->
+        UsbHostExclusiveSession.configureStream(sr, enc, ch)
+    },
+    private val startStreamAction: () -> Int = { UsbHostExclusiveSession.startStream() },
+    private val pauseStreamAction: () -> Int = { UsbHostExclusiveSession.pauseStream() },
+    private val flushStreamAction: () -> Int = { UsbHostExclusiveSession.flushStream() },
+    private val stopStreamAction: () -> Int = { UsbHostExclusiveSession.stopStream() },
+    private val writeDirectBufferAction: (ByteBuffer, Int, Int) -> Int = { buf, off, len ->
+        UsbHostExclusiveSession.writeDirectBuffer(buf, off, len)
+    },
+    private val readStreamStatsAction: (LongArray) -> Boolean = { out ->
+        UsbHostExclusiveSession.readStreamStatsInto(out)
+    },
+    private val onStreamConfigureFailedAction: (statusCode: Int, sampleRateHz: Int) -> Unit = { code, sr ->
+        UsbHostExclusiveSession.onStreamConfigureFailed(code, sr)
+    },
     private val onTrackFormatConfigured: ((sampleRateHz: Int, media3PcmEncoding: Int) -> Unit)? = null
 ) : AudioSink {
 
     @Volatile
     private var usbActiveForConfig: Boolean = false
+
+    /** 严格对齐 Media3 `DefaultAudioSink.playing` 语义，跨越 `play() -> configure() / flush()` 生命周期持久保存 */
+    @Volatile
+    private var playRequested: Boolean = false
 
     private var listener: AudioSink.Listener? = null
     private var audioAttributes: AudioAttributes = AudioAttributes.DEFAULT
@@ -63,7 +86,10 @@ class UsbRoutingAudioSink(
     val isCurrentlyRoutingToUsb: Boolean
         get() = usbActiveForConfig
 
-    private fun shouldPreferUsbPath(): Boolean = isUsbExclusiveReadyProvider()
+    internal val isPlayRequestedState: Boolean
+        get() = playRequested
+
+    private fun shouldPreferUsbPath(): Boolean = isDeckPrimaryProvider() && isUsbExclusiveReadyProvider()
 
     override fun setListener(listener: AudioSink.Listener) {
         this.listener = listener
@@ -97,7 +123,6 @@ class UsbRoutingAudioSink(
             }
             return AudioSink.SINK_FORMAT_UNSUPPORTED
         }
-        // 非独占态：完整委托 DefaultAudioSink（其已开启 enableFloatOutput = true 保留 24-bit 精度与熄屏 Offload）
         return delegate.getFormatSupport(format)
     }
 
@@ -114,9 +139,8 @@ class UsbRoutingAudioSink(
         val ch = inputFormat.channelCount.takeIf { it > 0 } ?: 2
 
         if (shouldPreferUsbPath() && MimeTypes.AUDIO_RAW == inputFormat.sampleMimeType) {
-            val nativeCfg = UsbHostExclusiveSession.configureStream(sr, enc, ch)
+            val nativeCfg = configureStreamAction(sr, enc, ch)
             if (nativeCfg.isSuccess) {
-                // 若此前处于默认 AudioTrack 路径，静默复位避免占用音频焦点/残留 AudioTrack
                 if (!usbActiveForConfig) {
                     runCatching { delegate.pause(); delegate.flush() }
                 }
@@ -129,35 +153,54 @@ class UsbRoutingAudioSink(
                 lastReportedPositionUs = 0L
                 endOfStreamSignaled = false
                 rhythmSampler.reset()
+                // 若 ExoPlayer 渲染器已在 onStarted() 中提前调用过 play()，立即拉起原生播放态，绝不静默发送全零包
+                if (playRequested) {
+                    isPlayingUsb = true
+                    startStreamAction()
+                } else {
+                    isPlayingUsb = false
+                }
+                UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested, nonZeroBuffer = false)
                 onTrackFormatConfigured?.invoke(sr, enc)
                 return
             }
-            // DAC 硬件拒绝此极端格式时平滑回落 DefaultAudioSink，保障绝对不断播
+
+            // 硬件切流或首包 URB 提交失败：立即释放独占并归还 snd-usb-audio，随后由 delegate.configure() 恢复系统出声
+            usbActiveForConfig = false
+            isPlayingUsb = false
+            onStreamConfigureFailedAction(nativeCfg.status, sr)
+        } else if (usbActiveForConfig) {
+            stopStreamAction()
+            usbActiveForConfig = false
+            isPlayingUsb = false
         }
 
-        if (usbActiveForConfig) {
-            UsbHostExclusiveSession.stopStream()
-            usbActiveForConfig = false
-        }
         delegate.configure(inputFormat, specifiedBufferSize, outputChannels)
+        if (playRequested) {
+            delegate.play()
+        }
     }
 
     override fun play() {
+        playRequested = true
         if (!usbActiveForConfig) {
             delegate.play()
             return
         }
         isPlayingUsb = true
-        UsbHostExclusiveSession.startStream()
+        startStreamAction()
+        UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested = true, nonZeroBuffer = false)
     }
 
     override fun pause() {
+        playRequested = false
         if (!usbActiveForConfig) {
             delegate.pause()
             return
         }
         isPlayingUsb = false
-        UsbHostExclusiveSession.pauseStream()
+        pauseStreamAction()
+        UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested = false, nonZeroBuffer = false)
     }
 
     override fun handleDiscontinuity() {
@@ -180,10 +223,19 @@ class UsbRoutingAudioSink(
         val remaining = buffer.remaining()
         if (remaining <= 0) return true
 
+        // Seek / flush 后首帧恢复：若仍处于 playRequested，立即重新启动原生推流，避免 flushStream() 将 isPlaying_ 置 false 后无声
+        if (playRequested && !isPlayingUsb) {
+            isPlayingUsb = true
+            startStreamAction()
+        }
+
         if (startPresentationTimeUs == C.TIME_UNSET) {
             startPresentationTimeUs = presentationTimeUs.coerceAtLeast(0L)
             lastReportedPositionUs = startPresentationTimeUs
         }
+
+        val hasNonZero = probeBufferNonZeroReadOnly(buffer)
+        UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested, nonZeroBuffer = hasNonZero)
 
         // 只读采集律动遥测，零字节修改 PCM，保证 120Hz 律动背景在 USB 独占下照常跟随节拍
         if (AudioRhythmTelemetry.telemetrySamplingEnabled) {
@@ -191,18 +243,17 @@ class UsbRoutingAudioSink(
         }
 
         val consumed: Int = if (buffer.isDirect) {
-            UsbHostExclusiveSession.writeDirectBuffer(buffer, buffer.position(), remaining)
+            writeDirectBufferAction(buffer, buffer.position(), remaining)
         } else {
             val staging = ensureDirectStagingBuffer(remaining)
             staging.clear()
             val savedPos = buffer.position()
             staging.put(buffer)
             buffer.position(savedPos)
-            UsbHostExclusiveSession.writeDirectBuffer(staging, 0, remaining)
+            writeDirectBufferAction(staging, 0, remaining)
         }
 
         if (consumed < 0) {
-            // 硬件热拔出或严重总线故障（如 -ENODEV）：安全通知会话并避免崩溃
             UsbHostExclusiveSession.onNativeDeviceFaulted(consumed)
             usbActiveForConfig = false
             isPlayingUsb = false
@@ -223,7 +274,7 @@ class UsbRoutingAudioSink(
         if (startPresentationTimeUs == C.TIME_UNSET) {
             return AudioSink.CURRENT_POSITION_NOT_SET
         }
-        val ok = UsbHostExclusiveSession.readStreamStatsInto(statsScratch)
+        val ok = readStreamStatsAction(statsScratch)
         if (!ok) {
             return lastReportedPositionUs
         }
@@ -275,7 +326,7 @@ class UsbRoutingAudioSink(
         if (!usbActiveForConfig) {
             return delegate.hasPendingData()
         }
-        if (!UsbHostExclusiveSession.readStreamStatsInto(statsScratch)) {
+        if (!readStreamStatsAction(statsScratch)) {
             return false
         }
         val submitted = statsScratch[0]
@@ -291,7 +342,6 @@ class UsbRoutingAudioSink(
     }
 
     override fun getPlaybackParameters(): PlaybackParameters {
-        // USB 硬件独占下恒定 1.0x 原速 Bit-Perfect 输出，确保硬件时钟推进速率与 ExoPlayer 一致
         return if (usbActiveForConfig) PlaybackParameters.DEFAULT else delegate.playbackParameters
     }
 
@@ -346,16 +396,17 @@ class UsbRoutingAudioSink(
     }
 
     override fun setVolume(volume: Float) {
-        // 硬件独占路径不经软件数字增益衰减，保证 100% Bit-Perfect（由 DAC 硬件 Feature Unit 控制音量）
         delegate.setVolume(volume)
     }
 
     override fun flush() {
         if (usbActiveForConfig) {
-            UsbHostExclusiveSession.flushStream()
+            flushStreamAction()
             startPresentationTimeUs = C.TIME_UNSET
             lastReportedPositionUs = 0L
             endOfStreamSignaled = false
+            // 注意：绝不清空 playRequested！Media3 Seek 时只 flush 不重调 play()，
+            // 首帧到达 handleBuffer() 时会依据 playRequested 重新拉起 startStreamAction()
             isPlayingUsb = false
             rhythmSampler.reset()
         } else {
@@ -364,8 +415,9 @@ class UsbRoutingAudioSink(
     }
 
     override fun reset() {
+        playRequested = false
         if (usbActiveForConfig) {
-            UsbHostExclusiveSession.stopStream()
+            stopStreamAction()
             usbActiveForConfig = false
             startPresentationTimeUs = C.TIME_UNSET
             lastReportedPositionUs = 0L
@@ -382,6 +434,20 @@ class UsbRoutingAudioSink(
         delegate.release()
     }
 
+    private fun probeBufferNonZeroReadOnly(buf: ByteBuffer): Boolean {
+        val pos = buf.position()
+        val rem = buf.remaining()
+        if (rem <= 0) return false
+        val p0 = pos
+        val p1 = pos + rem / 3
+        val p2 = pos + (rem * 2) / 3
+        val p3 = (pos + rem - 1).coerceAtLeast(pos)
+        return buf.get(p0).toInt() != 0 ||
+            buf.get(p1).toInt() != 0 ||
+            buf.get(p2).toInt() != 0 ||
+            buf.get(p3).toInt() != 0
+    }
+
     private fun ensureDirectStagingBuffer(minBytes: Int): ByteBuffer {
         val cur = directStagingBuffer
         if (cur != null && cur.capacity() >= minBytes) return cur
@@ -392,10 +458,6 @@ class UsbRoutingAudioSink(
     }
 
     companion object {
-        /**
-         * 纯函数单调硬件音频时钟计算（供单元测试与运行时共用）：
-         * 保证 USB ISO URB 回收间隔内时钟严格单调不倒退，彻底消除 ExoPlayer `UnexpectedDiscontinuityException`。
-         */
         internal fun computeMonotonicUsbPositionUs(
             startPresentationTimeUs: Long,
             framesCompleted: Long,

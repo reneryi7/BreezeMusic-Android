@@ -14,6 +14,7 @@ import androidx.media3.common.C
 import com.concept.music.BuildConfig
 import com.concept.music.service.usb.UacDescriptorModel
 import com.concept.music.service.usb.UsbExclusiveEngineMode
+import com.concept.music.service.usb.UsbHardwareVolumeMode
 import com.concept.music.service.usb.UsbHostExclusiveSession
 import com.concept.music.service.usb.UsbPermissionState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -65,8 +67,10 @@ data class UsbExclusiveAudioState(
     val isPreferenceEnabled: Boolean = false,
     val engineMode: UsbExclusiveEngineMode = UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE,
     val volumeFixedFullScale: Boolean = false,
+    val hardwareVolumeMode: UsbHardwareVolumeMode = UsbHardwareVolumeMode.AUTO_HARDWARE,
     val connectedUsbDevice: UsbDacDeviceSnapshot? = null,
     val activeMode: UsbExclusiveActiveMode = UsbExclusiveActiveMode.INACTIVE,
+    val isHardwareStreamActive: Boolean = false,
     val permissionState: UsbPermissionState = UsbPermissionState.NOT_NEEDED,
     val uacVersionLabel: String = "",
     val hardwareVolumeSupported: Boolean = false,
@@ -123,12 +127,19 @@ object UsbExclusiveAudioManager {
     private const val KEY_ENABLED = "usb_exclusive_enabled_v1"
     private const val KEY_ENGINE_MODE = "usb_exclusive_engine_mode_v2"
     private const val KEY_FIXED_FULL_SCALE = "usb_volume_fixed_full_scale_v1"
+    private const val KEY_HARDWARE_VOLUME_MODE = "usb_hardware_volume_mode_v1"
 
     private val lock = Any()
     private val usbSerialExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "breeze-usb-audio-serial").apply { isDaemon = true }
     }
     private val evaluationGen = AtomicLong(0L)
+    /**
+     * 粘性重绑标志：凡发生用户态硬件独占进出切换或 API 34 混音器变更，均置为 `true`，
+     * 直到真正派发 `onRoutingStateChanged(..., requiresAudioTrackRebind = true)` 才原子清零。
+     * 彻底免疫 `USBDEVFS_DISCONNECT` 触发 `AudioDeviceCallback` 打断评估或 `refreshConnectedDevices(allowHotRebind=false)` 吞掉重绑的竞态。
+     */
+    private val pendingAudioTrackRebind = AtomicBoolean(false)
     private var prefs: SharedPreferences? = null
     @Volatile
     private var initialized = false
@@ -188,19 +199,30 @@ object UsbExclusiveAudioManager {
             val mode = runCatching { UsbExclusiveEngineMode.valueOf(savedModeName ?: "") }
                 .getOrDefault(UsbExclusiveEngineMode.HARDWARE_EXCLUSIVE)
             val fixedFull = p.getBoolean(KEY_FIXED_FULL_SCALE, false)
-            UsbHostExclusiveSession.setFixedFullScalePreference(fixedFull)
+            val savedVolModeName = p.getString(KEY_HARDWARE_VOLUME_MODE, null)
+            val volMode = if (!savedVolModeName.isNullOrBlank()) {
+                runCatching { UsbHardwareVolumeMode.valueOf(savedVolModeName) }
+                    .getOrDefault(if (fixedFull) UsbHardwareVolumeMode.FIXED_0DB_LOCK else UsbHardwareVolumeMode.AUTO_HARDWARE)
+            } else {
+                if (fixedFull) UsbHardwareVolumeMode.FIXED_0DB_LOCK else UsbHardwareVolumeMode.AUTO_HARDWARE
+            }
+            UsbHostExclusiveSession.setHardwareVolumeModePreference(volMode)
             UsbHostExclusiveSession.onSessionStateChanged = { snap ->
                 onUsbHostSessionUpdated(appCtx, snap)
             }
             UsbHostExclusiveSession.onHardwareDetachedOrFaulted = { devName, wasActive ->
                 onUsbHostHardwareDetached(appCtx, devName, wasActive)
             }
+            UsbHostExclusiveSession.onStreamConfigureFailedFallback = { reason ->
+                onUsbHostStreamConfigureFailed(appCtx, reason)
+            }
             _state.update {
                 it.copy(
                     isSupportedOnFlavor = true,
                     isPreferenceEnabled = enabled,
                     engineMode = mode,
-                    volumeFixedFullScale = fixedFull
+                    volumeFixedFullScale = volMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK,
+                    hardwareVolumeMode = volMode
                 )
             }
             initialized = true
@@ -243,26 +265,66 @@ object UsbExclusiveAudioManager {
     }
 
     fun setVolumeFixedFullScale(context: Context, enabled: Boolean) {
+        val next = if (enabled) {
+            UsbHardwareVolumeMode.FIXED_0DB_LOCK
+        } else if (_state.value.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK) {
+            UsbHardwareVolumeMode.AUTO_HARDWARE
+        } else {
+            _state.value.hardwareVolumeMode
+        }
+        setHardwareVolumeMode(context, next)
+    }
+
+    fun setHardwareVolumeMode(context: Context, mode: UsbHardwareVolumeMode) {
         if (!isFlavorSupported()) return
         val appCtx = context.applicationContext
-        _state.update { it.copy(volumeFixedFullScale = enabled) }
+        val isLocked = mode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
+        _state.update {
+            it.copy(
+                volumeFixedFullScale = isLocked,
+                hardwareVolumeMode = mode,
+                hardwareVolumeSupported = if (it.isUserSpaceHardwareExclusiveActive) {
+                    mode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+                        UsbHostExclusiveSession.currentCapabilities()?.volumeRange?.supported == true
+                } else it.hardwareVolumeSupported
+            )
+        }
         usbSerialExecutor.execute {
             runCatching {
                 init(appCtx)
-                prefs?.edit()?.putBoolean(KEY_FIXED_FULL_SCALE, enabled)?.apply()
-                UsbHostExclusiveSession.setFixedFullScalePreference(enabled)
+                prefs?.edit()
+                    ?.putBoolean(KEY_FIXED_FULL_SCALE, isLocked)
+                    ?.putString(KEY_HARDWARE_VOLUME_MODE, mode.name)
+                    ?.apply()
+                UsbHostExclusiveSession.setHardwareVolumeModePreference(mode)
                 val snap = UsbHostExclusiveSession.snapshot
+                val canAdjust = mode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+                    snap.capabilities?.volumeRange?.supported == true
                 _state.update { cur ->
                     cur.copy(
-                        volumeFixedFullScale = enabled,
+                        volumeFixedFullScale = isLocked,
+                        hardwareVolumeMode = mode,
+                        hardwareVolumeSupported = canAdjust,
                         hardwareVolumePercent = snap.hardwareVolumePercent,
-                        hardwareVolumeDbLabel = if (cur.hardwareVolumeSupported) {
+                        hardwareVolumeDbLabel = if (canAdjust) {
                             UacDescriptorModel.formatUnit256DbLabel(snap.hardwareVolumeUnit256Db)
                         } else cur.hardwareVolumeDbLabel
                     )
                 }
             }
         }
+    }
+
+    fun buildDiagnosticsReport(): String {
+        val st = _state.value
+        val hostDiag = UsbHostExclusiveSession.buildDiagnosticsReport()
+        return buildString {
+            appendLine(hostDiag)
+            appendLine("--- Routing Manager ---")
+            appendLine("Mode: active=${st.activeMode} streamActive=${st.isHardwareStreamActive} engine=${st.engineMode} pref=${st.isPreferenceEnabled}")
+            appendLine("Format: neg=${st.negotiatedSampleRateHz}Hz(${st.negotiatedEncodingLabel}) track=${st.trackSampleRateHz}Hz(${st.trackEncodingLabel})")
+            appendLine("PendingRebind: ${pendingAudioTrackRebind.get()} | DspBypass: ${st.isDspBypassedByUsb}")
+        }.trim()
     }
 
     fun requestUsbHostPermission(context: Context) {
@@ -288,7 +350,7 @@ object UsbExclusiveAudioManager {
     fun setHardwareVolumeNormalized(percent: Float): Boolean {
         if (!isFlavorSupported()) return false
         val st = _state.value
-        if (!st.isUserSpaceHardwareExclusiveActive || !st.hardwareVolumeSupported || st.volumeFixedFullScale) {
+        if (!st.isUserSpaceHardwareExclusiveActive || st.volumeFixedFullScale) {
             return false
         }
         val updated = UsbHostExclusiveSession.setHardwareVolumeNormalizedAsync(percent) ?: return false
@@ -305,7 +367,7 @@ object UsbExclusiveAudioManager {
     fun adjustHardwareVolumeByStep(deltaPercent: Float): Pair<Float, String>? {
         if (!isFlavorSupported()) return null
         val st = _state.value
-        if (!st.isUserSpaceHardwareExclusiveActive || !st.hardwareVolumeSupported || st.volumeFixedFullScale) {
+        if (!st.isUserSpaceHardwareExclusiveActive || st.volumeFixedFullScale) {
             return null
         }
         val updated = UsbHostExclusiveSession.adjustHardwareVolumeByStepAsync(deltaPercent) ?: return null
@@ -373,12 +435,14 @@ object UsbExclusiveAudioManager {
         if (curState.isUserSpaceHardwareExclusiveActive) {
             val snap = UsbHostExclusiveSession.snapshot
             val cfg = snap.activeStreamConfig
+            val streamActive = cfg?.isSuccess == true
             val dacBits = cfg?.dacBitDepth?.takeIf { it > 0 } ?: curState.dacBitDepth
             val dacSubslot = cfg?.dacSubslotBytes?.takeIf { it > 0 } ?: curState.dacSubslotBytes
             val effRate = cfg?.sampleRateHz?.takeIf { it > 0 } ?: safeRate
             val encLabel = formatDacEncodingLabel(dacBits, dacSubslot, platformEnc)
             _state.update {
                 it.copy(
+                    isHardwareStreamActive = streamActive,
                     negotiatedSampleRateHz = effRate,
                     negotiatedEncodingLabel = encLabel,
                     trackSampleRateHz = safeRate,
@@ -426,24 +490,68 @@ object UsbExclusiveAudioManager {
         }
         if (snap.isHardwareClaimed && cur.isUserSpaceHardwareExclusiveActive) {
             val cfg = snap.activeStreamConfig
+            val streamActive = cfg?.isSuccess == true
             val dacBits = cfg?.dacBitDepth?.takeIf { it > 0 } ?: cur.dacBitDepth
             val dacSubslot = cfg?.dacSubslotBytes?.takeIf { it > 0 } ?: cur.dacSubslotBytes
             val effRate = cfg?.sampleRateHz?.takeIf { it > 0 } ?: cur.negotiatedSampleRateHz
             val vr = snap.capabilities?.volumeRange
+            val volSupported = snap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+                vr?.supported == true
+            val uacLabel = snap.capabilities?.uacVersionLabel.orEmpty().ifBlank { cur.uacVersionLabel.ifBlank { "UAC" } }
+            val asyncHint = if (snap.isAsyncFeedbackActive || snap.capabilities?.hasAsyncEndpoint == true) " · 异步时钟" else ""
             _state.update {
                 it.copy(
+                    isHardwareStreamActive = streamActive,
                     negotiatedSampleRateHz = effRate,
                     negotiatedEncodingLabel = formatDacEncodingLabel(dacBits, dacSubslot, lastTrackPcmEncoding),
                     dacBitDepth = dacBits,
                     dacSubslotBytes = dacSubslot,
-                    hardwareVolumeSupported = vr?.supported == true,
+                    hardwareVolumeSupported = volSupported,
+                    hardwareVolumeMode = snap.hardwareVolumeMode,
+                    volumeFixedFullScale = snap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK,
                     hardwareVolumePercent = snap.hardwareVolumePercent,
-                    hardwareVolumeDbLabel = if (vr?.supported == true) {
+                    hardwareVolumeDbLabel = if (volSupported) {
                         UacDescriptorModel.formatUnit256DbLabel(snap.hardwareVolumeUnit256Db)
                     } else "",
                     isAsyncFeedbackActive = snap.isAsyncFeedbackActive,
-                    underrunCount = snap.underrunCount
+                    underrunCount = snap.underrunCount,
+                    statusReason = if (streamActive) {
+                        "用户态 $uacLabel 硬件独占直通已激活$asyncHint，已完全绕过系统重采样与通知混音"
+                    } else {
+                        "已接管 $uacLabel 硬件接口，开始播放或切歌时自动锁定源码时钟并启动 ISO 推流"
+                    }
                 )
+            }
+        }
+    }
+
+    private fun onUsbHostStreamConfigureFailed(appCtx: Context, reason: String) {
+        val gen = evaluationGen.incrementAndGet()
+        pendingAudioTrackRebind.set(true)
+        usbSerialExecutor.execute {
+            runCatching {
+                lastUserSpaceActiveFlag = false
+                val am = runCatching {
+                    appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                }.getOrNull()
+                val outputs = am?.let { runCatching { it.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() }
+                val matched = selectPreferredUsbOutputDevice(outputs)
+                synchronized(lock) {
+                    activeUsbDeviceInfo = matched
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        activeMode = if (matched != null) UsbExclusiveActiveMode.USB_DIRECT_FALLBACK else UsbExclusiveActiveMode.INACTIVE,
+                        isHardwareStreamActive = false,
+                        statusReason = reason
+                    )
+                }
+                AudioEffectManager.setUsbExclusiveHardwareBypass(matched != null)
+                val shouldRebind = pendingAudioTrackRebind.getAndSet(false)
+                onRoutingStateChanged?.invoke(matched, matched != null, shouldRebind)
+                if (evaluationGen.get() == gen) {
+                    // 仅刷新当前状态而不再次抢占刚刚失败的硬件流
+                }
             }
         }
     }
@@ -471,6 +579,7 @@ object UsbExclusiveAudioManager {
         if (!isFlavorSupported()) return
         val appCtx = context?.applicationContext
         evaluationGen.incrementAndGet()
+        pendingAudioTrackRebind.set(false)
         val prevMixerDevice: AudioDeviceInfo?
         synchronized(lock) {
             prevMixerDevice = appliedMixerDeviceInfo
@@ -486,6 +595,7 @@ object UsbExclusiveAudioManager {
             it.copy(
                 connectedUsbDevice = null,
                 activeMode = UsbExclusiveActiveMode.INACTIVE,
+                isHardwareStreamActive = false,
                 permissionState = UsbPermissionState.NOT_NEEDED,
                 uacVersionLabel = "",
                 hardwareVolumeSupported = false,
@@ -564,6 +674,7 @@ object UsbExclusiveAudioManager {
             if (UsbHostExclusiveSession.isSessionOpenAndReady() || wasUserSpaceActive) {
                 UsbHostExclusiveSession.closeSession(isDetached = usbHostDevice == null)
                 lastUserSpaceActiveFlag = false
+                pendingAudioTrackRebind.set(true)
             }
         }
 
@@ -585,11 +696,16 @@ object UsbExclusiveAudioManager {
                 requestPermissionIfMissing = true,
                 userInitiated = userInitiatedPermission
             )
+            // 先记录状态迁移的粘性重绑标志，即使此时被 USBDEVFS_DISCONNECT 触发的 AudioDeviceCallback 递增 evaluationGen 也不丢重绑！
+            if (hostSnap.isHardwareClaimed && !wasUserSpaceActive) {
+                pendingAudioTrackRebind.set(true)
+            }
             if (evaluationGen.get() != expectedGen) return
 
             if (hostSnap.isHardwareClaimed) {
                 val caps = hostSnap.capabilities
                 val cfg = hostSnap.activeStreamConfig
+                val streamActive = cfg?.isSuccess == true
                 val hwRates = caps?.supportedSampleRates.orEmpty()
                 val dacBits = cfg?.dacBitDepth?.takeIf { it > 0 } ?: (caps?.maxBitDepth ?: 24)
                 val dacSubslot = cfg?.dacSubslotBytes?.takeIf { it > 0 } ?: if (dacBits > 16) 4 else 2
@@ -599,6 +715,8 @@ object UsbExclusiveAudioManager {
                     ?: hwRates.firstOrNull()
                     ?: 48_000
                 val vr = caps?.volumeRange
+                val volSupported = hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+                    vr?.supported == true
                 val uacLabel = caps?.uacVersionLabel.orEmpty().ifBlank { "UAC" }
                 val asyncHint = if (hostSnap.isAsyncFeedbackActive || caps?.hasAsyncEndpoint == true) " · 异步时钟" else ""
                 val deviceSnapshot = UsbDacDeviceSnapshot(
@@ -609,18 +727,20 @@ object UsbExclusiveAudioManager {
                     supportedEncodings = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT),
                     supportsHardwareBitPerfect = true
                 )
-                val transitionedIntoUserSpace = !wasUserSpaceActive
                 lastUserSpaceActiveFlag = true
 
                 _state.update {
                     it.copy(
                         connectedUsbDevice = deviceSnapshot,
                         activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+                        isHardwareStreamActive = streamActive,
                         permissionState = UsbPermissionState.GRANTED,
                         uacVersionLabel = uacLabel,
-                        hardwareVolumeSupported = vr?.supported == true,
+                        hardwareVolumeSupported = volSupported,
+                        hardwareVolumeMode = hostSnap.hardwareVolumeMode,
+                        volumeFixedFullScale = hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK,
                         hardwareVolumePercent = hostSnap.hardwareVolumePercent,
-                        hardwareVolumeDbLabel = if (vr?.supported == true) {
+                        hardwareVolumeDbLabel = if (volSupported) {
                             UacDescriptorModel.formatUnit256DbLabel(hostSnap.hardwareVolumeUnit256Db)
                         } else "",
                         dacBitDepth = dacBits,
@@ -631,12 +751,17 @@ object UsbExclusiveAudioManager {
                         negotiatedEncodingLabel = formatDacEncodingLabel(dacBits, dacSubslot, trackEnc),
                         trackSampleRateHz = trackRate,
                         trackEncodingLabel = formatPcmEncodingShortLabel(trackEnc),
-                        statusReason = "用户态 $uacLabel 硬件独占直通已激活$asyncHint，已完全绕过系统重采样与通知混音",
+                        statusReason = if (streamActive) {
+                            "用户态 $uacLabel 硬件独占直通已激活$asyncHint，已完全绕过系统重采样与通知混音"
+                        } else {
+                            "已接管 $uacLabel 硬件接口，开始播放或切歌时自动锁定源码时钟并启动 ISO 推流"
+                        },
                         isDspBypassedByUsb = true
                     )
                 }
                 AudioEffectManager.setUsbExclusiveHardwareBypass(true)
-                onRoutingStateChanged?.invoke(null, true, allowHotRebind && transitionedIntoUserSpace)
+                val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
+                onRoutingStateChanged?.invoke(null, true, shouldRebind)
                 return
             }
 
@@ -688,10 +813,14 @@ object UsbExclusiveAudioManager {
                 )
             }
             AudioEffectManager.setUsbExclusiveHardwareBypass(fallbackMode != UsbExclusiveActiveMode.INACTIVE)
+            if (wasUserSpaceActive) {
+                pendingAudioTrackRebind.set(true)
+            }
+            val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
             onRoutingStateChanged?.invoke(
                 currentAudioDevice,
                 fallbackMode != UsbExclusiveActiveMode.INACTIVE,
-                allowHotRebind && wasUserSpaceActive
+                shouldRebind
             )
             return
         }
@@ -738,7 +867,11 @@ object UsbExclusiveAudioManager {
                 )
             }
             AudioEffectManager.setUsbExclusiveHardwareBypass(false)
-            onRoutingStateChanged?.invoke(null, false, allowHotRebind && (clearedOldMixer || wasUserSpaceActive))
+            if (clearedOldMixer || wasUserSpaceActive) {
+                pendingAudioTrackRebind.set(true)
+            }
+            val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
+            onRoutingStateChanged?.invoke(null, false, shouldRebind)
             return
         }
 
@@ -791,7 +924,11 @@ object UsbExclusiveAudioManager {
                 )
             }
             AudioEffectManager.setUsbExclusiveHardwareBypass(false)
-            onRoutingStateChanged?.invoke(null, false, allowHotRebind && (clearedOldMixer || wasUserSpaceActive))
+            if (clearedOldMixer || wasUserSpaceActive) {
+                pendingAudioTrackRebind.set(true)
+            }
+            val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
+            onRoutingStateChanged?.invoke(null, false, shouldRebind)
             return
         }
 
@@ -866,15 +1003,26 @@ object UsbExclusiveAudioManager {
             )
         }
         AudioEffectManager.setUsbExclusiveHardwareBypass(true)
+        if (mixerBindingChanged || wasUserSpaceActive) {
+            pendingAudioTrackRebind.set(true)
+        }
+        val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
         onRoutingStateChanged?.invoke(
             currentAudioDevice,
             true,
-            allowHotRebind && (mixerBindingChanged || wasUserSpaceActive)
+            shouldRebind
         )
     }
 
+    internal fun markPendingRebindForTest() {
+        pendingAudioTrackRebind.set(true)
+    }
+
+    internal fun hasPendingRebindForTest(): Boolean = pendingAudioTrackRebind.get()
+
     internal fun resetForTest() {
         evaluationGen.incrementAndGet()
+        pendingAudioTrackRebind.set(false)
         synchronized(lock) {
             activeUsbDeviceInfo = null
             appliedMixerDeviceInfo = null
@@ -1017,11 +1165,15 @@ object UsbExclusiveAudioManager {
         val rateText = formatSampleRateShortLabel(state.negotiatedSampleRateHz.takeIf { it > 0 } ?: state.trackSampleRateHz)
         val prefix = when (state.activeMode) {
             UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE -> {
-                val uac = state.uacVersionLabel.replace(" ", "")
-                if (isEnglish) {
-                    if (uac.isNotBlank()) "USB $uac" else "USB Exclusive"
+                if (!state.isHardwareStreamActive) {
+                    if (isEnglish) "USB Ready" else "USB 待播切钟"
                 } else {
-                    "USB 硬件独占"
+                    val uac = state.uacVersionLabel.replace(" ", "")
+                    if (isEnglish) {
+                        if (uac.isNotBlank()) "USB $uac" else "USB Exclusive"
+                    } else {
+                        "USB 硬件独占"
+                    }
                 }
             }
             UsbExclusiveActiveMode.BIT_PERFECT_API34 -> if (isEnglish) "USB Bit-Perfect" else "USB 独占"

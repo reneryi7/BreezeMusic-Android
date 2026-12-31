@@ -6,6 +6,15 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+data class UacFeatureUnitModel(
+    val id: Int,
+    val sourceId: Int,
+    val hasMasterVolume: Boolean,
+    val hasChannelVolume: Boolean,
+    val hasMasterMute: Boolean,
+    val hasChannelMute: Boolean
+)
+
 data class UacAltSettingModel(
     val interfaceNum: Int,
     val altSetting: Int,
@@ -23,6 +32,23 @@ data class UacAltSettingModel(
     val uac1SampleRates: List<Int> = emptyList()
 )
 
+data class UacInAltSettingModel(
+    val interfaceNum: Int,
+    val altSetting: Int,
+    val channels: Int,
+    val subslotSize: Int,
+    val bitResolution: Int,
+    val epInAddress: Int,
+    val epInMaxPacket: Int,
+    val epInInterval: Int,
+    val epInSyncType: Int
+)
+
+data class IsoUrbPipelineModel(
+    val packetsPerUrb: Int,
+    val numOutUrbs: Int
+)
+
 data class UacParsedDescriptorModel(
     val uacVersion: Int = 0,
     val acInterface: Int = 0,
@@ -36,7 +62,10 @@ data class UacParsedDescriptorModel(
     val hasMasterMute: Boolean = false,
     val hasChannelMute: Boolean = false,
     val descriptorIndicatesHighSpeed: Boolean = false,
-    val outAltSettings: List<UacAltSettingModel> = emptyList()
+    val descriptorIndicatesFullSpeed: Boolean = false,
+    val playbackFeatureUnits: List<UacFeatureUnitModel> = emptyList(),
+    val outAltSettings: List<UacAltSettingModel> = emptyList(),
+    val inAltSettings: List<UacInAltSettingModel> = emptyList()
 ) {
     val isValid: Boolean get() = (uacVersion == 1 || uacVersion == 2) && outAltSettings.isNotEmpty()
 }
@@ -103,6 +132,7 @@ object UacDescriptorModel {
             val writable: Boolean get() = (controls and 0x03) == 0x03
         }
         data class ClockSel(val id: Int, val pins: List<Int>)
+        data class ClockMul(val id: Int, val sourceId: Int)
 
         class PendingAlt {
             var active = false
@@ -119,6 +149,10 @@ object UacDescriptorModel {
             var epOutSync = 0
             var epFb = 0
             var epFbMaxPkt = 0
+            var epIn = 0
+            var epInMaxPkt = 0
+            var epInInterval = 1
+            var epInSync = 0
             var synchAddr = 0
             var uac1SamCtrl = false
             val uac1Rates = mutableListOf<Int>()
@@ -131,6 +165,7 @@ object UacDescriptorModel {
         var uacVersion = 0
         var acIntf = 0
         var indicatesHs = false
+        var indicatesFs = false
         var curIntfIsAc = false
         var curIntfIsAs = false
         var curIntfVer = 0
@@ -141,33 +176,50 @@ object UacDescriptorModel {
         val featUnits = mutableListOf<FeatUnit>()
         val clockSources = mutableListOf<ClockSrc>()
         val clockSelectors = mutableListOf<ClockSel>()
+        val clockMultipliers = mutableListOf<ClockMul>()
         val altSettings = mutableListOf<UacAltSettingModel>()
+        val inAltSettings = mutableListOf<UacInAltSettingModel>()
         var pending = PendingAlt()
 
         fun flushPending() {
-            if (pending.active && pending.isPcm && pending.alt > 0 && pending.epOut != 0 &&
+            if (pending.active && pending.isPcm && pending.alt > 0 &&
                 pending.ch in 1..8 && pending.subslot in setOf(2, 3, 4)
             ) {
                 val effBits = if (pending.bits == 0 || pending.bits > pending.subslot * 8) {
                     pending.subslot * 8
                 } else pending.bits
-                if (pending.epFbMaxPkt == 4) indicatesHs = true
-                altSettings += UacAltSettingModel(
-                    interfaceNum = pending.intf,
-                    altSetting = pending.alt,
-                    channels = pending.ch,
-                    subslotSize = pending.subslot,
-                    bitResolution = effBits,
-                    terminalLink = pending.termLink,
-                    epOutAddress = pending.epOut,
-                    epOutMaxPacket = pending.epOutMaxPkt,
-                    epOutInterval = pending.epOutInterval.coerceAtLeast(1),
-                    epOutSyncType = pending.epOutSync,
-                    epFeedbackAddress = pending.epFb,
-                    epFeedbackMaxPacket = pending.epFbMaxPkt,
-                    uac1HasSamFreqCtrl = pending.uac1SamCtrl,
-                    uac1SampleRates = pending.uac1Rates.distinct().sorted()
-                )
+                if (pending.epOut != 0) {
+                    if (pending.epFbMaxPkt == 4) indicatesHs = true
+                    else if (pending.epFbMaxPkt == 3) indicatesFs = true
+                    altSettings += UacAltSettingModel(
+                        interfaceNum = pending.intf,
+                        altSetting = pending.alt,
+                        channels = pending.ch,
+                        subslotSize = pending.subslot,
+                        bitResolution = effBits,
+                        terminalLink = pending.termLink,
+                        epOutAddress = pending.epOut,
+                        epOutMaxPacket = pending.epOutMaxPkt,
+                        epOutInterval = pending.epOutInterval.coerceAtLeast(1),
+                        epOutSyncType = pending.epOutSync,
+                        epFeedbackAddress = pending.epFb,
+                        epFeedbackMaxPacket = pending.epFbMaxPkt,
+                        uac1HasSamFreqCtrl = pending.uac1SamCtrl,
+                        uac1SampleRates = pending.uac1Rates.distinct().sorted()
+                    )
+                } else if (pending.epIn != 0 && pending.epInMaxPkt > 8) {
+                    inAltSettings += UacInAltSettingModel(
+                        interfaceNum = pending.intf,
+                        altSetting = pending.alt,
+                        channels = pending.ch,
+                        subslotSize = pending.subslot,
+                        bitResolution = effBits,
+                        epInAddress = pending.epIn,
+                        epInMaxPacket = pending.epInMaxPkt,
+                        epInInterval = pending.epInInterval.coerceAtLeast(1),
+                        epInSyncType = pending.epInSync
+                    )
+                }
             }
             pending = PendingAlt()
         }
@@ -181,12 +233,13 @@ object UacDescriptorModel {
                     inTerms.filter { it.type == 0x0101 }.forEach { playbackInIds += it.id }
                 }
 
-                fun findFeatureOnPath(startId: Int): FeatUnit? {
+                val collectedFus = mutableListOf<FeatUnit>()
+                fun collectFeaturesOnPath(startId: Int) {
                     val stack = ArrayDeque<Int>()
                     val visited = HashSet<Int>()
+                    val pathFus = mutableListOf<FeatUnit>()
                     stack.addLast(startId)
                     var reachedIn = false
-                    var bestFu: FeatUnit? = null
                     while (stack.isNotEmpty()) {
                         val cur = stack.removeLast()
                         if (cur == 0 || !visited.add(cur)) continue
@@ -196,57 +249,79 @@ object UacDescriptorModel {
                         }
                         val fu = featUnits.firstOrNull { it.id == cur }
                         if (fu != null) {
-                            if (bestFu == null && (fu.masterVol || fu.chVol || fu.masterMute || fu.chMute)) {
-                                bestFu = fu
-                            }
+                            pathFus += fu
                             stack.addLast(fu.sourceId)
                             continue
                         }
                         routeUnits.firstOrNull { it.id == cur }?.sources?.forEach { stack.addLast(it) }
                     }
-                    return if (reachedIn) bestFu else null
+                    if (reachedIn) {
+                        for (fu in pathFus) {
+                            if (collectedFus.none { it.id == fu.id }) collectedFus += fu
+                        }
+                    }
                 }
 
-                val chosenFu = outTerms
-                    .filter { it.type != 0x0101 }
-                    .firstNotNullOfOrNull { findFeatureOnPath(it.sourceId) }
-                    ?: featUnits.firstOrNull {
-                        it.sourceId in playbackInIds && (it.masterVol || it.chVol || it.masterMute || it.chMute)
-                    }
+                outTerms.filter { it.type != 0x0101 }.forEach { collectFeaturesOnPath(it.sourceId) }
+                if (collectedFus.isEmpty()) {
+                    featUnits.filter { it.sourceId in playbackInIds }.forEach { collectedFus += it }
+                }
+
+                val chosenFu = collectedFus.firstOrNull { it.masterVol || it.chVol }
+                    ?: collectedFus.firstOrNull { it.masterMute || it.chMute }
 
                 var csId = 0
                 var selId = 0
                 var selPin = 1
                 var csWritable = false
                 if (uacVersion == 2) {
-                    fun resolveClock(entityId: Int): Boolean {
-                        if (entityId == 0) return false
-                        clockSources.firstOrNull { it.id == entityId }?.let {
-                            csId = it.id
-                            csWritable = it.writable
-                            return true
+                    fun findCsBehind(pinEntity: Int): ClockSrc? {
+                        var cur = pinEntity
+                        val seen = HashSet<Int>()
+                        while (cur != 0 && seen.add(cur)) {
+                            clockSources.firstOrNull { it.id == cur }?.let { return it }
+                            val mul = clockMultipliers.firstOrNull { it.id == cur } ?: break
+                            cur = mul.sourceId
                         }
-                        clockSelectors.firstOrNull { it.id == entityId }?.let { sel ->
-                            sel.pins.forEachIndexed { idx, pinSrc ->
-                                val cs = clockSources.firstOrNull { it.id == pinSrc && it.writable }
-                                if (cs != null) {
-                                    selId = sel.id
-                                    selPin = idx + 1
-                                    csId = cs.id
-                                    csWritable = true
-                                    return true
+                        return null
+                    }
+                    fun resolveClock(startEntity: Int): Boolean {
+                        var entityId = startEntity
+                        val seen = HashSet<Int>()
+                        while (entityId != 0 && seen.add(entityId)) {
+                            clockSources.firstOrNull { it.id == entityId }?.let {
+                                csId = it.id
+                                csWritable = it.writable
+                                return true
+                            }
+                            val mul = clockMultipliers.firstOrNull { it.id == entityId }
+                            if (mul != null) {
+                                entityId = mul.sourceId
+                                continue
+                            }
+                            clockSelectors.firstOrNull { it.id == entityId }?.let { sel ->
+                                sel.pins.forEachIndexed { idx, pinSrc ->
+                                    val cs = findCsBehind(pinSrc)
+                                    if (cs != null && cs.writable) {
+                                        selId = sel.id
+                                        selPin = idx + 1
+                                        csId = cs.id
+                                        csWritable = true
+                                        return true
+                                    }
+                                }
+                                sel.pins.forEachIndexed { idx, pinSrc ->
+                                    val cs = findCsBehind(pinSrc)
+                                    if (cs != null) {
+                                        selId = sel.id
+                                        selPin = idx + 1
+                                        csId = cs.id
+                                        csWritable = cs.writable
+                                        return true
+                                    }
                                 }
                             }
-                            sel.pins.forEachIndexed { idx, pinSrc ->
-                                val cs = clockSources.firstOrNull { it.id == pinSrc }
-                                if (cs != null) {
-                                    selId = sel.id
-                                    selPin = idx + 1
-                                    csId = cs.id
-                                    csWritable = cs.writable
-                                    return true
-                                }
-                            }
+                            break
                         }
                         return false
                     }
@@ -274,7 +349,19 @@ object UacDescriptorModel {
                     hasMasterMute = chosenFu?.masterMute == true,
                     hasChannelMute = chosenFu?.chMute == true,
                     descriptorIndicatesHighSpeed = indicatesHs,
-                    outAltSettings = altSettings.toList()
+                    descriptorIndicatesFullSpeed = !indicatesHs && indicatesFs,
+                    playbackFeatureUnits = collectedFus.map {
+                        UacFeatureUnitModel(
+                            id = it.id,
+                            sourceId = it.sourceId,
+                            hasMasterVolume = it.masterVol,
+                            hasChannelVolume = it.chVol,
+                            hasMasterMute = it.masterMute,
+                            hasChannelMute = it.chMute
+                        )
+                    },
+                    outAltSettings = altSettings.toList(),
+                    inAltSettings = inAltSettings.toList()
                 )
             }
             inTerms.clear()
@@ -283,11 +370,14 @@ object UacDescriptorModel {
             featUnits.clear()
             clockSources.clear()
             clockSelectors.clear()
+            clockMultipliers.clear()
             altSettings.clear()
+            inAltSettings.clear()
             hasAc = false
             uacVersion = 0
             acIntf = 0
             indicatesHs = false
+            indicatesFs = false
             curIntfIsAc = false
             curIntfIsAs = false
             curIntfVer = 0
@@ -353,6 +443,18 @@ object UacDescriptorModel {
                                     }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
+                                subtype == 0x07 && bLen >= 7 -> {
+                                    // UAC2 Effect Unit
+                                    routeUnits += RouteUnit(u8(data, off + 3), listOf(u8(data, off + 6)))
+                                }
+                                (subtype == 0x08 || subtype == 0x09) && bLen >= 8 -> {
+                                    // UAC2 Processing / Extension Unit
+                                    val nrIn = u8(data, off + 6)
+                                    val srcs = (0 until nrIn).mapNotNull { i ->
+                                        if (7 + i < bLen) u8(data, off + 7 + i) else null
+                                    }
+                                    routeUnits += RouteUnit(u8(data, off + 3), srcs)
+                                }
                                 subtype == 0x06 && bLen >= 10 -> {
                                     val entries = (bLen - 6) / 4
                                     var mMute = false; var mVol = false; var cMute = false; var cVol = false
@@ -378,6 +480,9 @@ object UacDescriptorModel {
                                     }
                                     clockSelectors += ClockSel(u8(data, off + 3), pins)
                                 }
+                                subtype == 0x0C && bLen >= 7 -> {
+                                    clockMultipliers += ClockMul(u8(data, off + 3), u8(data, off + 4))
+                                }
                             }
                         } else {
                             when {
@@ -389,6 +494,13 @@ object UacDescriptorModel {
                                     val nrIn = u8(data, off + 4)
                                     val srcs = (0 until nrIn).mapNotNull { i ->
                                         if (5 + i < bLen) u8(data, off + 5 + i) else null
+                                    }
+                                    routeUnits += RouteUnit(u8(data, off + 3), srcs)
+                                }
+                                (subtype == 0x07 || subtype == 0x08) && bLen >= 8 -> {
+                                    val nrIn = u8(data, off + 6)
+                                    val srcs = (0 until nrIn).mapNotNull { i ->
+                                        if (7 + i < bLen) u8(data, off + 7 + i) else null
                                     }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
@@ -475,9 +587,16 @@ object UacDescriptorModel {
                             val looksFb = usageType == 1 ||
                                 (pending.synchAddr != 0 && epAddr == pending.synchAddr) ||
                                 (pending.epOut != 0 && effMax in 3..8)
-                            if (looksFb && pending.epFb == 0) {
-                                pending.epFb = epAddr
-                                pending.epFbMaxPkt = effMax
+                            if (looksFb) {
+                                if (pending.epFb == 0) {
+                                    pending.epFb = epAddr
+                                    pending.epFbMaxPkt = effMax
+                                }
+                            } else if (pending.epIn == 0 && effMax > 8) {
+                                pending.epIn = epAddr
+                                pending.epInMaxPkt = effMax
+                                pending.epInInterval = interval.coerceAtLeast(1)
+                                pending.epInSync = (bmAttr shr 2) and 0x03
                             }
                         }
                     }
@@ -531,6 +650,35 @@ object UacDescriptorModel {
         val shift = clamped - 1
         val base = if (isHighSpeed) 8_000 else 1_000
         return (base ushr shift).coerceAtLeast(1)
+    }
+
+    /**
+     * 与 C++ `computeIsoUrbPipeline()` 严格镜像：动态规划 32–40ms 总深度 ISO URB 管线，
+     * 防止高通/小米 HyperOS 大小核调度抖动下 8ms 浅管线触发 `COMP_RING_UNDERRUN` 静音锁死。
+     */
+    fun computeIsoUrbPipeline(intervalsPerSec: Int): IsoUrbPipelineModel = when {
+        intervalsPerSec >= 8_000 -> IsoUrbPipelineModel(packetsPerUrb = 16, numOutUrbs = 16)
+        intervalsPerSec >= 4_000 -> IsoUrbPipelineModel(packetsPerUrb = 8, numOutUrbs = 16)
+        intervalsPerSec >= 2_000 -> IsoUrbPipelineModel(packetsPerUrb = 4, numOutUrbs = 16)
+        intervalsPerSec >= 1_000 -> IsoUrbPipelineModel(packetsPerUrb = 4, numOutUrbs = 8)
+        else -> IsoUrbPipelineModel(packetsPerUrb = 2, numOutUrbs = 8)
+    }
+
+    fun findImplicitFeedbackInAlt(
+        device: UacParsedDescriptorModel,
+        outAlt: UacAltSettingModel
+    ): UacInAltSettingModel? {
+        if (outAlt.epOutSyncType != ISO_SYNC_ASYNC || outAlt.epFeedbackAddress != 0) return null
+        return device.inAltSettings
+            .filter { it.interfaceNum != outAlt.interfaceNum && it.epInAddress != 0 && it.epInMaxPacket > 8 }
+            .maxByOrNull { inAlt ->
+                var score = 0
+                if (inAlt.epInInterval == outAlt.epOutInterval) score += 100
+                if (inAlt.epInSyncType == ISO_SYNC_ASYNC || inAlt.epInSyncType == ISO_SYNC_SYNC) score += 30
+                if (inAlt.subslotSize == outAlt.subslotSize) score += 20
+                if (inAlt.channels == outAlt.channels) score += 10
+                score
+            }
     }
 
     fun requiredBitDepthForNativeEncoding(nativeEncoding: Int): Int = when (nativeEncoding) {

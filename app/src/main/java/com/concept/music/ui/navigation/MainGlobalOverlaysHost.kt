@@ -1121,6 +1121,9 @@ private fun IsolatedNowPlayingHost(
         climaxModeEnabled = playerUiState.climaxModeEnabled,
         climaxUnlockedForCurrentSong = playerUiState.climaxUnlockedForCurrentSong,
         accompanyModeEnabled = playerUiState.accompanyModeEnabled,
+        accompanySourceType = playerUiState.accompanySourceType,
+        realtimeVocalSuppressionEnabled = playerUiState.realtimeVocalSuppressionEnabled,
+        realtimeVocalRetentionRatio = playerUiState.realtimeVocalRetentionRatio,
         isFavorite = isCurrentSongLiked,
         onToggleFavorite = {
             val activeSong = playerUiState.currentSong ?: return@NowPlayingSheet
@@ -1157,6 +1160,8 @@ private fun IsolatedNowPlayingHost(
         onToggleClimaxMode = { musicPlayerViewModel.toggleClimaxMode() },
         onUnlockFullTrack = { musicPlayerViewModel.unlockFullTrackForCurrentSong() },
         onToggleAccompanyMode = { musicPlayerViewModel.toggleAccompanyMode() },
+        onToggleRealtimeVocalSuppression = { musicPlayerViewModel.toggleRealtimeVocalSuppression() },
+        onSetRealtimeVocalRetentionRatio = { musicPlayerViewModel.setRealtimeVocalRetentionRatio(it) },
         onReorderQueueByMood = { mode -> musicPlayerViewModel.reorderQueueByMood(mode) },
         onMoveQueueItem = { fromIdx, toIdx -> musicPlayerViewModel.moveQueueItem(fromIdx, toIdx) },
         songDetail = playerUiState.songDetail,

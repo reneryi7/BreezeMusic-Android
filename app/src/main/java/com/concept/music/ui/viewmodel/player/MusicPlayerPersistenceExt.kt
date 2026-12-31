@@ -48,6 +48,7 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
         if (rawLandBg.isNullOrBlank()) null else PlayerBackgroundStyle.valueOf(rawLandBg)
     }.getOrNull()
     val savedDynamicAccent = prefs.getBoolean("dynamic_cover_accent_enabled", true)
+    SystemLyricBridge.setDynamicCoverAccentEnabled(savedDynamicAccent)
     val savedTransScale = prefs.getFloat("lyric_translation_scale", 0.84f).takeIf { it.isFinite() }?.coerceIn(0.65f, 0.95f) ?: 0.84f
     val savedSpeed = prefs.getFloat("playback_speed", 1.0f).takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
     val savedPitch = prefs.getFloat("playback_pitch", 1.0f).takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
@@ -78,12 +79,13 @@ internal fun MusicPlayerViewModel.restorePersistedPlaybackState() {
     val savedLineSpacing = prefs.getFloat("lyric_line_spacing", 14f).takeIf { it.isFinite() }?.coerceIn(6f, 26f) ?: 14f
     val savedLyricOffset = prefs.getLong("lyric_offset_ms", 0L)
         .coerceIn(MANUAL_LYRIC_OFFSET_MIN_MS, MANUAL_LYRIC_OFFSET_MAX_MS)
-    val savedHighlightTheme = runCatching {
-        LyricHighlightTheme.valueOf(
-            prefs.getString("lyric_highlight_theme", LyricHighlightTheme.ICE_BLUE.name)
-                ?: LyricHighlightTheme.ICE_BLUE.name
-        )
-    }.getOrDefault(LyricHighlightTheme.ICE_BLUE)
+    val rawHighlightTheme = prefs.getString("lyric_highlight_theme", null)
+    val savedHighlightTheme = if (rawHighlightTheme.isNullOrBlank()) {
+        LyricHighlightTheme.DYNAMIC_COVER
+    } else {
+        runCatching { LyricHighlightTheme.valueOf(rawHighlightTheme) }
+            .getOrDefault(LyricHighlightTheme.DYNAMIC_COVER)
+    }
     val savedBgDim = prefs.getFloat("lyric_bg_dim", 0.72f).takeIf { it.isFinite() }?.coerceIn(0.35f, 0.92f) ?: 0.72f
     val savedKeepScreenOn = prefs.getBoolean("lyric_keep_screen_on", true)
 

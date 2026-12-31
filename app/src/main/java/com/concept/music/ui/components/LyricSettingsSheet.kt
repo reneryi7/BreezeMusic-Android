@@ -336,7 +336,7 @@ internal fun LyricSettingsDialog(
                                     onSetWordByWord(true)
                                     onSetBlurEnabled(true)
                                     onSetBlurIntensity(1.0f)
-                                    onSetHighlightTheme(LyricHighlightTheme.ICE_BLUE)
+                                    onSetHighlightTheme(LyricHighlightTheme.DYNAMIC_COVER)
                                     onSetBackgroundDim(0.72f)
                                     onSetKeepScreenOn(true)
                                     onSetOffsetMs(0L)

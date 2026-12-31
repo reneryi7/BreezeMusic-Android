@@ -53,7 +53,7 @@ class UiAlignmentRegressionTest {
         assertTrue(state.dynamicCoverAccentEnabled)
         assertEquals(0.84f, state.lyricTranslationScale, 0.01f)
         assertTrue(state.motionOrientationPermissionEnabled)
-        assertEquals(LyricHighlightTheme.ICE_BLUE, state.lyricHighlightTheme)
+        assertEquals(LyricHighlightTheme.DYNAMIC_COVER, state.lyricHighlightTheme)
         assertTrue(LyricHighlightTheme.entries.contains(LyricHighlightTheme.DYNAMIC_COVER))
         assertEquals(1.0f, SystemLyricState().desktopWidthFraction, 0.01f)
         assertFalse(AudioEffectState().equalLoudnessCompensation)
@@ -2749,10 +2749,11 @@ class UiAlignmentRegressionTest {
 
         val nowPlayingCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
-            "NowPlayingSheet.consumeInnerBackState 应兜底覆盖更多设置/下载/歌词海报/音质/定时/倍速等页内弹窗",
-            nowPlayingCode.contains("showMoreControlSheet -> { showMoreControlSheet = false; true }") &&
-                nowPlayingCode.contains("showDownloadDialog -> { showDownloadDialog = false; true }") &&
-                nowPlayingCode.contains("showLyricPosterDialog -> { showLyricPosterDialog = false; true }")
+            "NowPlayingSheet.consumeInnerBackState 应经由 overlayState.requestDismissTopOverlay() 兜底覆盖更多设置/下载/歌词海报/音质/定时/倍速等页内弹窗",
+            nowPlayingCode.contains("overlayState.requestDismissTopOverlay()") &&
+                nowPlayingCode.contains("showMoreControlSheet ->") &&
+                nowPlayingCode.contains("showDownloadDialog ->") &&
+                nowPlayingCode.contains("showLyricPosterDialog ->")
         )
 
         val gatedFiles = listOf(
@@ -3611,16 +3612,16 @@ class UiAlignmentRegressionTest {
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
         val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
-        val shareStart = npCode.indexOf("if (showShareSongSheet)")
-        assertTrue("NowPlayingSheet 应包含 showShareSongSheet 分享弹窗宿主", shareStart > 0)
+        val shareStart = npCode.indexOf("if (overlayState.showShareSongSheet)")
+        assertTrue("NowPlayingSheet 应包含 overlayState.showShareSongSheet 分享弹窗宿主", shareStart > 0)
         val shareBlock = npCode.substring(shareStart, (shareStart + 700).coerceAtMost(npCode.length))
         assertTrue(
-            "播放页分享弹窗必须启用 isPlayerStyle = true 并透传封面主/辅/第三动态取色",
+            "播放页分享弹窗必须启用 isPlayerStyle = true 并透传稳态封面主/辅/第三动态取色",
             shareBlock.contains("NowPlayingAccentColorScope") &&
                 shareBlock.contains("isPlayerStyle = true") &&
-                shareBlock.contains("accentColor = activeAccentColorState.value") &&
-                shareBlock.contains("secondaryAccentColor = activeSecondaryAccentState.value") &&
-                shareBlock.contains("tertiaryAccentColor = activeTertiaryAccentState.value")
+                shareBlock.contains("accentColor = targetAccentPrimary") &&
+                shareBlock.contains("secondaryAccentColor = targetAccentSecondary") &&
+                shareBlock.contains("tertiaryAccentColor = targetAccentTertiary")
         )
     }
 
@@ -3725,11 +3726,12 @@ class UiAlignmentRegressionTest {
         val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         assertTrue(
             "NowPlayingSheet 必须通过 shouldInnerOverlaySuspendPlayerRender 计算 isInnerFullScreenOverlayOpen",
-            npCode.contains("val isInnerFullScreenOverlayOpen = shouldInnerOverlaySuspendPlayerRender(")
+            npCode.contains("isInnerFullScreenOverlayOpen") &&
+                npCode.contains("shouldInnerOverlaySuspendPlayerRender(")
         )
-        val posterHostStart = npCode.indexOf("if (showLyricPosterDialog)")
-        assertTrue("NowPlayingSheet 应包含 showLyricPosterDialog 宿主", posterHostStart > 0)
-        val posterHostBlock = npCode.substring(posterHostStart, (posterHostStart + 520).coerceAtMost(npCode.length))
+        val posterHostStart = npCode.indexOf("if (overlayState.showLyricPosterDialog)")
+        assertTrue("NowPlayingSheet 应包含 overlayState.showLyricPosterDialog 宿主", posterHostStart > 0)
+        val posterHostBlock = npCode.substring(posterHostStart, (posterHostStart + 560).coerceAtMost(npCode.length))
         assertTrue(
             "NowPlayingSheet 中 LyricPosterDialog 必须接入 onDismissStart 立即解除封面旋转遮蔽门控",
             posterHostBlock.contains("onDismissStart = {") &&
@@ -3785,14 +3787,14 @@ class UiAlignmentRegressionTest {
             if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
         }
         val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
-        val qualityStart = npCode.indexOf("if (showQualityDialog)")
-        assertTrue("NowPlayingSheet 应包含 showQualityDialog 音质弹窗宿主", qualityStart > 0)
-        val qualityBlock = npCode.substring(qualityStart, (qualityStart + 520).coerceAtMost(npCode.length))
+        val qualityStart = npCode.indexOf("if (overlayState.showQualityDialog)")
+        assertTrue("NowPlayingSheet 应包含 overlayState.showQualityDialog 音质弹窗宿主", qualityStart > 0)
+        val qualityBlock = npCode.substring(qualityStart, (qualityStart + 560).coerceAtMost(npCode.length))
         assertTrue(
-            "播放页音质选择弹窗必须包裹 NowPlayingAccentColorScope 并透传封面主/辅动态取色",
+            "播放页音质选择弹窗必须包裹 NowPlayingAccentColorScope 并透传稳态封面主/辅动态取色",
             qualityBlock.contains("NowPlayingAccentColorScope") &&
-                qualityBlock.contains("accentColor = activeAccentColorState.value") &&
-                qualityBlock.contains("secondaryAccentColor = activeSecondaryAccentState.value")
+                qualityBlock.contains("accentColor = targetAccentPrimary") &&
+                qualityBlock.contains("secondaryAccentColor = targetAccentSecondary")
         )
     }
 
@@ -3946,31 +3948,23 @@ class UiAlignmentRegressionTest {
         }
         val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt").readModuleSourceText(Charsets.UTF_8)
         listOf(
-            "if (showDownloadDialog)" to true,
-            "if (showSleepTimerDialog)" to false,
-            "if (showSpeedPitchDialog)" to false,
-            "if (showDetailSheet)" to true,
-            "if (showMoreControlSheet)" to false,
-            "if (showLyricSettingsDialog)" to false,
-            "if (showArtistPickerDialog)" to true
+            "if (overlayState.showDownloadDialog)" to true,
+            "if (overlayState.showSleepTimerDialog)" to false,
+            "if (overlayState.showSpeedPitchDialog)" to false,
+            "if (overlayState.showDetailSheet)" to true,
+            "if (overlayState.showMoreControlSheet)" to false,
+            "if (overlayState.showLyricSettingsDialog)" to false,
+            "if (overlayState.showArtistPickerDialog)" to true
         ).forEach { (marker, requirePlayerStyle) ->
             val start = npCode.indexOf(marker)
             assertTrue("NowPlayingSheet 应包含 $marker", start > 0)
-            val block = npCode.substring(start, (start + 1400).coerceAtMost(npCode.length))
+            val block = npCode.substring(start, (start + 1500).coerceAtMost(npCode.length))
             assertTrue("$marker 必须包裹 NowPlayingAccentColorScope", block.contains("NowPlayingAccentColorScope"))
-            if (marker == "if (showMoreControlSheet)") {
-                assertTrue(
-                    "$marker 必须向 PlayerMoreControlSheet 透传离散目标主/辅色以供 rememberAnimatedCoverColorRoles 消除 1 帧闪跳",
-                    block.contains("accentColor = targetAccentPrimary") &&
-                        block.contains("secondaryAccentColor = targetAccentSecondary")
-                )
-            } else {
-                assertTrue(
-                    "$marker 必须透传封面主/辅动态取色",
-                    block.contains("activeAccentColorState.value") &&
-                        block.contains("secondaryAccentColor = activeSecondaryAccentState.value")
-                )
-            }
+            assertTrue(
+                "$marker 必须透传稳态目标封面主/辅动态取色以命中色阶缓存零帧重组",
+                (block.contains("accentColor = targetAccentPrimary") || block.contains("dynamicAccentColor = targetAccentPrimary")) &&
+                    block.contains("secondaryAccentColor = targetAccentSecondary")
+            )
             if (requirePlayerStyle) {
                 assertTrue("$marker 必须显式传入 isPlayerStyle = true", block.contains("isPlayerStyle = true"))
             }
@@ -4373,5 +4367,70 @@ class UiAlignmentRegressionTest {
         assertFalse("LocalCloudSegmentedPillSwitcher 不应残留 shadowElevation = if (isDark) 0.dp else 2.dp", localCloudCode.contains("else 2.dp"))
         val hdPreviewCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/HdArtworkPreviewAndSaver.kt").readModuleSourceText(Charsets.UTF_8)
         assertFalse("HdArtworkPreviewAndSaver 不应残留非零硬件 shadowElevation", Regex("shadowElevation\\s*=\\s*[1-9]").containsMatchIn(hdPreviewCode))
+    }
+
+    @Test
+    fun testMoreSheetZeroStutterHandoffAndCriticallyDampedMotionInvariant() {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+
+        // 1. 严守临界阻尼零过冲动效不变量，彻底剔除本版范围外的无缝动画与外向微弹残留
+        assertFalse(
+            "不应存在已回退剔除的 SharedArtworkTransitionHost.kt",
+            java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SharedArtworkTransitionHost.kt").exists()
+        )
+        assertFalse(
+            "不应存在已回退剔除的 PlayerSheetMorphCoordinator.kt",
+            java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/navigation/scaffold/PlayerSheetMorphCoordinator.kt").exists()
+        )
+        val motionCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "MotionTokens 必须保持空间页/抽屉全临界阻尼 Spring.DampingRatioNoBouncy",
+            motionCode.contains("SPATIAL_PAGE_DAMPING = Spring.DampingRatioNoBouncy") &&
+                motionCode.contains("SPATIAL_SHEET_DAMPING = Spring.DampingRatioNoBouncy")
+        )
+        assertTrue(
+            "ConceptAnimatedOverlaySheet 必须具备 withFrameNanos 首帧对齐、快收接力弹簧与共享暗幕/返回注册表支持",
+            motionCode.contains("withFrameNanos { }") &&
+                motionCode.contains("spatialSheetFastHandoffExitSpring") &&
+                motionCode.contains("class OverlaySheetDismissRegistry") &&
+                motionCode.contains("externalScrimManaged: Boolean = false")
+        )
+        assertFalse("MotionTokens 不应引入过冲裙边或外向微弹", motionCode.contains("bottomSheetOvershootSkirt"))
+
+        // 2. NowPlayingSheet 彻底剥离 1,700+ 行顶层重组边界，并修复 6 个二级弹窗漏判方向传感器与硬闪灭返回
+        val npCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingSheet.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "NowPlayingSheet 应拆出 NowPlayingOverlayState 与独立兄弟 NowPlayingOverlaysHost",
+            npCode.contains("internal class NowPlayingOverlayState") &&
+                npCode.contains("private fun NowPlayingOverlaysHost(")
+        )
+        assertTrue(
+            "canSensorTriggerLandscape 必须统一门控 !hasAnyModalOpen 覆盖全部二级弹窗",
+            npCode.contains("!hasAnyModalOpen")
+        )
+        assertTrue(
+            "consumeInnerBackState 必须走 overlayState.requestDismissTopOverlay() 播放完整临界阻尼退场动画",
+            npCode.contains("overlayState.requestDismissTopOverlay()")
+        )
+
+        // 3. 模态弹窗使用零 CPU 烘焙纯 GPU 柔影 + 下载弹窗错峰查询与生命周期安全收集
+        val popupCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/ConceptAnchoredPopup.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "conceptSoftPopupShadow 应提供 preferFastGpuLayerShadow 规避大模态弹窗首帧主线程 CPU BlurMaskFilter 尖峰",
+            popupCode.contains("preferFastGpuLayerShadow: Boolean = false")
+        )
+        val downloadCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongDownloadDialog.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "SongDownloadDialog 应错峰延后 enrichSongsPrivilegeLite 并改用 collectAsStateWithLifecycle",
+            downloadCode.contains("collectAsStateWithLifecycle()") &&
+                downloadCode.contains("withFrameNanos { }") &&
+                downloadCode.contains("Build.VERSION.SDK_INT < Build.VERSION_CODES.Q")
+        )
     }
 }

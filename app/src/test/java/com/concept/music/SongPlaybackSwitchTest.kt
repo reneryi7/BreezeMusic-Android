@@ -925,6 +925,101 @@ class SongPlaybackSwitchTest {
         assertEquals(song3.id, fakePlayerHolder.currentMediaItem?.mediaId)
     }
 
+    @Test
+    fun testKtvAccompanyMatcherStrictQualityGateAndThreeTierIsolation() {
+        // 1. 英文歌名保留空格（绝不能把 "Cruel Summer" 挤成 "cruelsummer" 导致伴奏接口查空）
+        assertEquals("Cruel Summer", KugouAccompanyMatcher.cleanQueryTitleForAccompany("Cruel Summer (Live)"))
+        assertEquals("泡沫", KugouAccompanyMatcher.cleanQueryTitleForAccompany("泡沫 (原版伴奏)"))
+
+        // 2. Seed Hash 严格按 mp3Hash128 -> hash128 -> hash320 -> hash 优先排序（命中 KTV 索引主键）
+        val orig = Song(
+            id = "s_orig",
+            hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            mp3Hash128 = "11111111111111111111111111111111",
+            hash128 = "22222222222222222222222222222222",
+            hash320 = "33333333333333333333333333333333",
+            hashFlac = "44444444444444444444444444444444",
+            title = "大鱼",
+            artist = "周深",
+            durationMs = 313_000L
+        )
+        val seeds = KugouAccompanyMatcher.buildAccompanySeedHashes(orig)
+        assertEquals("11111111111111111111111111111111", seeds.first())
+        assertEquals("22222222222222222222222222222222", seeds[1])
+
+        // 3. Tier 2 官方曲库伴奏打分器：硬拒绝消音/小提琴/Live/+36s 错时长，且原版 FLAC > 320k
+        val goodFlac = Song(
+            id = "c_flac",
+            hash = "55555555555555555555555555555555",
+            hashFlac = "55555555555555555555555555555555",
+            isLossless = true,
+            title = "大鱼 (原版伴奏)",
+            artist = "周深",
+            durationMs = 313_500L
+        )
+        val good320 = Song(
+            id = "c_320",
+            hash = "66666666666666666666666666666666",
+            hash320 = "66666666666666666666666666666666",
+            title = "大鱼 (伴奏)",
+            artist = "周深",
+            durationMs = 314_000L
+        )
+        val badErasure = good320.copy(id = "c_erase", title = "大鱼 (消音伴奏)")
+        val badViolin = good320.copy(id = "c_violin", title = "大鱼 (小提琴伴奏)")
+        val badLive = good320.copy(id = "c_live", title = "大鱼 (Live伴奏)")
+        val badDuration = good320.copy(id = "c_dur", durationMs = 349_000L) // +36s 错版
+
+        val sFlac = KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, goodFlac)
+        val s320 = KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, good320)
+        assertNotNull("官方无损原版伴奏应通过打分", sFlac)
+        assertNotNull("官方 320 伴奏应通过打分", s320)
+        assertTrue("原版 FLAC 伴奏得分必须高于普通 320 伴奏", sFlac!! > s320!!)
+        assertNull("消音伴奏必须被硬拒绝", KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, badErasure))
+        assertNull("单乐器翻弹伴奏必须被硬拒绝", KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, badViolin))
+        assertNull("原曲非 Live 时 Live 伴奏必须被硬拒绝", KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, badLive))
+        assertNull("时长偏差 >6s 错版伴奏必须被硬拒绝", KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(orig, badDuration))
+
+        // 4. Tier 3 nsongacsing 唱唱白名单质量门禁：仅放行 song_type 0 / 6，拦截 song_type=3 (消音) 与错时长
+        val okSingJson = JsonObject().apply {
+            addProperty("song_type", 0)
+            addProperty("hash", "77777777777777777777777777777777")
+            addProperty("songname", "大鱼")
+            addProperty("singername", "周深")
+            addProperty("remark", "原版伴奏")
+            addProperty("duration", 313_200L)
+        }
+        val badSingErasureJson = JsonObject().apply {
+            addProperty("song_type", 3)
+            addProperty("hash", "88888888888888888888888888888888")
+            addProperty("songname", "大鱼")
+            addProperty("singername", "周深")
+            addProperty("remark", "消音伴奏")
+            addProperty("duration", 313_000L)
+        }
+        val badSingDurJson = JsonObject().apply {
+            addProperty("song_type", 6)
+            addProperty("hash", "99999999999999999999999999999999")
+            addProperty("songname", "大鱼")
+            addProperty("singername", "周深")
+            addProperty("remark", "官方打分伴奏")
+            addProperty("duration", 349_000L)
+        }
+        assertNotNull("song_type=0 官方原版伴奏应通过白名单", KugouAccompanyMatcher.parseAndValidateNsongacsingItem(orig, okSingJson))
+        assertNull("song_type=3 消音伴奏必须被白名单封杀", KugouAccompanyMatcher.parseAndValidateNsongacsingItem(orig, badSingErasureJson))
+        assertNull("时长偏差 >6s 的唱唱伴奏必须被封杀", KugouAccompanyMatcher.parseAndValidateNsongacsingItem(orig, badSingDurJson))
+
+        // 5. AudioOnlyExtractorsFactory 包含 MatroskaExtractor 支持 magic_acappella 双音轨 .mkv，且音频缓存键按 _acc 严格隔离
+        val extractors = com.concept.music.service.AudioOnlyExtractorsFactory().createExtractors()
+        assertTrue(
+            "AudioOnlyExtractorsFactory 必须包含 MatroskaExtractor 以支持 VIP magic_acappella 双音轨伴奏",
+            extractors.any { it.javaClass.simpleName == "MatroskaExtractor" }
+        )
+        val origKey = com.concept.music.service.AudioCacheManager.buildCacheKey("ABCD1234", "320", isAccompaniment = false)
+        val accKey = com.concept.music.service.AudioCacheManager.buildCacheKey("ABCD1234", "320", isAccompaniment = true)
+        assertTrue("伴奏音频缓存键必须追加 _acc 防止与原唱缓存碰撞", accKey.endsWith("_acc") && accKey != origKey)
+    }
+
     private class TestSessionStore : SessionStore {
         var rows = listOf(SavedAccount("user_1"))
         var activeKey: String? = "user_1"

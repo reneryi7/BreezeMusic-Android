@@ -630,14 +630,18 @@ class MusicApiRepository(
         preferredQuality: AudioQuality = song.highestQuality,
         useAccompaniment: Boolean = false
     ): PlaybackResult? {
-        val targetHash = if (useAccompaniment) {
-            song.accompanyHash.ifBlank { song.hash }
-        } else {
-            song.hashForQuality(preferredQuality).ifBlank { song.hash }
-        }
-        if (targetHash.isBlank() && song.hash.isBlank()) return null
-        val modeSuffix = if (useAccompaniment) "_acc" else ""
         val userScope = accounts.context()?.session?.userId ?: "guest"
+        if (useAccompaniment) {
+            val baseHashLower = song.hash.ifBlank { song.hash320.ifBlank { song.hash128 } }.trim().lowercase()
+            if (baseHashLower.isBlank()) return null
+            val accCacheKey = "${userScope}_acc3_${baseHashLower}_${preferredQuality.apiValue}"
+            return getValidCachedPlayback(accCacheKey)?.takeIf {
+                it.accompanySourceType != AccompanySourceType.NONE && it.url.isNotBlank()
+            }
+        }
+        val targetHash = song.hashForQuality(preferredQuality).ifBlank { song.hash }
+        if (targetHash.isBlank() && song.hash.isBlank()) return null
+        val modeSuffix = ""
         val primaryHashLower = targetHash.ifBlank { song.hash }.lowercase()
         val legacyKey = "${primaryHashLower}_${preferredQuality.apiValue}$modeSuffix"
         val cacheKey = "${userScope}_$legacyKey"

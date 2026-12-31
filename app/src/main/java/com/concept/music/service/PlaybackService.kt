@@ -1035,6 +1035,7 @@ class PlaybackService : MediaLibraryService() {
         desiredHandleBecomingNoisySnapshot = initialHandleBecomingNoisy
 
         val buildDeckSlot: (Int, Boolean) -> CrossfadeDeckSlot = { slotId, initialPrimary ->
+            val primaryDeckFlag = java.util.concurrent.atomic.AtomicBoolean(initialPrimary)
             val masteringProcessor = ConceptMasteringAudioProcessor().apply {
                 isTelemetryPrimary = initialPrimary
                 if (!isStandaloneCar) {
@@ -1057,9 +1058,13 @@ class PlaybackService : MediaLibraryService() {
                         .setEnableFloatOutput(true)
                         .setEnableAudioTrackPlaybackParams(false)
                         .build()
-                    return if (initialPrimary && !isStandaloneCar) {
+                    // 非车机变体的所有 Deck 均包装 UsbRoutingAudioSink（受 primaryDeckFlag 门控），
+                    // 彻底根治交叉淡变乒乓换槽后新主 Deck 永久失去 USB 硬件路由导致无声的 Bug
+                    return if (!isStandaloneCar) {
                         com.concept.music.service.usb.UsbRoutingAudioSink(
                             delegate = defaultSink,
+                            deckSlotId = slotId,
+                            isDeckPrimaryProvider = { primaryDeckFlag.get() },
                             onTrackFormatConfigured = { sr, enc ->
                                 UsbExclusiveAudioManager.onTrackAudioFormatChanged(appCtx, sr, enc)
                             }
@@ -1194,7 +1199,8 @@ class PlaybackService : MediaLibraryService() {
                 slotId = slotId,
                 exoPlayer = deckExo,
                 masteringProcessor = masteringProcessor,
-                loadControl = adaptiveLoadControl
+                loadControl = adaptiveLoadControl,
+                isPrimaryDeckFlag = primaryDeckFlag
             )
         }
 
@@ -1455,6 +1461,38 @@ class PlaybackService : MediaLibraryService() {
                     reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                 ) {
                     refreshCarAvrcpLyricTickerAndMetadata(forceImmediatePush = true)
+                }
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val curItem = exoPlayer.currentMediaItem
+                val isMultiTrackAcc = curItem?.mediaMetadata?.extras
+                    ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+                if (!isMultiTrackAcc) {
+                    val curOverrides = exoPlayer.trackSelectionParameters.overrides
+                    if (curOverrides.values.any { it.type == C.TRACK_TYPE_AUDIO }) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .build()
+                    }
+                    return
+                }
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                if (audioGroups.size < 2) return
+                // 优先匹配标签明确标注伴奏的音轨，否则按酷狗 magic_acappella 容器约定锁定 Track 0（伴奏轨）
+                val targetGroup = audioGroups.firstOrNull { g ->
+                    val label = g.getTrackFormat(0).label?.lowercase().orEmpty()
+                    label.contains("accompan") || label.contains("inst") || label.contains("伴奏")
+                } ?: audioGroups.first()
+                val alreadySelected = targetGroup.isTrackSelected(0) &&
+                    audioGroups.count { it.isSelected } == 1
+                if (!alreadySelected) {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .addOverride(androidx.media3.common.TrackSelectionOverride(targetGroup.mediaTrackGroup, 0))
+                        .build()
                 }
             }
 

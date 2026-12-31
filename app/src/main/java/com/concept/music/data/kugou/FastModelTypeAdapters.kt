@@ -251,6 +251,7 @@ internal object FastModelTypeAdapters {
             if (value.hashFlac.isNotEmpty()) out.name("hashFlac").value(value.hashFlac)
             if (value.hashHiRes.isNotEmpty()) out.name("hashHiRes").value(value.hashHiRes)
             if (value.accompanyHash.isNotEmpty()) out.name("accompanyHash").value(value.accompanyHash)
+            if (value.hashMultitrack.isNotEmpty()) out.name("hashMultitrack").value(value.hashMultitrack)
             if (value.fileSize128 != 0L) out.name("fileSize128").value(value.fileSize128)
             if (value.fileSize320 != 0L) out.name("fileSize320").value(value.fileSize320)
             if (value.fileSizeFlac != 0L) out.name("fileSizeFlac").value(value.fileSizeFlac)
@@ -329,6 +330,7 @@ internal object FastModelTypeAdapters {
             var hashFlac = ""
             var hashHiRes = ""
             var accompanyHash = ""
+            var hashMultitrack = ""
             var fileSize128 = 0L
             var fileSize320 = 0L
             var fileSizeFlac = 0L
@@ -390,6 +392,7 @@ internal object FastModelTypeAdapters {
                     "hashFlac" -> hashFlac = readSafeString(reader)
                     "hashHiRes" -> hashHiRes = readSafeString(reader)
                     "accompanyHash" -> accompanyHash = readSafeString(reader)
+                    "hashMultitrack" -> hashMultitrack = readSafeString(reader)
                     "fileSize128" -> fileSize128 = readSafeLong(reader)
                     "fileSize320" -> fileSize320 = readSafeLong(reader)
                     "fileSizeFlac" -> fileSizeFlac = readSafeLong(reader)
@@ -461,6 +464,7 @@ internal object FastModelTypeAdapters {
                 hashFlac = hashFlac,
                 hashHiRes = hashHiRes,
                 accompanyHash = accompanyHash,
+                hashMultitrack = hashMultitrack,
                 fileSize128 = fileSize128,
                 fileSize320 = fileSize320,
                 fileSizeFlac = fileSizeFlac,

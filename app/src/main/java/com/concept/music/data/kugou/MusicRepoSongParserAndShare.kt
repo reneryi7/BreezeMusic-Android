@@ -491,6 +491,12 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         ?: transParam?.text("accompany_hash")?.takeIf { isValidHash(it) }
         ?: relateAccHash
 
+    val multitrackHash = transParam?.text("hash_multitrack")?.takeIf { isValidHash(it) }
+        ?: o.text("hash_multitrack")?.takeIf { isValidHash(it) }
+        ?: audioInfo?.text("hash_multitrack")?.takeIf { isValidHash(it) }
+        ?: base?.text("hash_multitrack")?.takeIf { isValidHash(it) }
+        ?: ""
+
     val isOriginal = o.number("IsOriginal") == 1 ||
         o.number("is_original") == 1 ||
         transParam?.number("is_original") == 1 ||
@@ -624,6 +630,7 @@ internal fun MusicApiRepository.parseSongImpl(o: JsonObject): Song {
         hashFlac = sqHash,
         hashHiRes = resHash,
         accompanyHash = accHash,
+        hashMultitrack = multitrackHash,
         fileSize128 = rawMp3Size128,
         fileSize320 = hqSize,
         fileSizeFlac = sqSize,

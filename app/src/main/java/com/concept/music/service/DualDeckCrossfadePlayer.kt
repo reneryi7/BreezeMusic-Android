@@ -252,7 +252,8 @@ internal class CrossfadeDeckSlot(
     val slotId: Int,
     val exoPlayer: ExoPlayer,
     val masteringProcessor: ConceptMasteringAudioProcessor,
-    val loadControl: AdaptiveDeckLoadControl
+    val loadControl: AdaptiveDeckLoadControl,
+    val isPrimaryDeckFlag: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(true)
 )
 
 /**
@@ -332,6 +333,7 @@ internal class DualDeckCrossfadePlayer(
 
     init {
         attachDeckListener(primaryDeck)
+        primaryDeck.isPrimaryDeckFlag.set(true)
         primaryDeck.masteringProcessor.isTelemetryPrimary = true
         primaryDeck.loadControl.isPrimaryRole = true
         primaryDeck.exoPlayer.volume = externalMasterVolume
@@ -978,12 +980,14 @@ internal class DualDeckCrossfadePlayer(
 
         isSwappingDecks = true
         try {
-            // 1. 切换角色主权（DSP 遥测主权 + LoadControl 32MB 省电缓冲 + WakeLock / Noisy 仅归新主轨）
+            // 1. 切换角色主权（USB 路由槽主权 + DSP 遥测主权 + LoadControl 32MB 省电缓冲 + WakeLock / Noisy 仅归新主轨）
+            oldPrimary.isPrimaryDeckFlag.set(false)
             oldPrimary.masteringProcessor.isTelemetryPrimary = false
             oldPrimary.loadControl.isPrimaryRole = false
             runCatching { oldPrimary.exoPlayer.setWakeMode(C.WAKE_MODE_NONE) }
             runCatching { oldPrimary.exoPlayer.setHandleAudioBecomingNoisy(false) }
 
+            incoming.isPrimaryDeckFlag.set(true)
             incoming.masteringProcessor.isTelemetryPrimary = true
             incoming.masteringProcessor.notifyCurrentInputFormatIfKnown()
             incoming.loadControl.isPrimaryRole = true

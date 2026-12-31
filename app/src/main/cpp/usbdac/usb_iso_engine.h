@@ -4,9 +4,11 @@
 #include "uac_descriptor_parser.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -52,6 +54,11 @@ struct UsbStreamStats {
     bool asyncFeedbackActive = false;
     bool deviceFaulted = false;
     int32_t lastErrorCode = 0;
+    uint64_t urbSubmitted = 0;
+    uint64_t urbCompletedOk = 0;
+    uint64_t urbFailed = 0;
+    int32_t lastUrbErrno = 0;
+    uint64_t nonZeroPcmFrames = 0;
 };
 
 /**
@@ -81,7 +88,9 @@ private:
 /**
  * Pure C++17 Linux usbdevfs Isochronous Audio Engine for UAC1/UAC2 USB DACs.
  * - Zero third-party library dependencies (direct Linux <linux/usbdevice_fs.h> ioctls).
- * - High-priority real-time ISO worker thread (PRIO -16) with 8 pre-allocated URBs and async feedback.
+ * - Dynamic 32-40ms ISO URB pipeline with synchronous first-URB startup handshake (zero silent hang).
+ * - UAC2 firmware quirk handling (Comtrue 0x2fc6 / Savitech 0x262a 20ms ctl delay, CLOCK_VALID check,
+ *   multi-Feature-Unit unmute/unity, GET_CUR volume verification, optional implicit feedback IN endpoint).
  * - Immediate USBDEVFS_DISCARDURB on hot-unplug and USBDEVFS_CONNECT kernel driver restoration on close.
  */
 class UsbIsoEngine {
@@ -97,13 +106,20 @@ public:
      * Note: UsbIsoEngine does NOT close(fd); Kotlin UsbDeviceConnection.close() owns fd lifecycle.
      * isHighSpeedHint: -1 = auto, 0 = Full-Speed, 1 = High-Speed.
      */
-    int openDevice(int fd, const uint8_t* rawDescriptors, size_t descLength, int isHighSpeedHint);
+    int openDevice(
+        int fd,
+        const uint8_t* rawDescriptors,
+        size_t descLength,
+        int isHighSpeedHint,
+        int vendorId = 0,
+        int productId = 0
+    );
 
     UsbDeviceCapabilities getCapabilities() const;
 
     /**
-     * Configure DAC sample rate and alternate setting, allocating the lock-free ring buffer.
-     * Safe to call while an existing stream is active (smoothly stops & reconfigures).
+     * Configure DAC sample rate and alternate setting, allocating the lock-free ring buffer,
+     * and synchronously verify that the first ISO URB batch submits cleanly before returning OK.
      */
     UsbStreamConfigResult configureStream(uint32_t sampleRateHz, int inputEncoding, int inputChannels);
 
@@ -119,16 +135,16 @@ public:
     int writePcm(const uint8_t* inputData, size_t inputBytes);
 
     UsbStreamStats getStats() const;
+    std::string getDiagnosticsString() const;
 
     int setHardwareVolume(int32_t unit256Db);
     int setHardwareMute(bool muted);
+    void setSoftwareGain(float linearGain);
     int getLastError() const { return lastErrorCode_.load(std::memory_order_acquire); }
 
     void closeDevice();
 
 private:
-    static constexpr int kNumOutUrbs = 8;
-    static constexpr int kPacketsPerUrb = 8;
     static constexpr int kNumFbUrbs = 2;
 
     int controlTransfer(
@@ -141,14 +157,21 @@ private:
         uint32_t timeoutMs = 400
     );
 
+    void ctlDelay() const;
     bool detectBusHighSpeed(int hint);
     void probeSampleRates();
     void probeVolumeCapabilities();
     bool detachAndClaimInterface(uint8_t intfNum);
     void releaseAndReattachInterfaces();
     bool setInterfaceAlt(uint8_t intfNum, uint8_t altSetting);
+    bool ensureUac2ClockSelectorLocked();
+    int checkUac2ClockValidLocked();
     bool setUac2ClockSampleRate(uint32_t sampleRateHz);
+    bool verifyUac2ClockSampleRateLocked(uint32_t expectedRateHz);
     bool setUac1EndpointSampleRate(uint8_t epAddress, uint32_t sampleRateHz);
+    void unmuteAndInitAllFeatureUnitsLocked(bool reapplyPrimaryVolume);
+    int applyPrimaryFeatureUnitVolumeLocked(int32_t unit256Db);
+    int applyPrimaryFeatureUnitMuteLocked(bool muted);
 
     void stopWorkerThreadLocked();
     void isoWorkerLoop();
@@ -157,6 +180,9 @@ private:
     int fd_ = -1;
     bool isOpen_ = false;
     bool isHighSpeed_ = true;
+    int vendorId_ = 0;
+    int productId_ = 0;
+    int ctlMsgDelayMs_ = 2;
 
     UacParsedDevice parsed_;
     UsbDeviceCapabilities caps_;
@@ -170,13 +196,33 @@ private:
     mutable std::shared_mutex streamBufferMutex_;
     std::atomic<bool> streamConfigured_{false};
     UacAltSetting activeAlt_{};
+    bool activeImplicitFbEnabled_ = false;
+    UacInAltSetting activeImplicitFbAlt_{};
+    IsoUrbPipelineConfig activeUrbConfig_{};
     uint32_t activeSampleRateHz_ = 0;
     int activeInputEncoding_ = kEncPcm16;
     int activeInputChannels_ = 2;
     uint32_t activeDacFrameBytes_ = 4;
     uint32_t activeInputFrameBytes_ = 4;
 
+    // Diagnostics state guarded by ctrlMutex_ or atomics
+    int clockValidState_ = -1; // -1=unsupported/unknown, 0=invalid, 1=valid
+    uint32_t clockReadbackHz_ = 0;
+    int32_t lastVolReadbackUnit256Db_ = 0;
+    bool lastVolReadbackOk_ = false;
+    bool lastMutedState_ = false;
+    int32_t desiredVolumeUnit256Db_ = 0;
+    bool hasDesiredVolume_ = false;
+    bool configuredViaAltFirst_ = false;
+
     SpscAudioRingBuffer ringBuffer_;
+
+    // Worker startup synchronization (first URB submit verification)
+    std::mutex startMutex_;
+    std::condition_variable startCv_;
+    bool startReady_ = false;
+    int initialSubmittedUrbs_ = 0;
+    int initialSubmitErrno_ = 0;
 
     // Worker thread & real-time atomics
     std::thread workerThread_;
@@ -190,8 +236,15 @@ private:
     std::atomic<uint64_t> framesSubmitted_{0};
     std::atomic<uint64_t> framesCompleted_{0};
     std::atomic<uint64_t> underrunCount_{0};
+    std::atomic<uint64_t> urbSubmitted_{0};
+    std::atomic<uint64_t> urbCompletedOk_{0};
+    std::atomic<uint64_t> urbFailed_{0};
+    std::atomic<int32_t> lastUrbErrno_{0};
+    std::atomic<uint64_t> fbPacketsOk_{0};
+    std::atomic<uint64_t> nonZeroPcmFrames_{0};
     std::atomic<uint32_t> fadeOutRemainingFrames_{0};
     std::atomic<uint32_t> fadeOutTotalFrames_{0};
+    std::atomic<float> softwareVolumeGain_{1.0f};
 
     // Scratch packing buffer owned exclusively by producer (AudioSink thread)
     std::vector<uint8_t> packScratch_;

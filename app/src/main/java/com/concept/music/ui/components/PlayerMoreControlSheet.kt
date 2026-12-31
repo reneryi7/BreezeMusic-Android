@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,10 +34,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.concept.music.data.kugou.AccompanySourceType
 import com.concept.music.data.model.Song
 import com.concept.music.ui.theme.ConceptAnimatedOverlaySheet
 import com.concept.music.ui.theme.ConceptCyanAccent
+import com.concept.music.ui.theme.ConceptMintAccent
 import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.ConceptSmoothCollapsible
 import com.concept.music.ui.theme.CoverColorRoles
 import com.concept.music.ui.theme.VipGold
 import com.concept.music.ui.theme.conceptElevatedSurfaceColor
@@ -50,6 +54,7 @@ import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Immutable
 internal data class PlayerMoreControlSheetPalette(
@@ -139,6 +144,9 @@ internal fun PlayerMoreControlSheet(
     currentQualityLabel: String,
     climaxModeEnabled: Boolean,
     accompanyModeEnabled: Boolean,
+    accompanySourceType: AccompanySourceType = AccompanySourceType.NONE,
+    realtimeVocalSuppressionEnabled: Boolean = false,
+    realtimeVocalRetentionRatio: Float = 0.0f,
     playbackSpeed: Float,
     playbackPitch: Float = 1.0f,
     sleepTimerRemainingSec: Long,
@@ -151,6 +159,8 @@ internal fun PlayerMoreControlSheet(
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
     onToggleClimaxMode: () -> Unit,
     onToggleAccompanyMode: () -> Unit,
+    onToggleRealtimeVocalSuppression: () -> Unit = {},
+    onSetRealtimeVocalRetentionRatio: (Float) -> Unit = {},
     onOpenSpeedPitch: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenQualitySelect: () -> Unit,
@@ -158,11 +168,14 @@ internal fun PlayerMoreControlSheet(
     onOpenArtist: () -> Unit = {},
     onOpenAlbum: () -> Unit = {},
     onDownloadSong: () -> Unit = {},
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
+    externalScrimManaged: Boolean = false,
+    onExternalScrimDragDecayChanged: ((Float) -> Unit)? = null,
+    onPrepareHandoff: ((keepSharedScrim: Boolean) -> Unit)? = null
 ) {
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
-    var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val isDark = isConceptDarkTheme()
     val sheetBg = conceptSheetContainerColor()
@@ -222,18 +235,17 @@ internal fun PlayerMoreControlSheet(
     }
 
     ConceptAnimatedOverlaySheet(
-        onDismiss = {
-            onDismiss()
-            pendingAfterDismiss?.invoke()
-            pendingAfterDismiss = null
-        },
+        onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = isLandscape,
         scrimAlpha = if (isDark) 0.56f else 0.52f,
-        zIndex = 88f
+        zIndex = 88f,
+        externalScrimManaged = externalScrimManaged,
+        onExternalScrimDragDecayChanged = onExternalScrimDragDecayChanged
     ) {
-        val dismissThen: (() -> Unit) -> Unit = { actionAfterHide ->
-            pendingAfterDismiss = actionAfterHide
-            requestDismiss()
+        val dismissThen: (keepSharedScrim: Boolean, actionAfterHide: () -> Unit) -> Unit = { keepSharedScrim, actionAfterHide ->
+            onPrepareHandoff?.invoke(keepSharedScrim)
+            requestFastHandoffDismiss(actionAfterHide)
         }
 
         Box(
@@ -254,7 +266,8 @@ internal fun PlayerMoreControlSheet(
                 .conceptSoftPopupShadow(
                     cornerRadius = if (isLandscape) 26.dp else 28.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .drawBehind {
@@ -288,6 +301,9 @@ internal fun PlayerMoreControlSheet(
                 currentQualityLabel = currentQualityLabel,
                 climaxModeEnabled = climaxModeEnabled,
                 accompanyModeEnabled = accompanyModeEnabled,
+                accompanySourceType = accompanySourceType,
+                realtimeVocalSuppressionEnabled = realtimeVocalSuppressionEnabled,
+                realtimeVocalRetentionRatio = realtimeVocalRetentionRatio,
                 playbackSpeed = playbackSpeed,
                 playbackPitch = playbackPitch,
                 sleepTimerRemainingSec = sleepTimerRemainingSec,
@@ -303,6 +319,8 @@ internal fun PlayerMoreControlSheet(
                 onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
                 onToggleClimaxMode = onToggleClimaxMode,
                 onToggleAccompanyMode = onToggleAccompanyMode,
+                onToggleRealtimeVocalSuppression = onToggleRealtimeVocalSuppression,
+                onSetRealtimeVocalRetentionRatio = onSetRealtimeVocalRetentionRatio,
                 onOpenSpeedPitch = onOpenSpeedPitch,
                 onOpenSleepTimer = onOpenSleepTimer,
                 onOpenQualitySelect = onOpenQualitySelect,
@@ -330,6 +348,9 @@ private fun PlayerMoreControlSheetBody(
     currentQualityLabel: String,
     climaxModeEnabled: Boolean,
     accompanyModeEnabled: Boolean,
+    accompanySourceType: AccompanySourceType,
+    realtimeVocalSuppressionEnabled: Boolean,
+    realtimeVocalRetentionRatio: Float,
     playbackSpeed: Float,
     playbackPitch: Float,
     sleepTimerRemainingSec: Long,
@@ -339,12 +360,14 @@ private fun PlayerMoreControlSheetBody(
     targetPrimaryRoles: CoverColorRoles,
     targetPanelPalette: PlayerMoreControlSheetPalette,
     sheetVerticalDragGestureModifier: Modifier,
-    dismissThen: (() -> Unit) -> Unit,
+    dismissThen: (keepSharedScrim: Boolean, actionAfterHide: () -> Unit) -> Unit,
     onSelectCoverStyle: (CoverStyle) -> Unit,
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
     onToggleClimaxMode: () -> Unit,
     onToggleAccompanyMode: () -> Unit,
+    onToggleRealtimeVocalSuppression: () -> Unit,
+    onSetRealtimeVocalRetentionRatio: (Float) -> Unit,
     onOpenSpeedPitch: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenQualitySelect: () -> Unit,
@@ -480,7 +503,7 @@ private fun PlayerMoreControlSheetBody(
                                 modifier = Modifier
                                     .softCardClickable(
                                         shape = RoundedCornerShape(10.dp),
-                                        onClick = { dismissThen(onOpenSongDetail) }
+                                        onClick = { dismissThen(true, onOpenSongDetail) }
                                     )
                             ) {
                                 Row(
@@ -505,6 +528,7 @@ private fun PlayerMoreControlSheetBody(
                         }
 
                         // 歌手主页 & 专辑详情 双快捷入口卡片
+                        val moreArtistList = remember(song.artist) { parseSongArtistNames(song.artist) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -516,7 +540,7 @@ private fun PlayerMoreControlSheetBody(
                                     .weight(1f)
                                     .softCardClickable(
                                         shape = RoundedCornerShape(14.dp),
-                                        onClick = { dismissThen(onOpenArtist) }
+                                        onClick = { dismissThen(moreArtistList.size >= 2, onOpenArtist) }
                                     )
                             ) {
                                 Row(
@@ -540,7 +564,6 @@ private fun PlayerMoreControlSheetBody(
                                         }
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    val moreArtistList = remember(song.artist) { parseSongArtistNames(song.artist) }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = if (isEn) {
@@ -577,7 +600,7 @@ private fun PlayerMoreControlSheetBody(
                                     .weight(1f)
                                     .softCardClickable(
                                         shape = RoundedCornerShape(14.dp),
-                                        onClick = { dismissThen(onOpenAlbum) }
+                                        onClick = { dismissThen(false, onOpenAlbum) }
                                     )
                             ) {
                                 Row(
@@ -629,7 +652,7 @@ private fun PlayerMoreControlSheetBody(
                     }
                 }
 
-                // 2. 播放控制与声学工具矩阵（置顶高频操作）
+                // 2. 播放控制与声学工具矩阵（置顶高频操作；云端官方 KTV 伴奏与端侧实时消原音双独立手动开关）
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = if (isEn) "Playback & Audio" else "声学与播放工具",
@@ -637,33 +660,26 @@ private fun PlayerMoreControlSheetBody(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
+
+                    // Row 1: 双独立伴奏引擎开关（云端官方三层 KTV 伴奏 vs 端侧 64-bit STFT 实时消原音）
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BentoControlTile(
-                            icon = Icons.Rounded.Whatshot,
-                            title = if (isEn) "Chorus" else "副歌速刷",
-                            subtitle = if (isEn) {
-                                if (climaxModeEnabled) "On" else "30s Preview"
-                            } else {
-                                if (climaxModeEnabled) "高潮连播中" else "30秒精华"
-                            },
-                            active = climaxModeEnabled,
-                            activeColor = VipGold,
-                            inactiveBg = tileBg,
-                            inactiveIconTint = palette.inactiveTileIconTint,
-                            onClick = onToggleClimaxMode,
-                            modifier = Modifier.weight(1f)
-                        )
+                        val cloudAccSubtitle = if (accompanyModeEnabled) {
+                            when (accompanySourceType) {
+                                AccompanySourceType.MAGIC_MULTITRACK -> if (isEn) "AI Multi-Track" else "AI 多轨伴奏"
+                                AccompanySourceType.OFFICIAL_CATALOG -> if (isEn) "Official Inst." else "官方高品伴奏"
+                                AccompanySourceType.KTV_SING_POOL -> if (isEn) "KTV Studio" else "KTV 原版伴奏"
+                                AccompanySourceType.NONE -> if (isEn) "Active" else "云端伴奏中"
+                            }
+                        } else {
+                            if (isEn) "Cloud Official" else "云端官方伴奏"
+                        }
                         BentoControlTile(
                             icon = Icons.Rounded.Mic,
-                            title = if (isEn) "Vocal Off" else "KTV 伴奏",
-                            subtitle = if (isEn) {
-                                if (accompanyModeEnabled) "On" else "Off"
-                            } else {
-                                if (accompanyModeEnabled) "伴奏模式中" else "切换纯伴奏"
-                            },
+                            title = if (isEn) "KTV Inst." else "KTV 伴奏",
+                            subtitle = cloudAccSubtitle,
                             active = accompanyModeEnabled,
                             activeColor = accentColor,
                             resolvedRoles = roles,
@@ -672,6 +688,86 @@ private fun PlayerMoreControlSheetBody(
                             onClick = onToggleAccompanyMode,
                             modifier = Modifier.weight(1f)
                         )
+                        val retentionPct = (realtimeVocalRetentionRatio.coerceIn(0f, 0.5f) * 100f).roundToInt()
+                        val realtimeSubtitle = if (realtimeVocalSuppressionEnabled) {
+                            if (retentionPct <= 1) {
+                                if (isEn) "Pure Inst." else "纯伴奏 · 0%人声"
+                            } else {
+                                if (isEn) "Vocal $retentionPct%" else "保留 $retentionPct% 导唱"
+                            }
+                        } else {
+                            if (isEn) "On-Device DSP" else "端侧消音 · 本地可用"
+                        }
+                        BentoControlTile(
+                            icon = Icons.Rounded.GraphicEq,
+                            title = if (isEn) "Vocal Reduce" else "实时消原音",
+                            subtitle = realtimeSubtitle,
+                            active = realtimeVocalSuppressionEnabled,
+                            activeColor = ConceptMintAccent,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
+                            onClick = onToggleRealtimeVocalSuppression,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 实时消原音开启时平滑展开紧凑「原唱人声保留」滑块（0% 纯伴奏 ~ 50% 轻导唱）
+                    ConceptSmoothCollapsible(
+                        expanded = realtimeVocalSuppressionEnabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = tileBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Original Vocal Guide" else "原唱人声保留",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = textPrimary
+                                    )
+                                    val pct = (realtimeVocalRetentionRatio.coerceIn(0f, 0.5f) * 100f).roundToInt()
+                                    Text(
+                                        text = if (pct == 0) {
+                                            if (isEn) "0% · Pure" else "0% · 纯伴奏"
+                                        } else "$pct%",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = ConceptMintAccent,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                                Slider(
+                                    value = realtimeVocalRetentionRatio.coerceIn(0f, 0.5f),
+                                    onValueChange = onSetRealtimeVocalRetentionRatio,
+                                    valueRange = 0f..0.5f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = ConceptMintAccent,
+                                        activeTrackColor = ConceptMintAccent
+                                    ),
+                                    modifier = Modifier.height(30.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: 高频播放设置弹窗三联
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         val displayQualityLabel = if (isEn) {
                             when {
                                 currentQualityLabel.contains("Hi-Res", ignoreCase = true) -> "Hi-Res"
@@ -690,15 +786,9 @@ private fun PlayerMoreControlSheetBody(
                             resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
-                            onClick = { dismissThen(onOpenQualitySelect) },
+                            onClick = { dismissThen(true, onOpenQualitySelect) },
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
                         val speedPitchActive = abs(playbackSpeed - 1.0f) > 0.01f || abs(playbackPitch - 1.0f) > 0.01f
                         val speedPitchSubtitle = if (isEn) {
                             when {
@@ -726,7 +816,7 @@ private fun PlayerMoreControlSheetBody(
                             resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
-                            onClick = { dismissThen(onOpenSpeedPitch) },
+                            onClick = { dismissThen(true, onOpenSpeedPitch) },
                             modifier = Modifier.weight(1f)
                         )
                         val sleepActive = sleepTimerRemainingSec > 0L || sleepPendingStopAtTrackEnd
@@ -744,10 +834,32 @@ private fun PlayerMoreControlSheetBody(
                             resolvedRoles = roles,
                             inactiveBg = tileBg,
                             inactiveIconTint = palette.inactiveTileIconTint,
-                            onClick = { dismissThen(onOpenSleepTimer) },
+                            onClick = { dismissThen(true, onOpenSleepTimer) },
                             modifier = Modifier.weight(1f)
                         )
-                        val permState by com.concept.music.service.AppPermissionManager.state.collectAsState()
+                    }
+
+                    // Row 3: 副歌速刷 + 下载歌曲
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BentoControlTile(
+                            icon = Icons.Rounded.Whatshot,
+                            title = if (isEn) "Chorus" else "副歌速刷",
+                            subtitle = if (isEn) {
+                                if (climaxModeEnabled) "On" else "30s Preview"
+                            } else {
+                                if (climaxModeEnabled) "高潮连播中" else "30秒精华"
+                            },
+                            active = climaxModeEnabled,
+                            activeColor = VipGold,
+                            inactiveBg = tileBg,
+                            inactiveIconTint = palette.inactiveTileIconTint,
+                            onClick = onToggleClimaxMode,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val permState by com.concept.music.service.AppPermissionManager.state.collectAsStateWithLifecycle()
                         if (permState.musicDownloadEnabled) {
                             BentoControlTile(
                                 icon = Icons.Rounded.Download,
@@ -758,7 +870,7 @@ private fun PlayerMoreControlSheetBody(
                                 resolvedRoles = roles,
                                 inactiveBg = tileBg,
                                 inactiveIconTint = palette.inactiveTileIconTint,
-                                onClick = { dismissThen(onDownloadSong) },
+                                onClick = { dismissThen(true, onDownloadSong) },
                                 modifier = Modifier.weight(1f)
                             )
                         }

@@ -264,11 +264,17 @@ object AudioCacheManager {
     /**
      * 构造唯一且隔离试听片段与完整正片的业务音频缓存 Key，彻底杜绝 trackercdn 路由同名导致的串歌与试听锁死
      */
-    fun buildCacheKey(hash: String, qualityApiValue: String, isFreePart: Boolean = false): String {
+    fun buildCacheKey(
+        hash: String,
+        qualityApiValue: String,
+        isFreePart: Boolean = false,
+        isAccompaniment: Boolean = false
+    ): String {
         val safeHash = hash.trim().uppercase().ifBlank { "UNKNOWN" }
         val safeQuality = qualityApiValue.trim().lowercase().ifBlank { "128" }
         val streamScope = if (isFreePart) "trial" else "full"
-        return "kg_v2_${safeHash}_${safeQuality}_$streamScope"
+        val accSuffix = if (isAccompaniment) "_acc" else ""
+        return "kg_v2_${safeHash}_${safeQuality}_${streamScope}$accSuffix"
     }
 
     /**

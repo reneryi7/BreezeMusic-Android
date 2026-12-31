@@ -499,7 +499,11 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
             val badgeLabel = when {
                 isUserSpaceHardware -> {
                     val uac = usbState.uacVersionLabel.replace(" ", "").ifBlank { "UAC" }
-                    if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+                    if (!usbState.isHardwareStreamActive) {
+                        if (isEn) "USB Ready · $uac" else "硬件已接管 · 待播切钟"
+                    } else {
+                        if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+                    }
                 }
                 isApi34BitPerfect -> if (isEn) "System Bit-Perfect" else "系统 Bit-Perfect"
                 needsUsbAuth -> {
@@ -699,8 +703,8 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                     }
                 }
 
-                // 硬件音量控制与 0 dB 满幅直出锁定（默认关闭，开启弹窗二次确认防炸耳）
-                if (isUserSpaceHardware && usbState.hardwareVolumeSupported) {
+                // 音量控制与兼容模式（硬件音量 / 0 dB+软件高精调音 / 0 dB 满幅锁定）
+                if (isUserSpaceHardware && (usbState.hardwareVolumeSupported || usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL)) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -708,7 +712,11 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isEn) "DAC Hardware Volume" else "DAC 硬件音量",
+                            text = if (usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL) {
+                                if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
+                            } else {
+                                if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
+                            },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         val pctText = "${(usbState.hardwareVolumePercent * 100f).roundToInt()}%"
@@ -740,23 +748,20 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
-                SettingToggleRow(
-                    title = if (isEn) "0 dB Full-Scale Output Lock" else "0 dB 满幅直出锁定（台放专用）",
-                    subtitle = if (isEn) {
-                        "Default off; locks DAC gain to 0 dB with safety confirmation to protect IEMs"
-                    } else {
-                        "默认关闭以防高敏耳塞炸耳；开启后锁定 DAC 硬件最大电平，仅建议外接带物理旋钮台放使用"
-                    },
-                    checked = usbState.volumeFixedFullScale,
-                    onCheckedChange = { enable ->
-                        if (enable) {
+                com.concept.music.ui.components.UsbHardwareVolumeModeSelector(
+                    currentMode = usbState.hardwareVolumeMode,
+                    isEn = isEn,
+                    onSelectMode = { nextMode ->
+                        if (nextMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_LOCK) {
                             showFullScaleConfirmDialog = true
                         } else {
-                            com.concept.music.service.UsbExclusiveAudioManager.setVolumeFixedFullScale(context, false)
+                            com.concept.music.service.UsbExclusiveAudioManager.setHardwareVolumeMode(context, nextMode)
                         }
-                    },
-                    thumbColor = ConceptAmberAccent
+                    }
                 )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                com.concept.music.ui.components.UsbDiagnosticsCollapsibleCard(isEn = isEn)
             }
 
             if (showFullScaleConfirmDialog) {

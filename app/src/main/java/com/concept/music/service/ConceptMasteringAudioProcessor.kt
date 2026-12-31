@@ -67,6 +67,9 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
     internal var activeConvolverIrId: String = ""
     internal var cachedIrsWetMix: Double = 0.85
 
+    // 端侧 64-bit STFT 频域自适应人声抑制引擎（仅在用户手动开启「实时消原音」时惰性分配 <64KB，关闭即释放归零）
+    internal var vocalSuppressor: com.concept.music.service.dsp.StftVocalSuppressionProcessor? = null
+
     internal var lastConfigVersion: Long = -1L
     internal var lastConfiguredSampleRate: Int = -1
 
@@ -276,6 +279,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         carDriverItdBufferL.fill(0f)
         stereoReverb.resetAll()
         fftConvolver?.resetState()
+        vocalSuppressor?.resetState()
         hasProcessedFramesSinceFlush = false
         lastPipelineMode = PIPELINE_NONE
         currentWetMix = 0.0
@@ -391,6 +395,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         onFlush()
         fftConvolver?.release()
         fftConvolver = null
+        vocalSuppressor?.release()
+        vocalSuppressor = null
         hasActiveConvolver = false
         lastIrsAssetVersion = -1L
         lastConfigVersion = -1L
@@ -606,6 +612,10 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 AudioEffectManager.currentConvolverFdlCapacityBins = 0
             }
         }
+        if (vocalSuppressor != null) {
+            vocalSuppressor?.release()
+            vocalSuppressor = null
+        }
         cachedAntiClipForXfade = false
         cachedCarRightGainForXfade = 1.0f
         cachedPhaseStepForXfade = 0.0
@@ -638,7 +648,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val carCabinActive = !usbHardwareBypass && carOverlay.active && !state.isAbBypassActive
         val eqLoudnessComp = !usbHardwareBypass && state.equalLoudnessCompensation && !state.isAbBypassActive
         val volNorm = !usbHardwareBypass && state.volumeNormalizationEnabled && !state.isAbBypassActive
-        val antiClip = !usbHardwareBypass && state.antiClippingEnabled && (dspActive || carCabinActive || eqLoudnessComp || volNorm)
+        val vocalSuppEnabled = !usbHardwareBypass && AudioEffectManager.realtimeVocalSuppressionEnabled && channels == 2
+        val vocalSuppFadingOut = !vocalSuppEnabled && vocalSuppressor != null && (vocalSuppressor?.currentWetMix() ?: 0.0) > 1e-6
+        val vocalSuppActive = vocalSuppEnabled || vocalSuppFadingOut
+        val vocalRetention = AudioEffectManager.realtimeVocalRetentionRatio
+        val antiClip = !usbHardwareBypass && state.antiClippingEnabled && (dspActive || carCabinActive || eqLoudnessComp || volNorm || vocalSuppActive)
         val focusDuckGain = PlaybackService.audioFocusDuckGain.let { if (it.isFinite()) it.coerceIn(0.15f, 1.0f) else 1.0f }
 
         val carInterconnect = CarSessionManager.state.value
@@ -651,8 +665,8 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
         val xfadeFrames = ((sampleRate.toLong() * PIPELINE_XFADE_MS) / 1000L).toInt().coerceAtLeast(1)
         val xfadeStep = 1.0 / xfadeFrames.toDouble()
 
-        val wantBypass = abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !volNorm && duckEnvelopeSettled
-        val wantFastVolNorm = !wantBypass && volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && duckEnvelopeSettled
+        val wantBypass = abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !volNorm && !vocalSuppActive && duckEnvelopeSettled
+        val wantFastVolNorm = !wantBypass && volNorm && abs(balance) < 0.01f && !dspActive && !carCabinActive && !eqLoudnessComp && !vocalSuppActive && duckEnvelopeSettled
 
         // 若此前正处于完整母带管线且现在切向纯直通/响度快路径，先在 64ms 内将湿声平滑淡出至干声，消除热切换咔哒/爆音
         val fadingOutFromFullDsp = (wantBypass || wantFastVolNorm) && hasProcessedFramesSinceFlush && lastPipelineMode == PIPELINE_FULL_DSP && currentWetMix > 1e-6
@@ -1016,7 +1030,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                     // 仅在退出卷积核时走管线 64ms 平滑过渡；进入/切换卷积核由卷积器自带的 512 帧相位对齐湿声斜坡完成，彻底消除 0 帧 vs 512 帧梳状滤波
                     (convolverToggled && nextConvolverSig.isEmpty())
                 )
-            if (modeEnteredFullDsp && !hasActiveConvolver) {
+            if (modeEnteredFullDsp && !hasActiveConvolver && !vocalSuppActive) {
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
@@ -1025,7 +1039,7 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
                 currentWetMix = 0.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = xfadeStep
-            } else if (prevMode == PIPELINE_NONE || (modeEnteredFullDsp && hasActiveConvolver)) {
+            } else if (prevMode == PIPELINE_NONE || (modeEnteredFullDsp && (hasActiveConvolver || vocalSuppActive))) {
                 currentWetMix = 1.0
                 targetWetMix = 1.0
                 wetMixStepPerFrame = 0.0
@@ -1195,6 +1209,23 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
             if (hasNavDuckFilter) {
                 navSpectralDuckFilter.processBlockStereo(bL, bR, n)
+            }
+
+            // 2.2 端侧 64-bit STFT 频域自适应实时消原音（内部自带 768 帧相位对齐干声延时与 64ms 干湿斜坡，0 爆音、0 梳状滤波）
+            if (vocalSuppActive) {
+                val proc = vocalSuppressor ?: com.concept.music.service.dsp.StftVocalSuppressionProcessor().also {
+                    vocalSuppressor = it
+                }
+                val targetVsWet = if (vocalSuppEnabled && !fadingOutFromFullDsp) 1.0 else 0.0
+                proc.processBlockStereo(
+                    bL = bL,
+                    bR = bR,
+                    frameCount = n,
+                    sampleRateHz = sampleRate,
+                    vocalRetentionRatio = vocalRetention,
+                    targetWetMix = targetVsWet,
+                    wetRampStepPerFrame = xfadeStep
+                )
             }
 
             if (dspPipelineEnabled) {
@@ -1408,6 +1439,11 @@ class ConceptMasteringAudioProcessor : BaseAudioProcessor() {
 
             // 9. 外提 encoding/channels 分发批量量化写回输出缓冲
             writeBlockNormalized(out, encoding, channels, bL, bR, n)
+        }
+
+        if (!vocalSuppEnabled && vocalSuppressor != null && (vocalSuppressor?.currentWetMix() ?: 0.0) <= 1e-6) {
+            vocalSuppressor?.release()
+            vocalSuppressor = null
         }
 
         if (fadingOutFromFullDsp && currentWetMix <= 1e-6) {

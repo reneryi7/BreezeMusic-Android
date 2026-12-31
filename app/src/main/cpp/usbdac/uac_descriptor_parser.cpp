@@ -26,8 +26,12 @@ constexpr uint8_t kAcOutputTerminal = 0x03;
 constexpr uint8_t kAcMixerUnit = 0x04;
 constexpr uint8_t kAcSelectorUnit = 0x05;
 constexpr uint8_t kAcFeatureUnit = 0x06;
+constexpr uint8_t kAcEffectUnit = 0x07;      // UAC2 Effect Unit / UAC1 Processing Unit
+constexpr uint8_t kAcProcessingUnit = 0x08;  // UAC2 Processing Unit / UAC1 Extension Unit
+constexpr uint8_t kAcExtensionUnit = 0x09;   // UAC2 Extension Unit
 constexpr uint8_t kAcClockSource = 0x0A;
 constexpr uint8_t kAcClockSelector = 0x0B;
+constexpr uint8_t kAcClockMultiplier = 0x0C;
 
 // Class-specific AS subtypes
 constexpr uint8_t kAsGeneral = 0x01;
@@ -83,15 +87,6 @@ struct AcRoutingUnitInfo {
     std::vector<uint8_t> sourceIds;
 };
 
-struct AcFeatureUnitInfo {
-    uint8_t id = 0;
-    uint8_t sourceId = 0;
-    bool hasMasterVolume = false;
-    bool hasChannelVolume = false;
-    bool hasMasterMute = false;
-    bool hasChannelMute = false;
-};
-
 struct AcClockSourceInfo {
     uint8_t id = 0;
     uint8_t attributes = 0;
@@ -104,49 +99,74 @@ struct AcClockSelectorInfo {
     std::vector<uint8_t> pinSourceIds;
 };
 
+struct AcClockMultiplierInfo {
+    uint8_t id = 0;
+    uint8_t sourceId = 0;
+};
+
 struct ConfigParseState {
     uint8_t configValue = 1;
     bool hasAc = false;
     int uacVersion = 0;
     uint8_t acInterface = 0;
     bool indicatesHighSpeed = false;
+    bool indicatesFullSpeed = false;
 
     std::vector<AcInputTerminalInfo> inputTerminals;
     std::vector<AcOutputTerminalInfo> outputTerminals;
     std::vector<AcRoutingUnitInfo> routingUnits;
-    std::vector<AcFeatureUnitInfo> featureUnits;
+    std::vector<UacFeatureUnitSummary> featureUnits;
     std::vector<AcClockSourceInfo> clockSources;
     std::vector<AcClockSelectorInfo> clockSelectors;
+    std::vector<AcClockMultiplierInfo> clockMultipliers;
     std::vector<UacAltSetting> outAltSettings;
+    std::vector<UacInAltSetting> inAltSettings;
 
     // Pending AS alt-setting state
-    bool inAsOutCandidate = false;
+    bool inAsCandidate = false;
     bool pendingIsPcm = false;
     UacAltSetting pendingAlt{};
+    UacInAltSetting pendingInAlt{};
     uint8_t pendingSynchAddress = 0;
 
     void flushPendingAlt() {
-        if (inAsOutCandidate &&
+        if (inAsCandidate &&
             pendingIsPcm &&
             pendingAlt.altSetting > 0 &&
-            pendingAlt.epOutAddress != 0 &&
             pendingAlt.channels >= 1 &&
             pendingAlt.channels <= 8 &&
             (pendingAlt.subslotSize == 2 || pendingAlt.subslotSize == 3 || pendingAlt.subslotSize == 4)) {
-            if (pendingAlt.bitResolution == 0 || pendingAlt.bitResolution > pendingAlt.subslotSize * 8) {
-                pendingAlt.bitResolution = static_cast<uint8_t>(pendingAlt.subslotSize * 8);
+            uint8_t effBits = pendingAlt.bitResolution;
+            if (effBits == 0 || effBits > pendingAlt.subslotSize * 8) {
+                effBits = static_cast<uint8_t>(pendingAlt.subslotSize * 8);
             }
-            if (pendingAlt.epOutInterval == 0) {
-                pendingAlt.epOutInterval = 1;
+            if (pendingAlt.epOutAddress != 0) {
+                pendingAlt.bitResolution = effBits;
+                if (pendingAlt.epOutInterval == 0) {
+                    pendingAlt.epOutInterval = 1;
+                }
+                if (pendingAlt.epFeedbackMaxPacket == 4) {
+                    indicatesHighSpeed = true;
+                } else if (pendingAlt.epFeedbackMaxPacket == 3) {
+                    indicatesFullSpeed = true;
+                }
+                outAltSettings.push_back(pendingAlt);
+            } else if (pendingInAlt.epInAddress != 0 && pendingInAlt.epInMaxPacket > 8) {
+                pendingInAlt.interfaceNum = pendingAlt.interfaceNum;
+                pendingInAlt.altSetting = pendingAlt.altSetting;
+                pendingInAlt.channels = pendingAlt.channels;
+                pendingInAlt.subslotSize = pendingAlt.subslotSize;
+                pendingInAlt.bitResolution = effBits;
+                if (pendingInAlt.epInInterval == 0) {
+                    pendingInAlt.epInInterval = 1;
+                }
+                inAltSettings.push_back(pendingInAlt);
             }
-            if (pendingAlt.epFeedbackMaxPacket == 4) {
-                indicatesHighSpeed = true;
-            }
-            outAltSettings.push_back(pendingAlt);
         }
-        inAsOutCandidate = false;
+        inAsCandidate = false;
         pendingIsPcm = false;
         pendingAlt = UacAltSetting{};
+        pendingInAlt = UacInAltSetting{};
         pendingSynchAddress = 0;
     }
 
@@ -157,7 +177,9 @@ struct ConfigParseState {
         out.configValue = configValue;
         out.acInterface = acInterface;
         out.descriptorIndicatesHighSpeed = indicatesHighSpeed;
+        out.descriptorIndicatesFullSpeed = !indicatesHighSpeed && indicatesFullSpeed;
         out.outAltSettings = std::move(outAltSettings);
+        out.inAltSettings = std::move(inAltSettings);
 
         if (!out.isValid()) {
             return out;
@@ -178,14 +200,13 @@ struct ConfigParseState {
             }
         }
 
-        // Walk backward from each non-USB Output Terminal to find Feature Units on playback path
-        auto findFeatureOnPath = [&](uint8_t startEntity, AcFeatureUnitInfo& foundFu) -> bool {
+        // Collect ALL Feature Units sitting on any playback path from Output Terminal -> USB Input Terminal
+        auto collectFeaturesOnPath = [&](uint8_t startEntity, std::vector<UacFeatureUnitSummary>& foundFus) -> bool {
             std::vector<uint8_t> stack;
             std::unordered_set<uint8_t> visited;
+            std::vector<UacFeatureUnitSummary> pathFus;
             stack.push_back(startEntity);
             bool reachedUsbIn = false;
-            bool hasCandidateFu = false;
-            AcFeatureUnitInfo bestFu{};
 
             while (!stack.empty()) {
                 uint8_t cur = stack.back();
@@ -200,10 +221,7 @@ struct ConfigParseState {
                 bool matched = false;
                 for (const auto& fu : featureUnits) {
                     if (fu.id == cur) {
-                        if (!hasCandidateFu && (fu.hasMasterVolume || fu.hasChannelVolume || fu.hasMasterMute || fu.hasChannelMute)) {
-                            bestFu = fu;
-                            hasCandidateFu = true;
-                        }
+                        pathFus.push_back(fu);
                         stack.push_back(fu.sourceId);
                         matched = true;
                         break;
@@ -221,59 +239,115 @@ struct ConfigParseState {
                 }
             }
 
-            if (reachedUsbIn && hasCandidateFu) {
-                foundFu = bestFu;
+            if (reachedUsbIn && !pathFus.empty()) {
+                for (const auto& fu : pathFus) {
+                    bool dup = false;
+                    for (const auto& existing : foundFus) {
+                        if (existing.id == fu.id) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        foundFus.push_back(fu);
+                    }
+                }
                 return true;
             }
             return false;
         };
 
-        AcFeatureUnitInfo chosenFu{};
-        bool fuFound = false;
+        std::vector<UacFeatureUnitSummary> playbackFus;
         for (const auto& ot : outputTerminals) {
             if (ot.terminalType == kTerminalUsbStreaming) continue;
-            if (findFeatureOnPath(ot.sourceId, chosenFu)) {
-                fuFound = true;
+            collectFeaturesOnPath(ot.sourceId, playbackFus);
+        }
+        if (playbackFus.empty()) {
+            // Fallback: pick Feature Units directly fed by a playback USB Input Terminal
+            for (const auto& fu : featureUnits) {
+                if (playbackInputTerminals.count(fu.sourceId) > 0) {
+                    playbackFus.push_back(fu);
+                }
+            }
+        }
+        out.playbackFeatureUnits = playbackFus;
+
+        // Choose primary controllable Feature Unit (prefer one with volume control, else mute control)
+        const UacFeatureUnitSummary* primaryFu = nullptr;
+        for (const auto& fu : out.playbackFeatureUnits) {
+            if (fu.hasMasterVolume || fu.hasChannelVolume) {
+                primaryFu = &fu;
                 break;
             }
         }
-        if (!fuFound) {
-            // Fallback: pick a Feature Unit directly fed by a playback USB Input Terminal
-            for (const auto& fu : featureUnits) {
-                if (playbackInputTerminals.count(fu.sourceId) > 0 &&
-                    (fu.hasMasterVolume || fu.hasChannelVolume || fu.hasMasterMute || fu.hasChannelMute)) {
-                    chosenFu = fu;
-                    fuFound = true;
+        if (!primaryFu) {
+            for (const auto& fu : out.playbackFeatureUnits) {
+                if (fu.hasMasterMute || fu.hasChannelMute) {
+                    primaryFu = &fu;
                     break;
                 }
             }
         }
-        if (fuFound) {
-            out.featureUnitId = chosenFu.id;
-            out.hasMasterVolume = chosenFu.hasMasterVolume;
-            out.hasChannelVolume = chosenFu.hasChannelVolume;
-            out.hasMasterMute = chosenFu.hasMasterMute;
-            out.hasChannelMute = chosenFu.hasChannelMute;
+        if (primaryFu) {
+            out.featureUnitId = primaryFu->id;
+            out.hasMasterVolume = primaryFu->hasMasterVolume;
+            out.hasChannelVolume = primaryFu->hasChannelVolume;
+            out.hasMasterMute = primaryFu->hasMasterMute;
+            out.hasChannelMute = primaryFu->hasChannelMute;
         }
 
-        // Resolve UAC2 Clock Source (direct or through Clock Selector)
+        // Resolve UAC2 Clock Source (direct, through Clock Multiplier, or through Clock Selector)
         if (out.uacVersion == 2) {
-            auto resolveClockEntity = [&](uint8_t entityId) -> bool {
-                if (entityId == 0) return false;
-                for (const auto& cs : clockSources) {
-                    if (cs.id == entityId) {
-                        out.clockSourceId = cs.id;
-                        out.clockFreqWritable = cs.isFreqWritable();
-                        return true;
+            auto resolveClockEntity = [&](uint8_t startEntity) -> bool {
+                uint8_t entityId = startEntity;
+                std::unordered_set<uint8_t> visitedClock;
+                while (entityId != 0 && visitedClock.insert(entityId).second) {
+                    for (const auto& cs : clockSources) {
+                        if (cs.id == entityId) {
+                            out.clockSourceId = cs.id;
+                            out.clockFreqWritable = cs.isFreqWritable();
+                            return true;
+                        }
                     }
-                }
-                for (const auto& sel : clockSelectors) {
-                    if (sel.id == entityId && !sel.pinSourceIds.empty()) {
-                        // Prefer writable clock source pin
-                        for (size_t i = 0; i < sel.pinSourceIds.size(); ++i) {
-                            uint8_t pinCsId = sel.pinSourceIds[i];
-                            for (const auto& cs : clockSources) {
-                                if (cs.id == pinCsId && cs.isFreqWritable()) {
+                    bool steppedMultiplier = false;
+                    for (const auto& mul : clockMultipliers) {
+                        if (mul.id == entityId) {
+                            entityId = mul.sourceId;
+                            steppedMultiplier = true;
+                            break;
+                        }
+                    }
+                    if (steppedMultiplier) continue;
+
+                    for (const auto& sel : clockSelectors) {
+                        if (sel.id == entityId && !sel.pinSourceIds.empty()) {
+                            auto findWritableCsBehind = [&](uint8_t pinTarget, AcClockSourceInfo& outCs) -> bool {
+                                uint8_t cur = pinTarget;
+                                std::unordered_set<uint8_t> seen;
+                                while (cur != 0 && seen.insert(cur).second) {
+                                    for (const auto& cs : clockSources) {
+                                        if (cs.id == cur) {
+                                            outCs = cs;
+                                            return true;
+                                        }
+                                    }
+                                    bool moved = false;
+                                    for (const auto& mul : clockMultipliers) {
+                                        if (mul.id == cur) {
+                                            cur = mul.sourceId;
+                                            moved = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!moved) break;
+                                }
+                                return false;
+                            };
+
+                            // Prefer writable clock source pin
+                            for (size_t i = 0; i < sel.pinSourceIds.size(); ++i) {
+                                AcClockSourceInfo cs{};
+                                if (findWritableCsBehind(sel.pinSourceIds[i], cs) && cs.isFreqWritable()) {
                                     out.clockSelectorId = sel.id;
                                     out.clockSelectorPin = static_cast<uint8_t>(i + 1);
                                     out.clockSourceId = cs.id;
@@ -281,12 +355,10 @@ struct ConfigParseState {
                                     return true;
                                 }
                             }
-                        }
-                        // Otherwise pick first pin matching any clock source
-                        for (size_t i = 0; i < sel.pinSourceIds.size(); ++i) {
-                            uint8_t pinCsId = sel.pinSourceIds[i];
-                            for (const auto& cs : clockSources) {
-                                if (cs.id == pinCsId) {
+                            // Otherwise pick first pin resolving to any clock source
+                            for (size_t i = 0; i < sel.pinSourceIds.size(); ++i) {
+                                AcClockSourceInfo cs{};
+                                if (findWritableCsBehind(sel.pinSourceIds[i], cs)) {
                                     out.clockSelectorId = sel.id;
                                     out.clockSelectorPin = static_cast<uint8_t>(i + 1);
                                     out.clockSourceId = cs.id;
@@ -296,6 +368,7 @@ struct ConfigParseState {
                             }
                         }
                     }
+                    break;
                 }
                 return false;
             };
@@ -404,10 +477,13 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                     curCfg.uacVersion = ver;
                 }
                 if (altSet > 0) {
-                    curCfg.inAsOutCandidate = true;
+                    curCfg.inAsCandidate = true;
                     curCfg.pendingAlt = UacAltSetting{};
                     curCfg.pendingAlt.interfaceNum = intfNum;
                     curCfg.pendingAlt.altSetting = altSet;
+                    curCfg.pendingInAlt = UacInAltSetting{};
+                    curCfg.pendingInAlt.interfaceNum = intfNum;
+                    curCfg.pendingInAlt.altSetting = altSet;
                 }
             } else {
                 curIntfUacVersion = 0;
@@ -437,10 +513,25 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                             ru.sourceIds.push_back(d[5 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
+                    } else if (subtype == kAcEffectUnit && bLen >= 7) {
+                        // UAC2 Effect Unit: [3]bUnitID [4..5]wEffectType [6]bSourceID
+                        AcRoutingUnitInfo ru;
+                        ru.id = d[3];
+                        ru.sourceIds.push_back(d[6]);
+                        curCfg.routingUnits.push_back(std::move(ru));
+                    } else if ((subtype == kAcProcessingUnit || subtype == kAcExtensionUnit) && bLen >= 8) {
+                        // UAC2 Processing/Extension Unit: [3]bUnitID [4..5]wType/Code [6]bNrInPins [7..]baSourceID
+                        AcRoutingUnitInfo ru;
+                        ru.id = d[3];
+                        uint8_t nrIn = d[6];
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(7 + i) < bLen; ++i) {
+                            ru.sourceIds.push_back(d[7 + i]);
+                        }
+                        curCfg.routingUnits.push_back(std::move(ru));
                     } else if (subtype == kAcFeatureUnit && bLen >= 10) {
                         // UAC2 Feature Unit (Audio 2.0 Table 4-13):
                         // [0]bLength [1]0x24 [2]0x06 [3]bUnitID [4]bSourceID [5..]bmaControls(ch)*4 [end]iFeature
-                        AcFeatureUnitInfo fu;
+                        UacFeatureUnitSummary fu;
                         fu.id = d[3];
                         fu.sourceId = d[4];
                         size_t ctrlBytes = (bLen >= 6) ? static_cast<size_t>(bLen - 6) : 0;
@@ -471,6 +562,11 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                             sel.pinSourceIds.push_back(d[5 + i]);
                         }
                         curCfg.clockSelectors.push_back(std::move(sel));
+                    } else if (subtype == kAcClockMultiplier && bLen >= 7) {
+                        AcClockMultiplierInfo mul;
+                        mul.id = d[3];
+                        mul.sourceId = d[4];
+                        curCfg.clockMultipliers.push_back(mul);
                     }
                 } else {
                     // UAC1 AC descriptors
@@ -493,9 +589,18 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                             ru.sourceIds.push_back(d[5 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
+                    } else if ((subtype == kAcEffectUnit || subtype == kAcProcessingUnit) && bLen >= 8) {
+                        // UAC1 Processing (0x07) / Extension (0x08) Unit: [3]bUnitID [4..5]wType [6]bNrInPins [7..]baSourceID
+                        AcRoutingUnitInfo ru;
+                        ru.id = d[3];
+                        uint8_t nrIn = d[6];
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(7 + i) < bLen; ++i) {
+                            ru.sourceIds.push_back(d[7 + i]);
+                        }
+                        curCfg.routingUnits.push_back(std::move(ru));
                     } else if (subtype == kAcFeatureUnit && bLen >= 8) {
                         // UAC1 Feature Unit: [3]bUnitID [4]bSourceID [5]bControlSize [6..]bmaControls [end]iFeature
-                        AcFeatureUnitInfo fu;
+                        UacFeatureUnitSummary fu;
                         fu.id = d[3];
                         fu.sourceId = d[4];
                         uint8_t ctrlSize = d[5];
@@ -516,7 +621,7 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                         }
                     }
                 }
-            } else if (curIntfIsAs && curCfg.inAsOutCandidate) {
+            } else if (curIntfIsAs && curCfg.inAsCandidate) {
                 if (curIntfUacVersion == 2) {
                     if (subtype == kAsGeneral && bLen >= 16) {
                         curCfg.pendingAlt.terminalLink = d[3];
@@ -572,7 +677,7 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                     }
                 }
             }
-        } else if (bType == kDtEndpoint && bLen >= 7 && curIntfIsAs && curCfg.inAsOutCandidate) {
+        } else if (bType == kDtEndpoint && bLen >= 7 && curIntfIsAs && curCfg.inAsCandidate) {
             uint8_t epAddr = d[2];
             uint8_t bmAttr = d[3];
             uint16_t rawMaxPkt = readLe16(d + 4);
@@ -603,14 +708,22 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length) {
                     bool looksLikeFeedback = (usageType == 1) ||
                                              (curCfg.pendingSynchAddress != 0 && epAddr == curCfg.pendingSynchAddress) ||
                                              (curCfg.pendingAlt.epOutAddress != 0 && effMaxPkt >= 3 && effMaxPkt <= 8);
-                    if (looksLikeFeedback && curCfg.pendingAlt.epFeedbackAddress == 0) {
-                        curCfg.pendingAlt.epFeedbackAddress = epAddr;
-                        curCfg.pendingAlt.epFeedbackMaxPacket = effMaxPkt;
-                        curCfg.pendingAlt.epFeedbackInterval = (interval == 0) ? 1 : interval;
+                    if (looksLikeFeedback) {
+                        if (curCfg.pendingAlt.epFeedbackAddress == 0) {
+                            curCfg.pendingAlt.epFeedbackAddress = epAddr;
+                            curCfg.pendingAlt.epFeedbackMaxPacket = effMaxPkt;
+                            curCfg.pendingAlt.epFeedbackInterval = (interval == 0) ? 1 : interval;
+                        }
+                    } else if (curCfg.pendingInAlt.epInAddress == 0 && effMaxPkt > 8) {
+                        // Audio Streaming IN data endpoint (usable for implicit feedback)
+                        curCfg.pendingInAlt.epInAddress = epAddr;
+                        curCfg.pendingInAlt.epInMaxPacket = effMaxPkt;
+                        curCfg.pendingInAlt.epInInterval = (interval == 0) ? 1 : interval;
+                        curCfg.pendingInAlt.epInSyncType = static_cast<uint8_t>((bmAttr >> 2) & 0x03u);
                     }
                 }
             }
-        } else if (bType == kDtCsEndpoint && bLen >= 4 && curIntfIsAs && curCfg.inAsOutCandidate) {
+        } else if (bType == kDtCsEndpoint && bLen >= 4 && curIntfIsAs && curCfg.inAsCandidate) {
             if (curIntfUacVersion == 1 && d[2] == 0x01u) {
                 curCfg.pendingAlt.uac1HasSamFreqCtrl = (d[3] & 0x01u) != 0;
             }
@@ -686,6 +799,31 @@ uint32_t computeIntervalsPerSec(uint8_t bInterval, bool isHighSpeed) {
     uint32_t base = isHighSpeed ? 8000u : 1000u;
     uint32_t res = (shift < 16u) ? (base >> shift) : 1u;
     return res > 0u ? res : 1u;
+}
+
+IsoUrbPipelineConfig computeIsoUrbPipeline(uint32_t intervalsPerSec) {
+    IsoUrbPipelineConfig cfg{};
+    if (intervalsPerSec >= 8000u) {
+        // High-Speed bInterval=1 (125us): 16 pkts/URB (2ms) x 16 URBs = 32ms total buffer depth
+        cfg.packetsPerUrb = 16;
+        cfg.numOutUrbs = 16;
+    } else if (intervalsPerSec >= 4000u) {
+        // High-Speed bInterval=2 (250us): 8 pkts/URB (2ms) x 16 URBs = 32ms
+        cfg.packetsPerUrb = 8;
+        cfg.numOutUrbs = 16;
+    } else if (intervalsPerSec >= 2000u) {
+        // High-Speed bInterval=3 (500us): 4 pkts/URB (2ms) x 16 URBs = 32ms
+        cfg.packetsPerUrb = 4;
+        cfg.numOutUrbs = 16;
+    } else if (intervalsPerSec >= 1000u) {
+        // Full-Speed / 1ms interval: 4 pkts/URB (4ms) x 8 URBs = 32ms
+        cfg.packetsPerUrb = 4;
+        cfg.numOutUrbs = 8;
+    } else {
+        cfg.packetsPerUrb = 2;
+        cfg.numOutUrbs = 8;
+    }
+    return cfg;
 }
 
 uint8_t requiredBitDepthForEncoding(int inputEncoding) {
@@ -796,6 +934,32 @@ int selectBestAltSetting(
         }
     }
 
+    return bestIdx;
+}
+
+int findImplicitFeedbackInAlt(
+    const UacParsedDevice& device,
+    const UacAltSetting& outAlt
+) {
+    if (outAlt.epOutSyncType != kIsoSyncAsync || outAlt.epFeedbackAddress != 0) {
+        return -1;
+    }
+    int bestIdx = -1;
+    int bestScore = -1;
+    for (size_t i = 0; i < device.inAltSettings.size(); ++i) {
+        const auto& inAlt = device.inAltSettings[i];
+        if (inAlt.interfaceNum == outAlt.interfaceNum) continue;
+        if (inAlt.epInAddress == 0 || inAlt.epInMaxPacket <= 8 || inAlt.channels == 0 || inAlt.subslotSize == 0) continue;
+        int score = 0;
+        if (inAlt.epInInterval == outAlt.epOutInterval) score += 100;
+        if (inAlt.epInSyncType == kIsoSyncAsync || inAlt.epInSyncType == kIsoSyncSync) score += 30;
+        if (inAlt.subslotSize == outAlt.subslotSize) score += 20;
+        if (inAlt.channels == outAlt.channels) score += 10;
+        if (score > bestScore) {
+            bestScore = score;
+            bestIdx = static_cast<int>(i);
+        }
+    }
     return bestIdx;
 }
 

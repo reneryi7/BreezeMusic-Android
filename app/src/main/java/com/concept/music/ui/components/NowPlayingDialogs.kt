@@ -129,7 +129,9 @@ internal fun QualitySelectDialog(
     accentColor: Color = ConceptPrimary,
     secondaryAccentColor: Color = ConceptCyanAccent,
     onDismiss: () -> Unit,
-    onSelectQuality: (AudioQuality) -> Unit
+    onSelectQuality: (AudioQuality) -> Unit,
+    onDismissStart: () -> Unit = {},
+    externalScrimManaged: Boolean = false
 ) {
     val context = LocalContext.current
     val validQualities = availableQualities.ifEmpty { listOf(AudioQuality.STANDARD) }
@@ -159,8 +161,11 @@ internal fun QualitySelectDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
-        scrimAlpha = if (isDark) 0.56f else 0.52f
+        scrimAlpha = if (isDark) 0.56f else 0.52f,
+        zIndex = 90f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = Modifier
@@ -174,7 +179,8 @@ internal fun QualitySelectDialog(
                 .conceptSoftPopupShadow(
                     cornerRadius = 26.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -440,7 +446,9 @@ internal fun SleepTimerDialog(
     onToggleExitAppOnFinishPref: (Boolean) -> Unit = {},
     onSetTimer: (minutes: Int, stopAfterCurrentSong: Boolean) -> Unit,
     onCancelTimer: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
+    externalScrimManaged: Boolean = false
 ) {
     val context = LocalContext.current
     var stopAfterSong by remember(stopAfterCurrentSong) { mutableStateOf(stopAfterCurrentSong) }
@@ -474,8 +482,11 @@ internal fun SleepTimerDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
-        scrimAlpha = if (isDark) 0.56f else 0.52f
+        scrimAlpha = if (isDark) 0.56f else 0.52f,
+        zIndex = 90f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = Modifier
@@ -489,7 +500,8 @@ internal fun SleepTimerDialog(
                 .conceptSoftPopupShadow(
                     cornerRadius = 26.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -892,7 +904,9 @@ internal fun SpeedPitchDialog(
     onSetPitch: (Float) -> Unit,
     onSetLinkPitch: (Boolean) -> Unit,
     onReset: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissStart: () -> Unit = {},
+    externalScrimManaged: Boolean = false
 ) {
     val configuration = LocalConfiguration.current
     val maxDialogHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(240.dp)
@@ -933,8 +947,11 @@ internal fun SpeedPitchDialog(
 
     ConceptAnimatedOverlaySheet(
         onDismiss = onDismiss,
+        onDismissStart = onDismissStart,
         isLandscape = true,
-        scrimAlpha = if (isDark) 0.56f else 0.52f
+        scrimAlpha = if (isDark) 0.56f else 0.52f,
+        zIndex = 90f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = Modifier
@@ -948,7 +965,8 @@ internal fun SpeedPitchDialog(
                 .conceptSoftPopupShadow(
                     cornerRadius = 26.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -1217,7 +1235,8 @@ fun ArtistSelectionFloatingDialog(
     secondaryAccentColor: Color = ConceptCyanAccent,
     onSelectArtist: (artistName: String, resolvedArtistId: String?) -> Unit,
     onDismiss: () -> Unit,
-    onDismissStart: () -> Unit = {}
+    onDismissStart: () -> Unit = {},
+    externalScrimManaged: Boolean = false
 ) {
     val isDark = isConceptDarkTheme()
     val baseSheetBg = conceptSheetContainerColor()
@@ -1295,7 +1314,8 @@ fun ArtistSelectionFloatingDialog(
         onDismissStart = onDismissStart,
         isLandscape = true,
         scrimAlpha = 0.54f,
-        zIndex = 95f
+        zIndex = 95f,
+        externalScrimManaged = externalScrimManaged
     ) {
         Box(
             modifier = Modifier
@@ -1309,7 +1329,8 @@ fun ArtistSelectionFloatingDialog(
                 .conceptSoftPopupShadow(
                     cornerRadius = 26.dp,
                     isDark = isDark,
-                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f
+                    ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
+                    preferFastGpuLayerShadow = true
                 )
                 .clip(panelShape)
                 .background(

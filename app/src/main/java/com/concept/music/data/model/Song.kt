@@ -62,6 +62,7 @@ data class Song(
     val hashFlac: String = "",
     val hashHiRes: String = "",
     val accompanyHash: String = "",
+    val hashMultitrack: String = "",
     val fileSize128: Long = 0L,
     val fileSize320: Long = 0L,
     val fileSizeFlac: Long = 0L,
@@ -228,6 +229,7 @@ data class Song(
             (hashFlac as String?) != null &&
             (hashHiRes as String?) != null &&
             (accompanyHash as String?) != null &&
+            (hashMultitrack as String?) != null &&
             cleanTitle === safeTitleRaw &&
             (artist as String?) != null &&
             (artistId as String?) != null &&
@@ -271,6 +273,7 @@ data class Song(
             hashFlac = (hashFlac as String?) ?: "",
             hashHiRes = (hashHiRes as String?) ?: "",
             accompanyHash = (accompanyHash as String?) ?: "",
+            hashMultitrack = (hashMultitrack as String?) ?: "",
             fileSize128 = fileSize128,
             fileSize320 = fileSize320,
             fileSizeFlac = fileSizeFlac,

@@ -124,21 +124,14 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
         cloudDeferred.start()
         return cloudDeferred.await()
     }
-    val effectiveSong = if (useAccompaniment) {
-        val accHash = song.accompanyHash.ifBlank { suspendRunCatching { matchAccompanyHash(song) }.getOrDefault("") }
-        if (accHash.isNotBlank()) {
-            song.copy(
-                hash = accHash,
-                hash128 = accHash,
-                hash320 = accHash,
-                hashFlac = "",
-                hashHiRes = ""
-            )
-        } else song
-    } else song
+    if (useAccompaniment) {
+        return resolveOfficialAccompanimentImpl(song, preferredQuality)
+    }
+
+    val effectiveSong = song
 
     val targetHash = effectiveSong.hashForQuality(preferredQuality).ifBlank { effectiveSong.hash }
-    val modeSuffix = if (useAccompaniment) "_acc" else ""
+    val modeSuffix = ""
     val lockedCtx = accounts.context()
     val session = lockedCtx?.session
     val userScope = session?.userId ?: "guest"
@@ -293,13 +286,20 @@ internal suspend fun MusicApiRepository.resolvePlaybackInternal(
 
 internal suspend fun MusicApiRepository.matchAccompanyHashImpl(song: Song): String {
     if (isValidHash(song.accompanyHash)) return song.accompanyHash
-    val keyword = "${song.artist} ${song.title} 伴奏".trim()
+    val originalHashes = KugouAccompanyMatcher.collectOriginalSongHashes(song)
+    val cleanTitle = KugouAccompanyMatcher.cleanQueryTitleForAccompany(song.title)
+    val cleanArtist = song.artist.trim().takeUnless { it == "未知歌手" || it == "群星" }.orEmpty()
+    if (cleanTitle.isBlank()) return ""
+    val keyword = "$cleanArtist $cleanTitle 伴奏".trim()
     val matched = suspendRunCatching {
-        val res = searchSongs(keyword, page = 1, pageSize = 8)
-        res.songs.firstOrNull { candidate ->
-            candidate.title.contains("伴奏") || candidate.title.contains("Instrumental", ignoreCase = true) ||
-                candidate.accompanyHash.isNotBlank()
-        }?.let { it.accompanyHash.ifBlank { it.hash320.ifBlank { it.hash } } }
+        val res = searchSongs(keyword, page = 1, pageSize = 10)
+        res.songs
+            .mapNotNull { cand ->
+                KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(song, cand, originalHashes)?.let { cand to it }
+            }
+            .maxByOrNull { it.second }
+            ?.first
+            ?.let { it.hashFlac.ifBlank { it.hash320.ifBlank { it.hash128.ifBlank { it.hash } } } }
     }.getOrNull().orEmpty()
     return matched
 }

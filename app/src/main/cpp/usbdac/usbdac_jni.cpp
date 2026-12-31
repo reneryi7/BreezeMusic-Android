@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 using namespace breeze::usbdac;
@@ -33,7 +34,9 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeOpenDevice(
     jobject /* thiz */,
     jint fd,
     jbyteArray rawDescriptors,
-    jint isHighSpeedHint
+    jint isHighSpeedHint,
+    jint vendorId,
+    jint productId
 ) {
     if (fd < 0 || !rawDescriptors) {
         return -22; // -EINVAL
@@ -52,7 +55,9 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeOpenDevice(
         static_cast<int>(fd),
         reinterpret_cast<const uint8_t*>(bytes),
         static_cast<size_t>(len),
-        static_cast<int>(isHighSpeedHint)
+        static_cast<int>(isHighSpeedHint),
+        static_cast<int>(vendorId),
+        static_cast<int>(productId)
     );
     env->ReleaseByteArrayElements(rawDescriptors, bytes, JNI_ABORT);
 
@@ -231,21 +236,43 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeGetStreamStats(
     jlongArray outStats
 ) {
     auto engine = findEngine(handle);
-    if (!engine || !outStats || env->GetArrayLength(outStats) < 7) {
+    if (!engine || !outStats) {
+        return JNI_FALSE;
+    }
+    jsize len = env->GetArrayLength(outStats);
+    if (len < 7) {
         return JNI_FALSE;
     }
     UsbStreamStats s = engine->getStats();
-    jlong buf[7] = {
+    jlong buf[12] = {
         static_cast<jlong>(s.framesSubmitted),
         static_cast<jlong>(s.framesCompleted),
         static_cast<jlong>(s.underrunCount),
         static_cast<jlong>(s.ringBufferedBytes),
         s.asyncFeedbackActive ? 1L : 0L,
         s.deviceFaulted ? 1L : 0L,
-        static_cast<jlong>(s.lastErrorCode)
+        static_cast<jlong>(s.lastErrorCode),
+        static_cast<jlong>(s.urbSubmitted),
+        static_cast<jlong>(s.urbCompletedOk),
+        static_cast<jlong>(s.urbFailed),
+        static_cast<jlong>(s.lastUrbErrno),
+        static_cast<jlong>(s.nonZeroPcmFrames)
     };
-    env->SetLongArrayRegion(outStats, 0, 7, buf);
+    jsize copyLen = (len >= 12) ? 12 : 7;
+    env->SetLongArrayRegion(outStats, 0, copyLen, buf);
     return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeGetDiagnosticsString(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jlong handle
+) {
+    auto engine = findEngine(handle);
+    if (!engine) return nullptr;
+    std::string diag = engine->getDiagnosticsString();
+    return env->NewStringUTF(diag.c_str());
 }
 
 JNIEXPORT jint JNICALL
@@ -268,6 +295,19 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeSetHardwareMute(
 ) {
     auto engine = findEngine(handle);
     return engine ? engine->setHardwareMute(muted == JNI_TRUE) : -19;
+}
+
+JNIEXPORT void JNICALL
+Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeSetSoftwareGain(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong handle,
+    jfloat linearGain
+) {
+    auto engine = findEngine(handle);
+    if (engine) {
+        engine->setSoftwareGain(static_cast<float>(linearGain));
+    }
 }
 
 JNIEXPORT void JNICALL

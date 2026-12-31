@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -148,6 +150,13 @@ object ConceptMotion {
     fun <T> spatialSheetExitSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
         dampingRatio = SPATIAL_SHEET_DAMPING,
         stiffness = SPATIAL_SHEET_EXIT_STIFFNESS,
+        visibilityThreshold = visibilityThreshold
+    )
+
+    /** 底部抽屉向二级居中弹窗接力时的干脆临界阻尼快收弹簧（1.0f 零过冲，~105ms 离开屏幕中区，消除死等停顿） */
+    fun <T> spatialSheetFastHandoffExitSpring(visibilityThreshold: T? = null): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 680f,
         visibilityThreshold = visibilityThreshold
     )
 
@@ -335,11 +344,15 @@ fun GraphicsLayerScope.applyDirectionalMotionBlur(
 
 /**
  * 自研玻璃拟态抽屉/弹窗动画作用域：
- * 提供带完整退场动画闭环的 `requestDismiss()` 与顶部手势下滑修饰符 `sheetVerticalDragGesture()`。
+ * 提供带完整退场动画闭环的 `requestDismiss()`、`requestFastHandoffDismiss()` 与顶部手势下滑修饰符 `sheetVerticalDragGesture()`。
  */
 @Stable
 class ConceptOverlaySheetScope internal constructor(
     val requestDismiss: () -> Unit,
+    val requestFastHandoffDismiss: (onVisualCleared: () -> Unit) -> Unit = { onCleared ->
+        onCleared()
+        requestDismiss()
+    },
     private val onDragDelta: (Float) -> Unit,
     private val onDragFinish: () -> Unit,
     private val onDragCancel: () -> Unit,
@@ -364,6 +377,55 @@ class ConceptOverlaySheetScope internal constructor(
 }
 
 /**
+ * 托管式浮层平滑退场注册表：
+ * 当宿主（如 `NowPlayingOverlaysHost`）由根级 `BackHandler` 统一消费返回键时，
+ * 通过本注册表按 `zIndex` 触发顶层 `ConceptAnimatedOverlaySheet` 的临界阻尼退场动画，
+ * 避免直接将外部显示标志硬置 `false` 造成退场动画被跳过闪灭。
+ */
+@Stable
+class OverlaySheetDismissRegistry {
+    private data class Entry(
+        val token: Any,
+        val zIndex: Float,
+        val isDismissing: () -> Boolean,
+        val dismissable: () -> Boolean,
+        val triggerDismiss: () -> Unit
+    )
+
+    private val entries = mutableListOf<Entry>()
+
+    internal fun register(
+        token: Any,
+        zIndex: Float,
+        isDismissing: () -> Boolean,
+        dismissable: () -> Boolean,
+        triggerDismiss: () -> Unit
+    ) {
+        entries.removeAll { it.token === token }
+        entries.add(Entry(token, zIndex, isDismissing, dismissable, triggerDismiss))
+    }
+
+    internal fun unregister(token: Any) {
+        entries.removeAll { it.token === token }
+    }
+
+    fun triggerTopDismiss(): Boolean {
+        if (entries.isEmpty()) return false
+        val topActive = entries.filter { !it.isDismissing() }.maxByOrNull { it.zIndex }
+        if (topActive != null) {
+            if (topActive.dismissable()) {
+                topActive.triggerDismiss()
+            }
+            return true
+        }
+        // 顶层弹窗处于退场收尾期间，吞掉二次返回防误关下层播放页
+        return true
+    }
+}
+
+val LocalOverlaySheetDismissRegistry = compositionLocalOf<OverlaySheetDismissRegistry?> { null }
+
+/**
  * 标识当前 `NavHost` 内容区域（或车机底层抽屉）上方是否存在更高层级的激活全局浮层
  * （如全屏播放页、评论页、蝰蛇音效浮层、全局队列/歌曲菜单/弹窗等）。
  *
@@ -376,10 +438,11 @@ val LocalGlobalOverlayCoversNavContent = compositionLocalOf { false }
  * 通用自研零抖动浮层与抽屉动画宿主容器 (ConceptAnimatedOverlaySheet)：
  * - 零独立 DialogWindow 创建开销，消除打开/关闭首帧卡顿；
  * - 所有动画进度与手势位移 100% 延迟至 `Modifier.graphicsLayer` GPU 绘制阶段读取，过渡全程 0 次内容重组；
- * - 全面采用临界阻尼弹簧 (`Spring.DampingRatioNoBouncy = 1.0f`) + 亚像素收敛阈值 (`0.00025f` / `0.5f px`)：
+ * - 全面采用临界阻尼弹簧 (`Spring.DampingRatioNoBouncy = 1.0f`) + 亚像素收敛阈值 (`0.0002f` / `0.5f px`)：
  *   - 竖屏抽屉 (`!isLandscape`)：纯单调丝滑升起至最佳位置即稳停，彻底去除过冲拉伸抖动与横向缩放露缝；
  *   - 居中浮窗 (`isLandscape = true`)：零过冲轻绽放 (`0.94f -> 1.0f`) + 微上浮 + 提前收敛透明度，彻底去除运动虚化跳变；
- *   - 跟手下拉：向下跟手、向上零负位移拉伸；取消回弹临界阻尼稳停；超阈值关闭单一路衔接离屏，遮罩与面板严丝合缝。
+ *   - 跟手下拉：向下跟手、向上零负位移拉伸；取消回弹临界阻尼稳停；超阈值关闭单一路衔接离屏，遮罩与面板严丝合缝；
+ *   - 首帧 `withFrameNanos { }` 对齐防止冷组合吃掉入场前半段；支持 `fastExitForHandoff`、`onVisualExitCleared` 与 `externalScrimManaged` 共享单暗幕接力。
  */
 @Composable
 fun ConceptAnimatedOverlaySheet(
@@ -393,14 +456,23 @@ fun ConceptAnimatedOverlaySheet(
     contentAlignment: Alignment = if (isLandscape) Alignment.Center else Alignment.BottomCenter,
     onDismissStart: () -> Unit = {},
     dismissable: Boolean = true,
+    fastExitForHandoff: Boolean = false,
+    onVisualExitCleared: (() -> Unit)? = null,
+    externalScrimManaged: Boolean = false,
+    onExternalScrimDragDecayChanged: ((Float) -> Unit)? = null,
     content: @Composable ConceptOverlaySheetScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotionEnabled.current
+    val dismissRegistry = LocalOverlaySheetDismissRegistry.current
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnDismissStart by rememberUpdatedState(onDismissStart)
     val latestDismissable by rememberUpdatedState(dismissable)
     val latestVisible by rememberUpdatedState(visible)
+    val latestFastExitForHandoff by rememberUpdatedState(fastExitForHandoff)
+    val latestOnVisualExitCleared by rememberUpdatedState(onVisualExitCleared)
+    val latestExternalScrimManaged by rememberUpdatedState(externalScrimManaged)
+    val latestOnExternalScrimDragDecayChanged by rememberUpdatedState(onExternalScrimDragDecayChanged)
     val progress = remember {
         Animatable(
             initialValue = 0f,
@@ -419,35 +491,51 @@ fun ConceptAnimatedOverlaySheet(
     val lastDragTimeNsRef = remember { LongArray(1) }
     var isDismissing by remember { mutableStateOf(false) }
     var dismissNotified by remember { mutableStateOf(false) }
+    val sheetDismissToken = remember { Any() }
 
     val finishDismissOnce: () -> Unit = remember {
         {
             if (!dismissNotified) {
                 dismissNotified = true
+                latestOnExternalScrimDragDecayChanged?.invoke(0f)
                 latestOnDismiss()
             }
         }
     }
 
     val sheetExitVisibilityThreshold = 0.0005f
-    val triggerAnimatedDismiss: () -> Unit = remember(scope, isLandscape, reducedMotion) {
-        {
+    val fastHandoffVisibilityThreshold = 0.005f
+    val triggerFastHandoffDismiss: (onVisualCleared: () -> Unit) -> Unit = remember(scope, isLandscape, reducedMotion) {
+        { onVisualCleared ->
             if (!isDismissing) {
                 isDismissing = true
                 dismissNotified = false
                 latestOnDismissStart()
                 scope.launch {
+                    var visualClearedSent = false
                     try {
                         val exitSpec = when {
-                            reducedMotion -> tween<Float>(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
-                            isLandscape -> ConceptMotion.floatingPopupExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
-                            else -> ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                            reducedMotion -> tween<Float>(durationMillis = 75, easing = ConceptMotion.EmphasizedAccelerate)
+                            else -> ConceptMotion.spatialSheetFastHandoffExitSpring(
+                                visibilityThreshold = fastHandoffVisibilityThreshold
+                            )
                         }
                         progress.animateTo(
                             targetValue = 0f,
                             animationSpec = exitSpec
-                        )
+                        ) {
+                            if (!visualClearedSent && value <= 0.25f) {
+                                visualClearedSent = true
+                                onVisualCleared()
+                                latestOnVisualExitCleared?.invoke()
+                            }
+                        }
                     } finally {
+                        if (!visualClearedSent) {
+                            visualClearedSent = true
+                            onVisualCleared()
+                            latestOnVisualExitCleared?.invoke()
+                        }
                         if (isDismissing) {
                             finishDismissOnce()
                         }
@@ -457,9 +545,64 @@ fun ConceptAnimatedOverlaySheet(
         }
     }
 
+    val triggerAnimatedDismiss: () -> Unit = remember(scope, isLandscape, reducedMotion) {
+        {
+            if (latestFastExitForHandoff) {
+                triggerFastHandoffDismiss {}
+            } else if (!isDismissing) {
+                isDismissing = true
+                dismissNotified = false
+                latestOnDismissStart()
+                scope.launch {
+                    var visualClearedSent = false
+                    try {
+                        val exitSpec = when {
+                            reducedMotion -> tween<Float>(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
+                            isLandscape -> ConceptMotion.floatingPopupExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                            else -> ConceptMotion.spatialSheetExitSpring(visibilityThreshold = sheetExitVisibilityThreshold)
+                        }
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = exitSpec
+                        ) {
+                            if (!visualClearedSent && value <= 0.25f) {
+                                visualClearedSent = true
+                                latestOnVisualExitCleared?.invoke()
+                            }
+                        }
+                    } finally {
+                        if (!visualClearedSent) {
+                            visualClearedSent = true
+                            latestOnVisualExitCleared?.invoke()
+                        }
+                        if (isDismissing) {
+                            finishDismissOnce()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(dismissRegistry, zIndex, triggerAnimatedDismiss) {
+        if (dismissRegistry != null) {
+            dismissRegistry.register(
+                token = sheetDismissToken,
+                zIndex = zIndex,
+                isDismissing = { isDismissing },
+                dismissable = { latestDismissable },
+                triggerDismiss = triggerAnimatedDismiss
+            )
+        }
+        onDispose {
+            dismissRegistry?.unregister(sheetDismissToken)
+        }
+    }
+
     LaunchedEffect(isLandscape) {
         if (isLandscape) {
             dragOffsetY.snapTo(0f)
+            latestOnExternalScrimDragDecayChanged?.invoke(0f)
         }
     }
 
@@ -473,25 +616,31 @@ fun ConceptAnimatedOverlaySheet(
             }
             lastHandledVisible = true
             if (!isDismissing) {
-                if (reducedMotion) {
-                    progress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
-                    )
-                } else if (isLandscape) {
-                    progress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = ConceptMotion.floatingPopupSpring(
-                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                if (progress.value <= 0.001f) {
+                    // 等待首次冷组合与布局完成再启播弹簧，防止首帧布局耗时吃掉入场前半段造成“先顿后跳”
+                    withFrameNanos { }
+                }
+                if (!isDismissing) {
+                    if (reducedMotion) {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 100, easing = ConceptMotion.EmphasizedDecelerate)
                         )
-                    )
-                } else {
-                    progress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = ConceptMotion.spatialSheetSpring(
-                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                    } else if (isLandscape) {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = ConceptMotion.floatingPopupSpring(
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                            )
                         )
-                    )
+                    } else {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = ConceptMotion.spatialSheetSpring(
+                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                            )
+                        )
+                    }
                 }
             }
         } else {
@@ -526,9 +675,10 @@ fun ConceptAnimatedOverlaySheet(
         }
     }
 
-    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, reducedMotion) {
+    val sheetScope = remember(isLandscape, dismissDragThresholdPx, triggerAnimatedDismiss, triggerFastHandoffDismiss, reducedMotion) {
         ConceptOverlaySheetScope(
             requestDismiss = triggerAnimatedDismiss,
+            requestFastHandoffDismiss = triggerFastHandoffDismiss,
             onDragDelta = { delta ->
                 if (latestDismissable && !isLandscape && !isDismissing) {
                     val nowNs = System.nanoTime()
@@ -540,6 +690,8 @@ fun ConceptAnimatedOverlaySheet(
                     // 向下跟手下拉；向上到达顶部即严格贴停于 0f，不制造多余的负向拉伸抖动
                     val next = (current + delta * 0.94f).coerceIn(0f, 2400f)
                     if (next != current) {
+                        val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
+                        latestOnExternalScrimDragDecayChanged?.invoke((next / effectiveH).coerceIn(0f, 0.85f))
                         scope.launch { dragOffsetY.snapTo(next) }
                     }
                 }
@@ -562,6 +714,7 @@ fun ConceptAnimatedOverlaySheet(
                                 val initialNormVelocity = -(flingVelocityPxPerSec.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 4.5f)
                                 progress.snapTo(remainingProgress)
                                 dragOffsetY.snapTo(0f)
+                                latestOnExternalScrimDragDecayChanged?.invoke(0f)
                                 val exitSpec = if (reducedMotion) {
                                     tween<Float>(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
                                 } else {
@@ -585,7 +738,10 @@ fun ConceptAnimatedOverlaySheet(
                                 animationSpec = ConceptMotion.gentleBounceSpring(
                                     visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                                 )
-                            )
+                            ) {
+                                val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
+                                latestOnExternalScrimDragDecayChanged?.invoke((value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f))
+                            }
                         }
                     }
                 }
@@ -598,7 +754,10 @@ fun ConceptAnimatedOverlaySheet(
                             animationSpec = ConceptMotion.gentleBounceSpring(
                                 visibilityThreshold = ConceptMotion.PIXEL_VISIBILITY_THRESHOLD
                             )
-                        )
+                        ) {
+                            val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
+                            latestOnExternalScrimDragDecayChanged?.invoke((value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f))
+                        }
                     }
                 }
             },
@@ -612,17 +771,19 @@ fun ConceptAnimatedOverlaySheet(
             .zIndex(zIndex),
         contentAlignment = contentAlignment
     ) {
-        // 全屏沉浸式背景遮罩（纯 drawBehind drawRect 零 FBO 绘制，彻底消除 10MB 全屏离屏 RenderTarget 分配）
+        // 全屏沉浸式背景遮罩（纯 drawBehind drawRect 零 FBO 绘制；由宿主共享暗幕托管时仅保留点击拦截不重复绘制遮罩）
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val p = progress.value.coerceIn(0f, 1f)
-                    val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
-                    val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f)
-                    val effectiveAlpha = (scrimAlpha * p * (1f - dragDecay)).coerceIn(0f, 1f)
-                    if (effectiveAlpha > 0.002f) {
-                        drawRect(color = Color.Black.copy(alpha = effectiveAlpha))
+                    if (!latestExternalScrimManaged) {
+                        val p = progress.value.coerceIn(0f, 1f)
+                        val effectiveH = panelHeightPxRef[0].takeIf { it > 80f } ?: 1200f
+                        val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f)
+                        val effectiveAlpha = (scrimAlpha * p * (1f - dragDecay)).coerceIn(0f, 1f)
+                        if (effectiveAlpha > 0.002f) {
+                            drawRect(color = Color.Black.copy(alpha = effectiveAlpha))
+                        }
                     }
                 }
                 .clickable(

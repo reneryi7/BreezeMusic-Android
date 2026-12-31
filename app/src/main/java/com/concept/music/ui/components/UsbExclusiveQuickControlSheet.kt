@@ -1,5 +1,8 @@
 package com.concept.music.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -8,7 +11,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
@@ -23,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.concept.music.service.UsbExclusiveActiveMode
 import com.concept.music.service.UsbExclusiveAudioManager
 import com.concept.music.service.usb.UsbExclusiveEngineMode
+import com.concept.music.service.usb.UsbHardwareVolumeMode
 import com.concept.music.service.usb.UsbPermissionState
 import com.concept.music.ui.theme.*
 import com.concept.music.util.LocalIsEnglishUi
@@ -81,7 +90,11 @@ internal fun UsbExclusiveQuickControlSheet(
     val badgeLabel = when {
         isUserSpaceHardware -> {
             val uac = usbState.uacVersionLabel.replace(" ", "").ifBlank { "UAC" }
-            if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+            if (!usbState.isHardwareStreamActive) {
+                if (isEn) "USB Ready · $uac" else "硬件已接管 · 待播切钟"
+            } else {
+                if (isEn) "USB Exclusive · $uac" else "USB 硬件独占 · $uac"
+            }
         }
         isApi34BitPerfect -> if (isEn) "System Bit-Perfect" else "系统 Bit-Perfect"
         needsUsbAuth -> {
@@ -384,8 +397,11 @@ internal fun UsbExclusiveQuickControlSheet(
                 }
             }
 
-            // 2. DAC 硬件音量与 0 dB 满幅直出锁定（仅在硬件独占激活且 DAC 支持 Feature Unit 音量时展示）
-            if (isUserSpaceHardware && usbState.hardwareVolumeSupported) {
+            // 2. DAC 音量控制与兼容模式（硬件独占激活时展示，支持硬件音量 / 0 dB+软件音量急救 / 0 dB 满幅锁定）
+            if (isUserSpaceHardware) {
+                val volMode = usbState.hardwareVolumeMode
+                val isSoftwareCompat = volMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL
+                val isLockedFullScale = volMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = cardBg,
@@ -395,107 +411,75 @@ internal fun UsbExclusiveQuickControlSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (usbState.hardwareVolumeSupported || isSoftwareCompat) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VolumeUp,
-                                    contentDescription = null,
-                                    tint = ConceptMintAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (isEn) "DAC Hardware Volume" else "DAC 硬件音量",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryText
-                                )
-                            }
-                            val pctText = "${(usbState.hardwareVolumePercent * 100f).roundToInt()}%"
-                            val dbText = usbState.hardwareVolumeDbLabel
-                            Text(
-                                text = if (usbState.volumeFixedFullScale) {
-                                    if (isEn) "Locked · 0.0 dB" else "满幅锁定 · 0.0 dB"
-                                } else if (dbText.isNotBlank()) {
-                                    "$pctText ($dbText)"
-                                } else pctText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (usbState.volumeFixedFullScale) ConceptAmberAccent else ConceptMintAccent,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-                            )
-                        }
-
-                        Slider(
-                            value = if (usbState.volumeFixedFullScale) 1f else usbState.hardwareVolumePercent,
-                            onValueChange = { next ->
-                                UsbExclusiveAudioManager.setHardwareVolumeNormalized(next)
-                            },
-                            enabled = !usbState.volumeFixedFullScale,
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ConceptMintAccent,
-                                activeTrackColor = ConceptMintAccent
-                            )
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = if (usbState.volumeFixedFullScale) ConceptAmberAccent else subText,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        tint = ConceptMintAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Text(
-                                        text = if (isEn) "0 dB Full-Scale Lock" else "0 dB 满幅直出锁定",
-                                        fontSize = 12.5.sp,
+                                        text = if (isSoftwareCompat) {
+                                            if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
+                                        } else {
+                                            if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
+                                        },
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = primaryText
                                     )
-                                    Text(
-                                        text = if (isEn) {
-                                            "For desktop amps with physical volume knob only"
-                                        } else {
-                                            "仅建议外接带物理音量旋钮的台放/耳放时开启"
-                                        },
-                                        fontSize = 10.8.sp,
-                                        color = subText
-                                    )
                                 }
+                                val pctText = "${(usbState.hardwareVolumePercent * 100f).roundToInt()}%"
+                                val dbText = usbState.hardwareVolumeDbLabel
+                                Text(
+                                    text = if (isLockedFullScale) {
+                                        if (isEn) "Locked · 0.0 dB" else "满幅锁定 · 0.0 dB"
+                                    } else if (dbText.isNotBlank()) {
+                                        "$pctText ($dbText)"
+                                    } else pctText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isLockedFullScale) ConceptAmberAccent else ConceptMintAccent,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                                )
                             }
-                            Switch(
-                                checked = usbState.volumeFixedFullScale,
-                                onCheckedChange = { enable ->
-                                    if (enable) {
-                                        showFullScaleConfirmDialog = true
-                                    } else {
-                                        UsbExclusiveAudioManager.setVolumeFixedFullScale(context, false)
-                                    }
+
+                            Slider(
+                                value = if (isLockedFullScale) 1f else usbState.hardwareVolumePercent,
+                                onValueChange = { next ->
+                                    UsbExclusiveAudioManager.setHardwareVolumeNormalized(next)
                                 },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = ConceptAmberAccent
+                                enabled = !isLockedFullScale,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ConceptMintAccent,
+                                    activeTrackColor = ConceptMintAccent
                                 )
                             )
                         }
+
+                        UsbHardwareVolumeModeSelector(
+                            currentMode = volMode,
+                            isEn = isEn,
+                            onSelectMode = { nextMode ->
+                                if (nextMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK) {
+                                    showFullScaleConfirmDialog = true
+                                } else {
+                                    UsbExclusiveAudioManager.setHardwareVolumeMode(context, nextMode)
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -591,6 +575,8 @@ internal fun UsbExclusiveQuickControlSheet(
                     }
                 }
             }
+            // 4. 折叠式硬件诊断信息（默认关闭 0 开销，按需展开刷新并一键复制）
+            UsbDiagnosticsCollapsibleCard(isEn = isEn)
             Spacer(modifier = Modifier.height(6.dp))
         }
     }
@@ -696,4 +682,213 @@ internal fun UsbFullScaleVolumeConfirmDialog(
             }
         }
     )
+}
+
+@Composable
+internal fun UsbHardwareVolumeModeSelector(
+    currentMode: UsbHardwareVolumeMode,
+    isEn: Boolean,
+    onSelectMode: (UsbHardwareVolumeMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = if (isEn) "Volume Control Compatibility" else "音量兼容模式（无声/音量异常时可切换）",
+            fontSize = 11.2.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            UsbModeChoiceTile(
+                title = if (isEn) "Hardware" else "硬件音量",
+                subtitle = if (isEn) "Bit-Perfect" else "默认推荐",
+                selected = currentMode == UsbHardwareVolumeMode.AUTO_HARDWARE,
+                accentColor = ConceptMintAccent,
+                onClick = { onSelectMode(UsbHardwareVolumeMode.AUTO_HARDWARE) },
+                modifier = Modifier.weight(1f)
+            )
+            UsbModeChoiceTile(
+                title = if (isEn) "0 dB + Soft" else "0 dB+软件",
+                subtitle = if (isEn) "Fix mute bug" else "防固件静音",
+                selected = currentMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL,
+                accentColor = ConceptCyanAccent,
+                onClick = { onSelectMode(UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL) },
+                modifier = Modifier.weight(1f)
+            )
+            UsbModeChoiceTile(
+                title = if (isEn) "0 dB Lock" else "0 dB 锁定",
+                subtitle = if (isEn) "Ext. amp" else "外接台放",
+                selected = currentMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK,
+                accentColor = ConceptAmberAccent,
+                onClick = { onSelectMode(UsbHardwareVolumeMode.FIXED_0DB_LOCK) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun UsbDiagnosticsCollapsibleCard(
+    isEn: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    var diagText by remember { mutableStateOf("") }
+    val cardBg = conceptElevatedSurfaceColor()
+    val subText = MaterialTheme.colorScheme.onSurfaceVariant
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            diagText = withContext(Dispatchers.IO) {
+                UsbExclusiveAudioManager.buildDiagnosticsReport()
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardBg,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .softRowClickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BugReport,
+                        contentDescription = null,
+                        tint = subText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (isEn) "Hardware Diagnostics" else "硬件诊断信息（一键复制）",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = subText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            ConceptSmoothCollapsible(
+                expanded = expanded,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val scope = rememberCoroutineScope()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = diagText.ifBlank { if (isEn) "Loading..." else "读取中..." },
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = subText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                                    scope.launch {
+                                        diagText = withContext(Dispatchers.IO) {
+                                            UsbExclusiveAudioManager.buildDiagnosticsReport()
+                                        }
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = subText, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isEn) "Refresh" else "刷新诊断",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ConceptMintAccent.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .softCardClickable(shape = RoundedCornerShape(10.dp)) {
+                                    val latest = UsbExclusiveAudioManager.buildDiagnosticsReport()
+                                    diagText = latest
+                                    runCatching {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("BreezeMusic USB Diagnostics", latest))
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (isEn) "USB diagnostics copied" else "已复制 USB 硬件诊断信息",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ConceptMintAccent, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isEn) "Copy Report" else "一键复制",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ConceptMintAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -555,10 +555,21 @@ class UsbExclusiveAndCommentsParityTest {
         )
         assertEquals("硬件时钟必须严格单调不倒退", p1, p2)
 
-        // 5. 顶栏硬件独占胶囊与待授权文案校验
+        // 5. 顶栏硬件独占胶囊、待播切钟诚实状态与待授权文案校验
+        val readyNotStreamingCapsule = UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(
+            UsbExclusiveAudioState(
+                activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+                isHardwareStreamActive = false,
+                uacVersionLabel = "UAC 2.0",
+                negotiatedSampleRateHz = 192_000
+            ),
+            isEnglish = false
+        )
+        assertEquals("USB 待播切钟 · 192kHz", readyNotStreamingCapsule)
         val hwCapsule = UsbExclusiveAudioManager.buildPlayerTopBarCapsuleText(
             UsbExclusiveAudioState(
                 activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+                isHardwareStreamActive = true,
                 uacVersionLabel = "UAC 2.0",
                 negotiatedSampleRateHz = 192_000
             ),
@@ -641,6 +652,7 @@ class UsbExclusiveAndCommentsParityTest {
             isSupportedOnFlavor = true,
             isPreferenceEnabled = true,
             activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+            isHardwareStreamActive = true,
             connectedUsbDevice = UsbDacDeviceSnapshot(1, "DTC 480", 11),
             uacVersionLabel = "UAC 2.0",
             negotiatedSampleRateHz = 96_000,
@@ -659,5 +671,83 @@ class UsbExclusiveAndCommentsParityTest {
         assertEquals("硬件音量与欠载遥测更新不应改变顶栏切片，确保 0 冗余重组", sliceA, sliceB)
         assertTrue(sliceA.shouldShowCapsule)
         assertEquals("USB 硬件独占 · 96kHz", sliceA.capsuleText)
+    }
+
+    @Test
+    fun testUsbIssue10RootCauseFixes_MultiFuPipelineImplicitFeedbackAndLifecycleGuards() {
+        // 1. UAC2 多级 Feature Unit + Extension Unit (0x09) + Clock Multiplier (0x0C) + Implicit Feedback IN Alt + Full-Speed 启发式
+        val rawComplex = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(9, 0x02, 0x00, 0x01, 3, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0)) // AC UAC2
+            write(byteArrayOf(8, 0x24, 0x0A, 0x29, 0x03, 0x07, 0x00, 0x00)) // Clock Source 0x29
+            write(byteArrayOf(7, 0x24, 0x0C, 0x2A, 0x29, 0x00, 0x00)) // Clock Multiplier 0x2A -> 0x29
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x2A, 2, 0x03, 0, 0, 0, 0, 0, 0, 0)) // Input Terminal
+            // Secondary FU #2 (Mute+Vol) -> Extension Unit #5 -> Primary FU #6 (Mute+Vol) -> Output Terminal #3
+            write(byteArrayOf(18, 0x24, 0x06, 2, 1, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0))
+            write(byteArrayOf(13, 0x24, 0x09, 5, 0x00, 0x00, 1, 2, 2, 0x03, 0, 0, 0)) // Extension Unit #5 src=#2
+            write(byteArrayOf(18, 0x24, 0x06, 6, 5, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0))
+            write(byteArrayOf(12, 0x24, 0x03, 3, 0x02, 0x03, 0, 6, 0x2A, 0, 0, 0))
+            // AS OUT intf=1 alt=1 (Async ISO OUT, no explicit feedback EP, maxPkt=288 -> Full-Speed UAC2)
+            write(byteArrayOf(9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 3, 24))
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x20, 0x01, 1)) // EP 0x01 OUT Async, maxPkt=288
+            // AS IN intf=2 alt=1 (Capture IN EP 0x82 Async for implicit feedback)
+            write(byteArrayOf(9, 0x04, 2, 1, 1, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 3, 24))
+            write(byteArrayOf(7, 0x05, 0x82.toByte(), 0x05, 0x20, 0x01, 1)) // EP 0x82 IN Async, maxPkt=288
+        }.toByteArray()
+
+        val parsed = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawComplex)
+        assertTrue("含 Extension Unit + Clock Multiplier 的 UAC2 拓扑应解析成功", parsed.isValid)
+        assertEquals("应穿透 Clock Multiplier 追溯到真实 Clock Source 0x29", 0x29, parsed.clockSourceId)
+        assertEquals("应采集播放链路上全部 2 个 Feature Unit", 2, parsed.playbackFeatureUnits.size)
+        val outAlt = parsed.outAltSettings.first()
+        val implicitIn = com.concept.music.service.usb.UacDescriptorModel.findImplicitFeedbackInAlt(parsed, outAlt)
+        assertNotNull("无显式反馈端点时应匹配到 AS IN 隐式反馈端点", implicitIn)
+        assertEquals(0x82, implicitIn!!.epInAddress)
+
+        // 1b. Full-Speed UAC2（如 Apple USB-C 3-byte 10.14 反馈端点）启发式防误判校验
+        val rawFullSpeedUac2 = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(9, 0x02, 0x00, 0x01, 2, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0))
+            write(byteArrayOf(8, 0x24, 0x0A, 0x10, 0x03, 0x07, 0x00, 0x00))
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x10, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
+            write(byteArrayOf(12, 0x24, 0x03, 2, 0x02, 0x03, 0, 1, 0x10, 0, 0, 0))
+            write(byteArrayOf(9, 0x04, 1, 1, 2, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 3, 24))
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x26, 0x01, 1)) // EP 0x01 OUT Async, maxPkt=294
+            write(byteArrayOf(7, 0x05, 0x81.toByte(), 0x11, 0x03, 0x00, 1)) // EP 0x81 IN Feedback 3B (10.14 Full-Speed)
+        }.toByteArray()
+        val parsedFs = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawFullSpeedUac2)
+        assertTrue("3 字节 10.14 反馈端点必须精确识别为 Full-Speed UAC2", parsedFs.descriptorIndicatesFullSpeed && !parsedFs.descriptorIndicatesHighSpeed)
+
+        // 2. 动态深度 ISO URB 管线 (32ms 抗 HyperOS 调度抖动)
+        val hsPipe = com.concept.music.service.usb.UacDescriptorModel.computeIsoUrbPipeline(8_000)
+        assertEquals(16, hsPipe.packetsPerUrb)
+        assertEquals(16, hsPipe.numOutUrbs)
+        val fsPipe = com.concept.music.service.usb.UacDescriptorModel.computeIsoUrbPipeline(1_000)
+        assertEquals(4, fsPipe.packetsPerUrb)
+        assertEquals(8, fsPipe.numOutUrbs)
+
+        // 3. 关键源码级回归守护：全 Deck UsbRoutingAudioSink、playRequested 持久化、粘性重绑、Comtrue 20ms 时序与首包同步握手
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/build.gradle.kts").exists() }
+        val sinkSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/usb/UsbRoutingAudioSink.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("UsbRoutingAudioSink 必须持久化 playRequested 跨越 play()->configure()", sinkSrc.contains("private var playRequested: Boolean = false") && sinkSrc.contains("if (playRequested)"))
+        assertTrue("UsbRoutingAudioSink configure 失败必须回调释放内核驱动绝不静默假活", sinkSrc.contains("onStreamConfigureFailedAction(nativeCfg.status, sr)"))
+
+        val playbackSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/PlaybackService.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("DualDeck 所有非车机 Deck 都必须包装 UsbRoutingAudioSink 并按 primaryDeckFlag 门控", playbackSrc.contains("isDeckPrimaryProvider = { primaryDeckFlag.get() }"))
+
+        val mgrSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/UsbExclusiveAudioManager.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("UsbExclusiveAudioManager 必须采用粘性 pendingAudioTrackRebind 免疫 DISCONNECT 竞态", mgrSrc.contains("pendingAudioTrackRebind"))
+
+        val isoCpp = java.io.File(root, "app/src/main/cpp/usbdac/usb_iso_engine.cpp").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("C++ 引擎必须包含 Comtrue 0x2fc6 / Savitech 0x262a 20ms 固件控制延迟", isoCpp.contains("0x2fc6") && isoCpp.contains("ctlDelay("))
+        assertTrue("C++ 引擎必须具备首包提交同步握手 startCv_ 与 CLOCK_VALID 探测", isoCpp.contains("startCv_") && isoCpp.contains("CLOCK_VALID"))
+        assertTrue("C++ 引擎必须追踪 nonZeroPcmFrames_ 与退出时对全部接口执行 USBDEVFS_CONNECT", isoCpp.contains("nonZeroPcmFrames_") && isoCpp.contains("USBDEVFS_CONNECT"))
     }
 }
