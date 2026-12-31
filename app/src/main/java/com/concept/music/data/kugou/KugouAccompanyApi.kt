@@ -3,9 +3,14 @@ package com.concept.music.data.kugou
 import com.concept.music.data.model.AudioQuality
 import com.concept.music.data.model.Song
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -29,7 +34,14 @@ internal object KugouAccompanyMatcher {
     )
 
     private val ACCOMPANY_TITLE_STRIP_REGEX = Regex(
-        """(?i)(?:[（(\[【]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|原版ktv伴奏|instrumental|inst\.?|karaoke|off\s*vocal)\s*[）)\]】]|\s*[-–—]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)|\s+(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)\b)""",
+        """(?:[（(\[【]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|原版ktv伴奏|instrumental|inst\.?|karaoke|off\s*vocal)\s*[）)\]】]|\s*[-–—]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)|\s+(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val WHITESPACE_RUN_REGEX = Regex("""\s+""")
+
+    private val ARTIST_SPLIT_REGEX = Regex(
+        """[、/,&+，]|\s+(?:feat\.?|ft\.?|&|x)\s+""",
         RegexOption.IGNORE_CASE
     )
 
@@ -90,7 +102,7 @@ internal object KugouAccompanyMatcher {
                 cur = next
             }
         }
-        return cur.replace(Regex("""\s+"""), " ").trim().ifBlank { rawTitle.trim() }
+        return cur.replace(WHITESPACE_RUN_REGEX, " ").trim().ifBlank { rawTitle.trim() }
     }
 
     /**
@@ -149,9 +161,8 @@ internal object KugouAccompanyMatcher {
             return true
         }
         if (pRaw.equals(cRaw, ignoreCase = true)) return true
-        val splitRegex = Regex("[、/,&+，]|\\s+(?:feat\\.?|ft\\.?|&|x)\\s+", RegexOption.IGNORE_CASE)
-        val pTokens = pRaw.split(splitRegex).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
-        val cTokens = cRaw.split(splitRegex).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        val pTokens = pRaw.split(ARTIST_SPLIT_REGEX).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        val cTokens = cRaw.split(ARTIST_SPLIT_REGEX).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
         if (pTokens.isEmpty() || cTokens.isEmpty()) return false
         return pTokens.any { it in cTokens }
     }
@@ -257,7 +268,7 @@ internal object KugouAccompanyMatcher {
         originalHashes: Set<String> = collectOriginalSongHashes(original)
     ): String? {
         val songType = item.number("song_type") ?: item.number("songType") ?: -1
-        if (songType !in setOf(0, 6)) return null
+        if (songType != 0 && songType != 6) return null
 
         val accHash = (item.text("hash")
             ?: item.text("accompany_hash")
@@ -333,36 +344,47 @@ internal object KugouAccompanyMatcher {
     }
 }
 
+// 单例懒加载伴奏探活客户端（3s 超时 + 禁自动重定向 + 公网 DNS，直击 SecurityGuards 零分配快路径并复用连接池）
+private val accompanyProbeClient: okhttp3.OkHttpClient by lazy {
+    NetworkClientProvider.baseClient.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(com.concept.music.util.SecurityGuards.publicOnlyDns)
+        .build()
+}
+
+private const val ACCOMPANY_RESOLVE_TOTAL_TIMEOUT_MS = 12_000L
+
 /**
  * 对候选伴奏直链执行 3 秒超时的 `Range: bytes=0-63` 探活校验，精准过滤 `fspc` HTTP 403/404 死链：
- * 仅接受 HTTP 206 / 200 且返回有效非空非 HTML 响应体的真实音频直链。
+ * - 强制切入 `Dispatchers.IO` 执行同步探活，彻底杜绝伴奏切歌时主线程抛 `NetworkOnMainThreadException`；
+ * - 仅接受 HTTP 206 / 200 且返回有效非空非 HTML 响应体的真实音频直链；
+ * - 对 HTTP 206 短范围响应读完剩余几十字节并正常 `close()` 归还连接池，仅对 HTTP 200 大响应或异常状态调 `cancel()`。
  */
-internal suspend fun MusicApiRepository.probeAccompanyUrlAlive(url: String): Boolean {
-    if (url.isBlank()) return false
+internal suspend fun MusicApiRepository.probeAccompanyUrlAlive(url: String): Boolean = withContext(Dispatchers.IO) {
+    if (url.isBlank()) return@withContext false
     if (!com.concept.music.service.AppPermissionManager.isPermissionEnabled(
             com.concept.music.service.AppPermissionType.NETWORK_ACCESS
         )
     ) {
-        return false
+        return@withContext false
     }
     if (!com.concept.music.util.SecurityGuards.isSafeExternalMediaUrl(url)) {
-        return false
+        return@withContext false
     }
     val parentJob = currentCoroutineContext()[Job]
     val activeCall = AtomicReference<okhttp3.Call?>(null)
     val cancelHandle = parentJob?.invokeOnCompletion { cause ->
         if (cause != null) activeCall.get()?.cancel()
     }
-    return try {
+    try {
         currentCoroutineContext().ensureActive()
-        val probeClient = NetworkClientProvider.baseClient.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(3, TimeUnit.SECONDS)
-            .build()
         suspendRunCatching {
             com.concept.music.util.SecurityGuards.executeSafeExternalMediaGet(
-                baseClient = probeClient,
+                baseClient = accompanyProbeClient,
                 initialUrl = url,
                 headers = mapOf(
                     "Range" to "bytes=0-63",
@@ -383,11 +405,27 @@ internal suspend fun MusicApiRepository.probeAccompanyUrlAlive(url: String): Boo
                     activeCall.get()?.cancel()
                     return@use false
                 }
-                val bodyStream = resp.body?.byteStream() ?: return@use false
-                val probeBytes = ByteArray(16)
-                val read = bodyStream.read(probeBytes)
-                activeCall.get()?.cancel()
-                read >= 4
+                val body = resp.body ?: return@use false
+                val contentLen = body.contentLength()
+                val bodyStream = body.byteStream()
+                val probeBytes = ByteArray(64)
+                val firstRead = bodyStream.read(probeBytes, 0, 16)
+                if (firstRead < 4) {
+                    activeCall.get()?.cancel()
+                    return@use false
+                }
+                // 206 小切片（<=256B）顺手耗尽剩余字节让 OkHttp 干净归还 TCP/TLS 连接复用，消除后续 ExoPlayer 重复握手
+                if (resp.code == 206 && contentLen in 1L..256L) {
+                    var drained = firstRead
+                    while (drained < 256) {
+                        val n = bodyStream.read(probeBytes)
+                        if (n <= 0) break
+                        drained += n
+                    }
+                } else {
+                    activeCall.get()?.cancel()
+                }
+                true
             }
         }.getOrDefault(false)
     } finally {
@@ -419,7 +457,12 @@ internal suspend fun MusicApiRepository.resolveMagicMultiTrackAccompany(
     val vipToken = session.vipToken?.takeIf { it.isNotBlank() } ?: token
     val clientTime = System.currentTimeMillis() / 1000
     val salt = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA"
-    val targetHash = song.hash.ifBlank { song.hash320.ifBlank { song.hash128 } }.trim().lowercase(Locale.ROOT)
+    val targetHash = song.hash
+        .ifBlank { song.hash320 }
+        .ifBlank { song.hash128 }
+        .ifBlank { song.mp3Hash128 }
+        .ifBlank { song.hashFlac }
+        .trim().lowercase(Locale.ROOT)
     if (!KugouAccompanyMatcher.isValidHexHash(targetHash)) return null
 
     val key = KugouSigner.md5("${targetHash}185672dd44712f60bb1736df5a377e823116${d.mid}$userId")
@@ -467,9 +510,11 @@ internal suspend fun MusicApiRepository.resolveMagicMultiTrackAccompany(
         "clienttime" to clientTime.toString()
     )
 
+    // tracker.kugou.com 主路由本身会经 KugouTransport 自动故障转移至 gateway/gatewayretry，避免重复请求；仅补正交 trackercdn 兜底
     val resp = suspendRunCatching {
         transport.callAdvanced(
             path = "/v5/url",
+            host = "https://tracker.kugou.com",
             session = session,
             query = query,
             headers = headers,
@@ -477,17 +522,6 @@ internal suspend fun MusicApiRepository.resolveMagicMultiTrackAccompany(
             includeDefaultParams = false
         )
     }.getOrNull()?.takeIf { KugouAccompanyMatcher.extractAllCandidateStreamUrls(it.data).isNotEmpty() }
-        ?: suspendRunCatching {
-            transport.callAdvanced(
-                path = "/v5/url",
-                host = "https://tracker.kugou.com",
-                session = session,
-                query = query,
-                headers = headers,
-                sign = false,
-                includeDefaultParams = false
-            )
-        }.getOrNull()?.takeIf { KugouAccompanyMatcher.extractAllCandidateStreamUrls(it.data).isNotEmpty() }
         ?: suspendRunCatching {
             transport.callAdvanced(
                 path = "/v5/url",
@@ -586,14 +620,20 @@ internal suspend fun MusicApiRepository.resolveNsongacsingAccompany(
     session: KugouSession?,
     originalHashes: Set<String>
 ): PlaybackResult? {
-    val candidateHashes = LinkedHashSet<String>(4)
+    // 1. 若曲目已携带有效 accompanyHash，先直连 cmd=25 验证（命中即省 1 次 nsongacsing 往返；失败后再完整遍历全部 seedHashes）
+    val triedHashes = HashSet<String>(4)
     if (KugouAccompanyMatcher.isValidHexHash(song.accompanyHash)) {
         val knownAcc = song.accompanyHash.trim().lowercase(Locale.ROOT)
         if (knownAcc !in originalHashes) {
-            candidateHashes.add(knownAcc)
+            triedHashes.add(knownAcc)
+            val directCdn = resolveKtvSingAccompanyViaCmd25(knownAcc, song.durationMs, session)
+            if (directCdn != null && directCdn.url.isNotBlank()) {
+                return directCdn
+            }
         }
     }
 
+    val candidateHashes = LinkedHashSet<String>(4)
     val cleanTitle = KugouAccompanyMatcher.cleanQueryTitleForAccompany(song.title)
     val cleanArtist = song.artist.trim().takeUnless { it == "未知歌手" || it == "群星" }.orEmpty()
     val fileName = if (cleanArtist.isNotBlank()) "$cleanArtist - $cleanTitle" else cleanTitle
@@ -636,7 +676,7 @@ internal suspend fun MusicApiRepository.resolveNsongacsingAccompany(
             }
             for (item in items) {
                 val validAccHash = KugouAccompanyMatcher.parseAndValidateNsongacsingItem(song, item, originalHashes)
-                if (validAccHash != null) {
+                if (validAccHash != null && validAccHash !in triedHashes) {
                     candidateHashes.add(validAccHash)
                 }
             }
@@ -748,40 +788,78 @@ internal suspend fun MusicApiRepository.resolveOfficialAccompanimentImpl(
     val isSameAccountScope: () -> Boolean = {
         if (lockedCtx != null) accounts.isCurrent(lockedCtx) else accounts.context() == null
     }
-    val baseHashLower = song.hash.ifBlank { song.hash320.ifBlank { song.hash128 } }.trim().lowercase(Locale.ROOT)
-    val accCacheKey = "${userScope}_acc3_${baseHashLower}_${preferredQuality.apiValue}"
-    getValidCachedPlayback(accCacheKey)?.let { cached ->
-        if (cached.accompanySourceType != AccompanySourceType.NONE && cached.url.isNotBlank()) {
-            return cached
+    val baseHashLower = song.hash
+        .ifBlank { song.hash320 }
+        .ifBlank { song.hash128 }
+        .ifBlank { song.mp3Hash128 }
+        .ifBlank { song.hashFlac }
+        .trim().lowercase(Locale.ROOT)
+    val cacheableHash = baseHashLower.isNotBlank()
+    val accCacheKey = if (cacheableHash) "${userScope}_acc3_${baseHashLower}_${preferredQuality.apiValue}" else ""
+    val missKey = if (cacheableHash) "${userScope}_acc3_miss_${baseHashLower}" else ""
+    if (accCacheKey.isNotBlank()) {
+        getValidCachedPlayback(accCacheKey)?.let { cached ->
+            if (cached.accompanySourceType != AccompanySourceType.NONE && cached.url.isNotBlank()) {
+                return cached
+            }
         }
     }
-
-    val originalHashes = KugouAccompanyMatcher.collectOriginalSongHashes(song)
-
-    // Tier 1: VIP 魔法多轨 (.mkv 双音轨，0ms 歌词同步)
-    val tier1 = suspendRunCatching { resolveMagicMultiTrackAccompany(song, session) }.getOrNull()
-    if (tier1 != null && tier1.url.isNotBlank()) {
-        if (isSameAccountScope()) putCachedPlayback(accCacheKey, tier1)
-        return tier1
+    if (missKey.isNotBlank() && isAccompanyNegativeCached(missKey)) {
+        throw NoOfficialAccompanyAvailableException("《${song.title}》暂无云端官方伴奏")
     }
 
-    // Tier 2: 酷狗官方曲库高品/无损原版伴奏
-    val tier2 = suspendRunCatching {
-        resolveOfficialCatalogAccompany(song, session, preferredQuality, originalHashes)
-    }.getOrNull()
-    if (tier2 != null && tier2.url.isNotBlank()) {
-        if (isSameAccountScope()) putCachedPlayback(accCacheKey, tier2)
-        return tier2
-    }
+    val singleFlightKey = accCacheKey.ifBlank { "${userScope}_acc3_id_${song.id}_${preferredQuality.apiValue}" }
+    val deferred = inFlightPlayback.computeIfAbsent(singleFlightKey) {
+        inFlightScope.async(start = CoroutineStart.LAZY) {
+            if (accCacheKey.isNotBlank()) {
+                getValidCachedPlayback(accCacheKey)?.let { cached ->
+                    if (cached.accompanySourceType != AccompanySourceType.NONE && cached.url.isNotBlank()) {
+                        return@async cached
+                    }
+                }
+            }
+            val originalHashes = KugouAccompanyMatcher.collectOriginalSongHashes(song)
+            val resolved = withTimeoutOrNull(ACCOMPANY_RESOLVE_TOTAL_TIMEOUT_MS) {
+                // Tier 1: VIP 魔法多轨 (.mkv 双音轨，0ms 歌词同步)
+                val tier1 = suspendRunCatching { resolveMagicMultiTrackAccompany(song, session) }.getOrNull()
+                if (tier1 != null && tier1.url.isNotBlank()) {
+                    return@withTimeoutOrNull tier1
+                }
 
-    // Tier 3: 酷狗唱唱白名单伴奏池 + cmd=25 多 CDN 探活
-    val tier3 = suspendRunCatching {
-        resolveNsongacsingAccompany(song, session, originalHashes)
-    }.getOrNull()
-    if (tier3 != null && tier3.url.isNotBlank()) {
-        if (isSameAccountScope()) putCachedPlayback(accCacheKey, tier3)
-        return tier3
-    }
+                // Tier 2: 酷狗官方曲库高品/无损原版伴奏
+                val tier2 = suspendRunCatching {
+                    resolveOfficialCatalogAccompany(song, session, preferredQuality, originalHashes)
+                }.getOrNull()
+                if (tier2 != null && tier2.url.isNotBlank()) {
+                    return@withTimeoutOrNull tier2
+                }
 
-    throw NoOfficialAccompanyAvailableException("《${song.title}》暂无云端官方伴奏")
+                // Tier 3: 酷狗唱唱白名单伴奏池 + cmd=25 多 CDN 探活
+                val tier3 = suspendRunCatching {
+                    resolveNsongacsingAccompany(song, session, originalHashes)
+                }.getOrNull()
+                if (tier3 != null && tier3.url.isNotBlank()) {
+                    return@withTimeoutOrNull tier3
+                }
+                null
+            }
+            if (resolved != null && resolved.url.isNotBlank()) {
+                if (isSameAccountScope() && accCacheKey.isNotBlank()) {
+                    putCachedPlayback(accCacheKey, resolved)
+                    clearAccompanyNegativeCache(missKey)
+                }
+                return@async resolved
+            }
+            if (isSameAccountScope() && missKey.isNotBlank()) {
+                markAccompanyNegativeCache(missKey)
+            }
+            throw NoOfficialAccompanyAvailableException("《${song.title}》暂无云端官方伴奏")
+        }.also { created ->
+            created.invokeOnCompletion {
+                inFlightPlayback.remove(singleFlightKey, created)
+            }
+        }
+    }
+    deferred.start()
+    return deferred.await()
 }

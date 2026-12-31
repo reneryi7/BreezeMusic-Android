@@ -84,8 +84,9 @@ private:
     std::vector<uint8_t> buffer_;
     size_t capacity_ = 0;
     size_t mask_ = 0;
-    std::atomic<uint64_t> writePos_{0};
-    std::atomic<uint64_t> readPos_{0};
+    // Separate 64-byte cache lines to eliminate false sharing between audio producer and ISO consumer cores
+    alignas(64) std::atomic<uint64_t> writePos_{0};
+    alignas(64) std::atomic<uint64_t> readPos_{0};
 };
 
 /**
@@ -225,12 +226,14 @@ private:
 
     SpscAudioRingBuffer ringBuffer_;
 
-    // Worker startup synchronization (first URB submit verification)
+    // Worker startup & pause-idle low-power wakeup synchronization
     std::mutex startMutex_;
     std::condition_variable startCv_;
     bool startReady_ = false;
     int initialSubmittedUrbs_ = 0;
     int initialSubmitErrno_ = 0;
+    std::mutex pauseWakeMutex_;
+    std::condition_variable pauseWakeCv_;
 
     // Worker thread & real-time atomics
     std::thread workerThread_;
@@ -255,6 +258,8 @@ private:
     std::atomic<uint64_t> nonZeroPcmFrames_{0};
     std::atomic<uint32_t> fadeOutRemainingFrames_{0};
     std::atomic<uint32_t> fadeOutTotalFrames_{0};
+    std::atomic<uint32_t> fadeInRemainingFrames_{0};
+    std::atomic<uint32_t> fadeInTotalFrames_{0};
     std::atomic<float> softwareVolumeGain_{1.0f};
     std::atomic<float> playerEnvelopeGain_{1.0f};
 

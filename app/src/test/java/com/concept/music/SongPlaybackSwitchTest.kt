@@ -1158,6 +1158,27 @@ class SongPlaybackSwitchTest {
             "切到无云端伴奏歌曲后必须提示无伴奏并已切回原唱，实际=${viewModel.uiState.value.error}",
             viewModel.uiState.value.error?.contains("暂无云端伴奏") == true
         )
+
+        // 5. 伴奏稳定性与性能源码守卫：IO 切线程防 NetworkOnMainThreadException、单例探活连接池复用、单飞去重与序列号防竞态
+        val accApiSrc = java.io.File(projectRoot, "app/src/main/java/com/concept/music/data/kugou/KugouAccompanyApi.kt")
+            .readText(Charsets.UTF_8)
+        assertTrue(
+            "probeAccompanyUrlAlive 必须切入 Dispatchers.IO 并复用单例 accompanyProbeClient",
+            accApiSrc.contains("probeAccompanyUrlAlive(url: String): Boolean = withContext(Dispatchers.IO)") &&
+                accApiSrc.contains("private val accompanyProbeClient: okhttp3.OkHttpClient by lazy")
+        )
+        assertTrue(
+            "resolveOfficialAccompanimentImpl 必须接入 inFlightPlayback 单飞去重、总超时与负缓存",
+            accApiSrc.contains("inFlightPlayback.computeIfAbsent") &&
+                accApiSrc.contains("ACCOMPANY_RESOLVE_TOTAL_TIMEOUT_MS") &&
+                accApiSrc.contains("isAccompanyNegativeCached")
+        )
+        val commentsExtSrc = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/viewmodel/MusicPlayerCommentsAndSettingsExt.kt")
+            .readText(Charsets.UTF_8)
+        assertTrue(
+            "toggleAccompanyModeImpl 必须使用 accompanyProbeRequestSeq 防旧探测 finally 误清状态且支持点击取消探测",
+            commentsExtSrc.contains("accompanyProbeRequestSeq") && commentsExtSrc.contains("已取消伴奏匹配")
+        )
     }
 
     private class TestSessionStore : SessionStore {

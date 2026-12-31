@@ -61,8 +61,10 @@ internal fun MusicPlayerViewModel.playSongImpl(
     qualityOverride: AudioQuality? = null,
     transientNotice: String? = null
 ) {
+    accompanyProbeRequestSeq++
     accompanyProbeJob?.cancel()
     accompanyProbeJob = null
+    prefetchedAccompanySourceByMediaId.clear()
     val isAutoSkipCall = pendingAutoSkipChain
     val autoSkipNotice = pendingAutoSkipNotice
     val effectiveNotice = transientNotice ?: autoSkipNotice
@@ -277,12 +279,14 @@ internal fun MusicPlayerViewModel.playSongImpl(
                 }
             } else null
             val playbackResult = if (useAccompany) {
-                val accResult = try {
-                    VipManager.music.resolvePlayback(song, playQuality, useAccompaniment = true)
-                } catch (ce: kotlinx.coroutines.CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
+                val accResult = withContext(Dispatchers.IO) {
+                    try {
+                        VipManager.music.resolvePlayback(song, playQuality, useAccompaniment = true)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
                 if (accResult != null && accResult.url.isNotBlank() &&
                     accResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
@@ -445,6 +449,7 @@ internal fun MusicPlayerViewModel.playSongImpl(
             if (shouldUseDspAntiPopFade) {
                 AudioEffectManager.requestAntiPopFadeIn(durationMs = if (isStartupAutoResume) 96 else 64)
             }
+            isSwitchingAccompanyStream = false
             player.prepare()
             if (mutableState.value.climaxModeEnabled && seekToPositionMs == 0L) {
                 triggerClimaxSmoothFadeIn()
@@ -688,6 +693,12 @@ internal fun MusicPlayerViewModel.syncPlayerImpl() {
             } else {
                 runCatching { VipManager.music.getSongCommentCount(alignedSong) }.getOrDefault(0)
             }
+            val alignedAccSource = player.currentMediaItem?.mediaMetadata?.extras
+                ?.getString(PlaybackCoordinator.EXTRA_ACCOMPANY_SOURCE_TYPE)
+                ?.let { raw -> runCatching { com.concept.music.data.kugou.AccompanySourceType.valueOf(raw) }.getOrNull() }
+                ?: com.concept.music.data.kugou.AccompanySourceType.NONE
+            val alignedHasAccompany = alignedAccSource != com.concept.music.data.kugou.AccompanySourceType.NONE
+            PlaybackCoordinator.accompanyModeEnabledSnapshot = alignedHasAccompany
             var alignedQueueSnapshot = emptyList<Song>()
             var alignedIdxSnapshot = 0
             mutableState.update { cur ->
@@ -701,6 +712,9 @@ internal fun MusicPlayerViewModel.syncPlayerImpl() {
                     playlistQueue = alignedQueue,
                     currentIndex = alignedIdx,
                     durationMs = alignedSong.durationMs,
+                    accompanyModeEnabled = alignedHasAccompany,
+                    accompanyProbing = false,
+                    accompanySourceType = alignedAccSource,
                     songDetail = VipManager.music.songDetail(alignedSong),
                     commentTargetSong = null,
                     comments = emptyList(),
@@ -714,6 +728,7 @@ internal fun MusicPlayerViewModel.syncPlayerImpl() {
             pendingFastSwitchFinalizeMediaId = null
             prefetchedNextQueueIndex = -1
             prefetchedNextSongKey = ""
+            prefetchedAccompanySourceByMediaId.clear()
             loadLyric(alignedSong)
             refreshCurrentSongCommentCountImpl(alignedSong, delayMs = if (preCachedAlignedCount > 0) 200L else 0L)
             if ((playerOverride == null || allowPrefetchedFastSwitchForTest) &&

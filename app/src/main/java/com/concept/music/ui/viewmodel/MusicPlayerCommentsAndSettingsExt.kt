@@ -740,6 +740,7 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
     val stBefore = mutableState.value
     val currentSong = stBefore.currentSong
     if (currentSong != null && (currentSong.isLocalSong || currentSong.isCloudSong)) {
+        accompanyProbeRequestSeq++
         accompanyProbeJob?.cancel()
         accompanyProbeJob = null
         if (stBefore.accompanyModeEnabled || stBefore.accompanyProbing) {
@@ -755,12 +756,19 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
         postError("本地/云盘歌曲暂无云端伴奏")
         return
     }
+    // 探测中再次点击：允许用户立即取消当前弱网探测并复位，绝不死等锁死按钮
     if (stBefore.accompanyProbing) {
+        accompanyProbeRequestSeq++
+        accompanyProbeJob?.cancel()
+        accompanyProbeJob = null
+        mutableState.update { it.copy(accompanyProbing = false) }
+        postError("已取消伴奏匹配")
         return
     }
     val nextAccompany = !stBefore.accompanyModeEnabled
     if (!nextAccompany) {
         // 关闭云端伴奏，切回原唱
+        accompanyProbeRequestSeq++
         accompanyProbeJob?.cancel()
         accompanyProbeJob = null
         PlaybackCoordinator.accompanyModeEnabledSnapshot = false
@@ -774,11 +782,16 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
         val st = mutableState.value
         val song = st.currentSong ?: return
         if (!st.isPlaying && activePlayer?.isPlaying != true && resolveJob?.isActive != true && !isPendingStartupAutoPlay) {
+            prefetchJob?.cancel()
+            carPrecacheJob?.cancel()
+            clearPrefetchedPlayerItems()
+            prefetchedAccompanySourceByMediaId.clear()
             activePlayer?.clearMediaItems()
             postError("已关闭云端伴奏")
             return
         }
         val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+        isSwitchingAccompanyStream = true
         playSongImpl(
             song = song.copy(playUrl = ""),
             queue = st.playlistQueue,
@@ -798,9 +811,10 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
     }
 
     // 无论播放中还是暂停态，开启云端伴奏前均先在后台 IO 预探云端三层伴奏：
-    // - 命中高质伴奏：播放中无缝切流并提示来源，暂停态更新开关并清理旧原唱缓冲待起播直接命中缓存；
+    // - 命中高质伴奏：播放中无缝切流并提示来源，暂停态更新开关并清理旧原唱/预载缓冲待起播直接命中缓存；
     // - 无云端伴奏：保持原唱零中断、不误亮开关，并给出明确无伴奏提示反馈。
     val targetSongId = song.id
+    val probeSeq = ++accompanyProbeRequestSeq
     accompanyProbeJob?.cancel()
     mutableState.update { it.copy(accompanyProbing = true) }
     accompanyProbeJob = viewModelScope.launch {
@@ -816,6 +830,7 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
                     null
                 }
             }
+            if (accompanyProbeRequestSeq != probeSeq) return@launch
             val stNow = mutableState.value
             if (stNow.currentSong?.id != targetSongId) return@launch
             if (preProbe == null || preProbe.url.isBlank() ||
@@ -842,6 +857,10 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
             }
             val isActivelyPlaying = stNow.isPlaying || activePlayer?.isPlaying == true || resolveJob?.isActive == true || isPendingStartupAutoPlay
             if (!isActivelyPlaying) {
+                prefetchJob?.cancel()
+                carPrecacheJob?.cancel()
+                clearPrefetchedPlayerItems()
+                prefetchedAccompanySourceByMediaId.clear()
                 mutableState.update { cur ->
                     cur.copy(
                         accompanyModeEnabled = true,
@@ -862,7 +881,10 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
                     accompanySourceType = preProbe.accompanySourceType
                 )
             }
+            // 先释放 accompanyProbeJob 引用再进入 playSongImpl，彻底消除协程自我取消反模式
+            accompanyProbeJob = null
             val currentPosition = currentSmoothPositionMs().takeIf { it > 0L } ?: stNow.currentPositionMs
+            isSwitchingAccompanyStream = true
             playSongImpl(
                 song = song.copy(playUrl = ""),
                 queue = stNow.playlistQueue,
@@ -873,8 +895,11 @@ internal fun MusicPlayerViewModel.toggleAccompanyModeImpl() {
                 transientNotice = sourceHint
             )
         } finally {
-            if (mutableState.value.accompanyProbing) {
-                mutableState.update { it.copy(accompanyProbing = false) }
+            if (accompanyProbeRequestSeq == probeSeq) {
+                accompanyProbeJob = null
+                if (mutableState.value.accompanyProbing) {
+                    mutableState.update { it.copy(accompanyProbing = false) }
+                }
             }
         }
     }

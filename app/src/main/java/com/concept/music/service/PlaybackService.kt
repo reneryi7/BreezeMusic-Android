@@ -468,8 +468,8 @@ class PlaybackService : MediaLibraryService() {
             val curItem = exo.currentMediaItem
             val isMultiTrackAcc = curItem?.mediaMetadata?.extras
                 ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+            val curOverrides = exo.trackSelectionParameters.overrides
             if (!isMultiTrackAcc) {
-                val curOverrides = exo.trackSelectionParameters.overrides
                 if (curOverrides.values.any { it.type == C.TRACK_TYPE_AUDIO }) {
                     exo.trackSelectionParameters = exo.trackSelectionParameters
                         .buildUpon()
@@ -482,11 +482,12 @@ class PlaybackService : MediaLibraryService() {
             val totalAudioTracks = audioGroups.sumOf { it.length }
             if (totalAudioTracks < 2) return
 
-            // 优先匹配标签明确标注伴奏的音轨，否则按酷狗多轨伴奏容器约定锁定第 0 条音轨（Track 0 = 伴奏）
-            var targetGroup: androidx.media3.common.Tracks.Group = audioGroups.first()
-            var targetTrackIdx = 0
+            // 仅从设备解码器支持的音轨中选择目标伴奏轨，避免强锁不受支持音轨抛出 PlaybackException
+            var targetGroup: androidx.media3.common.Tracks.Group? = null
+            var targetTrackIdx = -1
             outer@ for (g in audioGroups) {
                 for (i in 0 until g.length) {
+                    if (!g.isTrackSupported(i)) continue
                     val label = g.getTrackFormat(i).label?.lowercase().orEmpty()
                     if (label.contains("accompan") || label.contains("inst") || label.contains("伴奏")) {
                         targetGroup = g
@@ -495,6 +496,18 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             }
+            if (targetGroup == null) {
+                fallback@ for (g in audioGroups) {
+                    for (i in 0 until g.length) {
+                        if (g.isTrackSupported(i)) {
+                            targetGroup = g
+                            targetTrackIdx = i
+                            break@fallback
+                        }
+                    }
+                }
+            }
+            val chosenGroup = targetGroup ?: return
             val selectedCount = audioGroups.sumOf { g ->
                 var c = 0
                 for (i in 0 until g.length) {
@@ -502,12 +515,15 @@ class PlaybackService : MediaLibraryService() {
                 }
                 c
             }
-            val alreadySelected = targetGroup.isTrackSelected(targetTrackIdx) && selectedCount == 1
+            val hasStaleAudioOverride = curOverrides.values.any { ov ->
+                ov.type == C.TRACK_TYPE_AUDIO && ov.mediaTrackGroup != chosenGroup.mediaTrackGroup
+            }
+            val alreadySelected = chosenGroup.isTrackSelected(targetTrackIdx) && selectedCount == 1 && !hasStaleAudioOverride
             if (!alreadySelected) {
                 exo.trackSelectionParameters = exo.trackSelectionParameters
                     .buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                    .addOverride(androidx.media3.common.TrackSelectionOverride(targetGroup.mediaTrackGroup, targetTrackIdx))
+                    .addOverride(androidx.media3.common.TrackSelectionOverride(chosenGroup.mediaTrackGroup, targetTrackIdx))
                     .build()
             }
         }
@@ -1522,7 +1538,8 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                applyMultiTrackAccompanySelectionIfNeeded(exoPlayer.activeExoPlayer, tracks)
+                // 多轨伴奏 Track 0 锁定已由 DualDeckCrossfadePlayer 在主/副 Deck 监听首帧统一托管，此处仅同步多轨态的动态 Offload 门控
+                syncDynamicAudioOffloadInternal(allowDeferredExitOnScreenOn = false)
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {

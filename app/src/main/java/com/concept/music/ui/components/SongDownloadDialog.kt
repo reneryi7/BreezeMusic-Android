@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -618,20 +619,20 @@ fun SongDownloadDialog(
                                     }
                                 }
 
-                                val qualityRowBg by animateColorAsState(
+                                val qualityRowBgState = animateColorAsState(
                                     targetValue = if (isSelected) palette.selectedRowBg else palette.unselectedRowBg,
                                     animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                     label = "downloadQualityRowBg_${quality.name}"
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = qualityRowBg,
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .softCardClickable(shape = RoundedCornerShape(14.dp)) {
                                             userHasPickedQuality = true
                                             selectedQuality = quality
                                         }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .drawBehind { drawRect(color = qualityRowBgState.value) }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -1204,20 +1205,18 @@ private fun DownloadOptionTonalPill(
     unselectedFg: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    val bg by animateColorAsState(
+    val bgState = animateColorAsState(
         targetValue = if (selected) selectedBg else unselectedBg,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "downloadOptionPillBg"
     )
-    val fg by animateColorAsState(
-        targetValue = if (selected) selectedFg else unselectedFg,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "downloadOptionPillFg"
-    )
-    Surface(
-        shape = RoundedCornerShape(11.dp),
-        color = bg,
-        modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp), onClick = onClick)
+    val fg = if (selected) selectedFg else unselectedFg
+    Box(
+        modifier = Modifier
+            .softCardClickable(shape = RoundedCornerShape(11.dp), onClick = onClick)
+            .clip(RoundedCornerShape(11.dp))
+            .drawBehind { drawRect(color = bgState.value) },
+        contentAlignment = Alignment.Center
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

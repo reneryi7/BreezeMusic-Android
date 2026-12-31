@@ -102,7 +102,9 @@ internal fun PlaybackService.syncDynamicAudioOffloadInternal(allowDeferredExitOn
     val crossfadeSec = if (exo.isActiveCrossfading()) maxOf(crossfadeSecondsSnapshot, 1) else crossfadeSecondsSnapshot
     val climaxActive = climaxModeEnabledSnapshot
     val usbExclusiveActive = UsbExclusiveAudioManager.state.value.isExclusiveActive
-    val wantOffload = PlaybackService.shouldEnableDynamicAudioOffload(
+    val isMultiTrackAccompany = exo.currentMediaItem?.mediaMetadata?.extras
+        ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+    val wantOffload = !isMultiTrackAccompany && PlaybackService.shouldEnableDynamicAudioOffload(
         isPureBypass = isPureBypass,
         telemetrySamplingEnabled = telemetryActive,
         playbackSpeed = params.speed,
@@ -118,6 +120,7 @@ internal fun PlaybackService.syncDynamicAudioOffloadInternal(allowDeferredExitOn
         offloadEnterDebounceRunnable = null
         if (lastAppliedAudioOffloadEnabled) {
             val hardMustExit = !isPureBypass ||
+                isMultiTrackAccompany ||
                 AudioRhythmTelemetry.requiresImmediateOffloadExit ||
                 usbExclusiveActive ||
                 kotlin.math.abs(params.speed - 1.0f) >= 0.005f ||
@@ -145,7 +148,9 @@ internal fun PlaybackService.syncDynamicAudioOffloadInternal(allowDeferredExitOn
         val task = Runnable {
             offloadEnterDebounceRunnable = null
             val curPlayer = player ?: return@Runnable
-            val stillWant = PlaybackService.shouldEnableDynamicAudioOffload(
+            val stillMultiTrackAcc = curPlayer.currentMediaItem?.mediaMetadata?.extras
+                ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+            val stillWant = !stillMultiTrackAcc && PlaybackService.shouldEnableDynamicAudioOffload(
                 isPureBypass = AudioEffectManager.isPureBypassState(),
                 telemetrySamplingEnabled = AudioRhythmTelemetry.telemetrySamplingEnabled,
                 playbackSpeed = curPlayer.playbackParameters.speed,

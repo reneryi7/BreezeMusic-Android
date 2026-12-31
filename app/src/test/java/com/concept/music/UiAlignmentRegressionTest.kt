@@ -4544,9 +4544,36 @@ class UiAlignmentRegressionTest {
                 downloadCode.contains("sheetStaggeredSection(")
         )
         assertTrue(
-            "NowPlayingOverlaysHost 共享暗幕应与抽屉首帧 withFrameNanos 对齐并匹配 sheetSoftEnterSpring",
+            "NowPlayingOverlaysHost 共享暗幕应与抽屉首帧 withFrameNanos 对齐、匹配 sheetSoftEnterSpring 且使用 derivedStateOf 零退场重组",
             npCode.contains("ConceptMotion.sheetSoftEnterSpring(") &&
-                npCode.contains("withFrameNanos { }")
+                npCode.contains("withFrameNanos { }") &&
+                npCode.contains("shouldMountSharedScrim")
+        )
+        // 7. 120Hz 零重组与动效健壮性守卫：绘制期延迟读动画色、居中浮窗避免双层 alpha 叠加、拖拽取消恢复完整展开
+        assertTrue(
+            "PlayerMoreControlSheet 磁贴/封面/背景选项应通过 drawBehind 延迟读取动画色消除 120Hz 组合期重组",
+            moreSheetCode.contains("private fun DynamicAccentTogglePill(") &&
+                moreSheetCode.contains("private fun CoverStyleOptionTile(") &&
+                moreSheetCode.contains("private fun PlayerBackgroundStyleChip(") &&
+                moreSheetCode.contains(".drawBehind { drawRect(color = containerColorState.value) }")
+        )
+        assertTrue(
+            "NowPlayingDialogs 音质/倍速/睡眠定时选项动画色应延迟至 drawBehind 绘制期读取",
+            dialogsCode.contains(".drawBehind { drawRect(color = rowBgColorState.value) }") &&
+                dialogsCode.contains(".drawBehind { drawRect(color = presetBgState.value) }") &&
+                dialogsCode.contains(".drawBehind { drawRect(color = presetChipBgState.value) }")
+        )
+        assertTrue(
+            "SongDownloadDialog 音质行与选项胶囊动画色应延迟至 drawBehind 绘制期读取",
+            downloadCode.contains(".drawBehind { drawRect(color = qualityRowBgState.value) }") &&
+                downloadCode.contains(".drawBehind { drawRect(color = bgState.value) }")
+        )
+        val motionTokensCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/theme/MotionTokens.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "ConceptAnimatedOverlaySheet 入场中途拖拽取消必须恢复 progress 至 1f，且 sheetStaggeredSection 居中浮窗默认关闭叠加 alpha",
+            motionTokensCode.contains("if (!isDismissing && latestVisible && progress.value < 0.999f)") &&
+                motionTokensCode.contains("animateAlpha: Boolean = false")
         )
     }
 }

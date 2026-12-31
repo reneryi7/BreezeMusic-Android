@@ -63,6 +63,8 @@ import com.concept.music.service.*
 import com.concept.music.ui.theme.*
 import com.concept.music.util.LocalIsEnglishUi
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -349,7 +351,11 @@ internal fun SoundCenterConsoleTopBar(
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val elevatedBg = conceptElevatedSurfaceColor()
 
-    val usbState by UsbExclusiveAudioManager.state.collectAsStateWithLifecycle()
+    val usbExclusiveActive by remember {
+        UsbExclusiveAudioManager.state
+            .map { it.isExclusiveActive }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = UsbExclusiveAudioManager.state.value.isExclusiveActive)
 
     LaunchedEffect(state.officialAssetError) {
         val err = state.officialAssetError ?: return@LaunchedEffect
@@ -358,7 +364,7 @@ internal fun SoundCenterConsoleTopBar(
     }
 
     val statusText = when {
-        !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive ->
+        !BuildConfig.IS_CAR_FLAVOR && usbExclusiveActive ->
             if (isEn) "USB exclusive active · bypassed" else "USB 独占输出中 · 已自动旁路"
         state.loadingOfficialAssetId != null ->
             if (isEn) "Loading effect…" else "正在加载官方音效…"
@@ -373,7 +379,7 @@ internal fun SoundCenterConsoleTopBar(
         }
     }
     val statusColor = when {
-        !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive -> ConceptCyanAccent
+        !BuildConfig.IS_CAR_FLAVOR && usbExclusiveActive -> ConceptCyanAccent
         state.isAbBypassActive -> ConceptAmberAccent
         state.isEnabled -> ConceptPrimary
         else -> subText
@@ -381,7 +387,7 @@ internal fun SoundCenterConsoleTopBar(
 
     val isLiveEffectActive = state.isEnabled &&
         !state.isAbBypassActive &&
-        (BuildConfig.IS_CAR_FLAVOR || !usbState.isExclusiveActive) &&
+        (BuildConfig.IS_CAR_FLAVOR || !usbExclusiveActive) &&
         (state.activeSourceType != SoundEffectSourceType.BUILTIN_PRESET || state.currentPreset != EffectPreset.OFF)
 
     Box(
@@ -439,7 +445,7 @@ internal fun SoundCenterConsoleTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (state.isEnabled && (BuildConfig.IS_CAR_FLAVOR || !usbState.isExclusiveActive)) {
+                    if (state.isEnabled && (BuildConfig.IS_CAR_FLAVOR || !usbExclusiveActive)) {
                         val abActive = state.isAbBypassActive
                         Surface(
                             shape = CircleShape,
@@ -494,7 +500,7 @@ internal fun SoundCenterConsoleTopBar(
 
             // 仅在 USB DAC 独占真实生效时展示单行旁路提示与快捷暂停（120Hz 零抖动展开/收起）
             ConceptSmoothCollapsible(
-                expanded = !BuildConfig.IS_CAR_FLAVOR && usbState.isExclusiveActive,
+                expanded = !BuildConfig.IS_CAR_FLAVOR && usbExclusiveActive,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(

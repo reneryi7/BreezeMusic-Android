@@ -109,88 +109,7 @@ fun FloatingLyricOverlay(
         return
     }
 
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
-    val screenHeightPx = remember(configuration.screenHeightDp, density) {
-        with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
-    }
-    val minVerticalOffsetPx = remember(density) { with(density) { 36.dp.toPx() } }
-    val maxVerticalOffsetPx = remember(screenHeightPx, density, minVerticalOffsetPx) {
-        (screenHeightPx - with(density) { 220.dp.toPx() }).coerceAtLeast(minVerticalOffsetPx)
-    }
-
-    var dragY by remember {
-        mutableFloatStateOf(state.savedOffsetY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx))
-    }
-    LaunchedEffect(minVerticalOffsetPx, maxVerticalOffsetPx) {
-        val clamped = dragY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx)
-        if (clamped != dragY) {
-            dragY = clamped
-        }
-    }
-    var showHudControls by remember { mutableStateOf(false) }
-    var showSettingsPanel by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.floatingCapsuleLocked) {
-        if (state.floatingCapsuleLocked) {
-            showHudControls = false
-            showSettingsPanel = false
-        }
-    }
-
-    val hudAlpha by animateFloatAsState(
-        targetValue = if (showHudControls && !state.floatingCapsuleLocked) 1f else 0f,
-        animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
-        label = "desktopHudAlpha"
-    )
-
-    val settingsHeightDp by animateDpAsState(
-        targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 86.dp else 0.dp,
-        animationSpec = ConceptMotion.spatialSheetSpring(),
-        label = "desktopSettingsExpandHeight"
-    )
-
-    val settingsAlpha by animateFloatAsState(
-        targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 1f else 0f,
-        animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
-        label = "desktopSettingsAlpha"
-    )
-
-    val scheme = state.desktopColorScheme
-    val playedStartColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
-        targetColor = Color(state.effectivePlayedStartHex),
-        durationMs = 480,
-        label = "desktopPlayedStartColor"
-    )
-    val playedEndColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
-        targetColor = Color(state.effectivePlayedEndHex),
-        durationMs = 480,
-        label = "desktopPlayedEndColor"
-    )
-    val unplayedColor = Color(scheme.unplayedHex).copy(
-        alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
-    )
-    val textShadow = remember(scheme, density) {
-        with(density) {
-            Shadow(
-                color = Color(scheme.strokeHex).copy(
-                    alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_MAX_ALPHA
-                ),
-                offset = Offset(0f, com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_DY_DP.dp.toPx()),
-                blurRadius = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_RADIUS_DP.dp.toPx()
-            )
-        }
-    }
-
-    val topHudReserveDp = 46.dp
-    val singleRowSlotDp = remember(state.desktopFontSize) {
-        (state.desktopFontSize * 1.44f).coerceAtLeast(24f).dp
-    }
-    val fixedThreeLineZoneDp = remember(singleRowSlotDp) {
-        singleRowSlotDp * 3 + 8.dp
-    }
-
-    // 当系统级悬浮窗 (`systemOverlayActive`) 已挂载时，不再在 Activity 内重复叠加渲染，彻底消除双层重影
+    // 当系统悬浮窗未启用且应用内桌面歌词也未开启时，不提前分配动画状态（避免后台常驻 480ms OKLab 切色重组）
     AnimatedVisibility(
         visible = state.floatingCapsuleEnabled && !state.systemOverlayActive && song != null,
         enter = scaleIn(
@@ -203,6 +122,87 @@ fun FloatingLyricOverlay(
         ) + fadeOut(tween(140, easing = ConceptMotion.EmphasizedAccelerate)),
         modifier = modifier
     ) {
+        val configuration = LocalConfiguration.current
+        val density = LocalDensity.current
+        val screenHeightPx = remember(configuration.screenHeightDp, density) {
+            with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
+        }
+        val minVerticalOffsetPx = remember(density) { with(density) { 36.dp.toPx() } }
+        val maxVerticalOffsetPx = remember(screenHeightPx, density, minVerticalOffsetPx) {
+            (screenHeightPx - with(density) { 220.dp.toPx() }).coerceAtLeast(minVerticalOffsetPx)
+        }
+
+        var dragY by remember {
+            mutableFloatStateOf(state.savedOffsetY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx))
+        }
+        LaunchedEffect(minVerticalOffsetPx, maxVerticalOffsetPx) {
+            val clamped = dragY.coerceIn(minVerticalOffsetPx, maxVerticalOffsetPx)
+            if (clamped != dragY) {
+                dragY = clamped
+            }
+        }
+        var showHudControls by remember { mutableStateOf(false) }
+        var showSettingsPanel by remember { mutableStateOf(false) }
+
+        LaunchedEffect(state.floatingCapsuleLocked) {
+            if (state.floatingCapsuleLocked) {
+                showHudControls = false
+                showSettingsPanel = false
+            }
+        }
+
+        val hudAlpha by animateFloatAsState(
+            targetValue = if (showHudControls && !state.floatingCapsuleLocked) 1f else 0f,
+            animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
+            label = "desktopHudAlpha"
+        )
+
+        val settingsHeightDp by animateDpAsState(
+            targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 86.dp else 0.dp,
+            animationSpec = ConceptMotion.spatialSheetSpring(),
+            label = "desktopSettingsExpandHeight"
+        )
+
+        val settingsAlpha by animateFloatAsState(
+            targetValue = if (showHudControls && showSettingsPanel && !state.floatingCapsuleLocked) 1f else 0f,
+            animationSpec = tween(durationMillis = 160, easing = ConceptMotion.EmphasizedDecelerate),
+            label = "desktopSettingsAlpha"
+        )
+
+        val scheme = state.desktopColorScheme
+        val playedStartColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+            targetColor = Color(state.effectivePlayedStartHex),
+            durationMs = 480,
+            label = "desktopPlayedStartColor"
+        )
+        val playedEndColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
+            targetColor = Color(state.effectivePlayedEndHex),
+            durationMs = 480,
+            label = "desktopPlayedEndColor"
+        )
+        val unplayedColor = Color(scheme.unplayedHex).copy(
+            alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
+        )
+        val textShadow = remember(scheme, density) {
+            with(density) {
+                Shadow(
+                    color = Color(scheme.strokeHex).copy(
+                        alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_MAX_ALPHA
+                    ),
+                    offset = Offset(0f, com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_DY_DP.dp.toPx()),
+                    blurRadius = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_SHADOW_RADIUS_DP.dp.toPx()
+                )
+            }
+        }
+
+        val topHudReserveDp = 46.dp
+        val singleRowSlotDp = remember(state.desktopFontSize) {
+            (state.desktopFontSize * 1.44f).coerceAtLeast(24f).dp
+        }
+        val fixedThreeLineZoneDp = remember(singleRowSlotDp) {
+            singleRowSlotDp * 3 + 8.dp
+        }
+
         val lines = lyricData.lines
         val safeIdx = currentLyricIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val currentLine = lines.getOrNull(safeIdx)

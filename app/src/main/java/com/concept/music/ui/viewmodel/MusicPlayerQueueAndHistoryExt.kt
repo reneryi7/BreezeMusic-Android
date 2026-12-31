@@ -285,7 +285,11 @@ internal fun MusicPlayerViewModel.settleCurrentPlaybackSegmentImpl(
     return playedMs
 }
 
-internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: String, reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+internal fun MusicPlayerViewModel.handleSongTransitionImpl(
+    transitionedMediaId: String,
+    reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+    transitionedExtras: android.os.Bundle? = null
+) {
     val currentSong = mutableState.value.currentSong
     val isFastSwitchPendingFinalize = pendingFastSwitchFinalizeMediaId == transitionedMediaId
     if (isFastSwitchPendingFinalize) {
@@ -378,8 +382,10 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
     lastManualSkipDirection = 1
 
     resolveJob?.cancel()
+    accompanyProbeRequestSeq++
     accompanyProbeJob?.cancel()
     accompanyProbeJob = null
+    isSwitchingAccompanyStream = false
     prefetchJob?.cancel()
 
     nextShuffleIndex = -1
@@ -421,11 +427,12 @@ internal fun MusicPlayerViewModel.handleSongTransitionImpl(transitionedMediaId: 
         bufferedPositionMs = 0L,
         isPlaying = mutableState.value.isPlaying
     )
-    val currentExtras = activePlayer?.currentMediaItem?.mediaMetadata?.extras
+    val currentExtras = transitionedExtras ?: activePlayer?.currentMediaItem?.mediaMetadata?.extras
+    val prefetchedFallbackAccSource = prefetchedAccompanySourceByMediaId.remove(transitionedMediaId)
     val transitionedAccSourceType = currentExtras
         ?.getString(PlaybackCoordinator.EXTRA_ACCOMPANY_SOURCE_TYPE)
         ?.let { raw -> runCatching { com.concept.music.data.kugou.AccompanySourceType.valueOf(raw) }.getOrNull() }
-        ?: prefetchedAccompanySourceByMediaId.remove(transitionedMediaId)
+        ?: prefetchedFallbackAccSource
         ?: com.concept.music.data.kugou.AccompanySourceType.NONE
     var finalQueue = emptyList<Song>()
     var finalIdx = 0
@@ -789,8 +796,13 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
         } else {
             // 暂停态删除当前曲目：安静切换队列指针与封面/歌词至下一首，绝不强行恢复播放
             resolveJob?.cancel()
+            accompanyProbeRequestSeq++
+            accompanyProbeJob?.cancel()
+            accompanyProbeJob = null
+            isSwitchingAccompanyStream = false
             prefetchJob?.cancel()
             carPrecacheJob?.cancel()
+            prefetchedAccompanySourceByMediaId.clear()
             lyricJob?.cancel()
             commentsJob?.cancel()
             queueReorderCommitJob?.cancel()
@@ -838,9 +850,16 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
                     isPersonalFm = cur.isPersonalFmQueue,
                     sourceKey = cur.activeQueueSourceKey
                 )
+                val keepAccompanyForNext = cur.accompanyModeEnabled && !nextSong.isLocalSong && !nextSong.isCloudSong
+                if (!keepAccompanyForNext) {
+                    PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+                }
                 cur.copy(
                     loading = false,
                     isPlaying = false,
+                    accompanyModeEnabled = keepAccompanyForNext,
+                    accompanyProbing = false,
+                    accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
                     playlistQueue = queue,
                     currentIndex = newIndex,
                     currentSong = nextSong,
@@ -922,8 +941,12 @@ internal fun MusicPlayerViewModel.removeFromQueueImpl(song: Song) {
 
 internal fun MusicPlayerViewModel.clearQueueImpl() {
     resolveJob?.cancel()
+    accompanyProbeRequestSeq++
     accompanyProbeJob?.cancel()
     accompanyProbeJob = null
+    isSwitchingAccompanyStream = false
+    PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+    prefetchedAccompanySourceByMediaId.clear()
     prefetchJob?.cancel()
     carPrecacheJob?.cancel()
     lyricJob?.cancel()
@@ -1171,10 +1194,12 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
     val nextIndex = getNextIndex(queue, currentIndex)
     if (nextIndex in queue.indices && nextIndex != currentIndex) {
         val nextSong = queue[nextIndex]
+        val expectedCurrentSongId = queue.getOrNull(currentIndex)?.id
+        val expectedAccompanyEnabled = st.accompanyModeEnabled
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val prefQuality = resolveNetworkAwarePreferredQuality(mutableState.value.preferredQuality)
-                val useAccompany = mutableState.value.accompanyModeEnabled && !nextSong.isLocalSong && !nextSong.isCloudSong
+                val useAccompany = expectedAccompanyEnabled && !nextSong.isLocalSong && !nextSong.isCloudSong
                 val nextQuality = if (prefQuality in nextSong.effectiveQualities) {
                     prefQuality
                 } else nextSong.highestQuality
@@ -1219,6 +1244,13 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                 withContext(Dispatchers.Main) {
                     val player = activePlayer ?: return@withContext
                     val stNow = mutableState.value
+                    // 严格校验切回主线程时当前曲目、伴奏开关与队列项尚未变动，且播放器非空（防止暂停态清槽后误将下一首写入 index 0 错播）
+                    if (player.mediaItemCount == 0 ||
+                        (expectedCurrentSongId != null && stNow.currentSong?.id != expectedCurrentSongId) ||
+                        stNow.accompanyModeEnabled != expectedAccompanyEnabled
+                    ) {
+                        return@withContext
+                    }
                     if (nextResult.url.isNotBlank() &&
                         stNow.playMode != PlayMode.REPEAT_ONE &&
                         !(stNow.sleepPendingStopAtTrackEnd && stNow.sleepTimerRemainingSec <= 0L)
@@ -1241,6 +1273,7 @@ internal fun MusicPlayerViewModel.prefetchNextSong(queue: List<Song>, currentInd
                         )
                         songsByMediaId[nextMediaId] = resolvedNextSong
                         val nextIsAccStream = nextResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
+                        prefetchedAccompanySourceByMediaId.clear()
                         prefetchedAccompanySourceByMediaId[nextMediaId] = if (nextIsAccStream) {
                             nextResult.accompanySourceType
                         } else {

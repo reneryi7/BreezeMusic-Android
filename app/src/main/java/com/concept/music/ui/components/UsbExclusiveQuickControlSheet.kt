@@ -862,17 +862,21 @@ internal fun UsbDiagnosticsCollapsibleCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .softCardClickable(shape = RoundedCornerShape(10.dp)) {
-                                    val latest = UsbExclusiveAudioManager.buildDiagnosticsReport()
-                                    diagText = latest
-                                    runCatching {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("BreezeMusic USB Diagnostics", latest))
+                                    scope.launch {
+                                        val latest = withContext(Dispatchers.IO) {
+                                            UsbExclusiveAudioManager.buildDiagnosticsReport()
+                                        }
+                                        diagText = latest
+                                        runCatching {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("BreezeMusic USB Diagnostics", latest))
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            if (isEn) "USB diagnostics copied" else "已复制 USB 硬件诊断信息",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
-                                    Toast.makeText(
-                                        context,
-                                        if (isEn) "USB diagnostics copied" else "已复制 USB 硬件诊断信息",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
                                 }
                         ) {
                             Row(

@@ -131,17 +131,16 @@ internal suspend fun MusicApiRepository.resolvePlaybackImpl(
     val effectiveSong = song
 
     val targetHash = effectiveSong.hashForQuality(preferredQuality).ifBlank { effectiveSong.hash }
-    val modeSuffix = ""
     val lockedCtx = accounts.context()
     val session = lockedCtx?.session
     val userScope = session?.userId ?: "guest"
     val isSameAccountScope: () -> Boolean = {
         if (lockedCtx != null) accounts.isCurrent(lockedCtx) else accounts.context() == null
     }
-    val legacyKey = "${targetHash.lowercase()}_${preferredQuality.apiValue}$modeSuffix"
+    val legacyKey = "${targetHash.lowercase()}_${preferredQuality.apiValue}"
     val cacheKey = "${userScope}_$legacyKey"
     val baseSongHashAliasKey = if (effectiveSong.hash.isNotBlank() && !effectiveSong.hash.equals(targetHash, ignoreCase = true)) {
-        "${userScope}_${effectiveSong.hash.lowercase()}_${preferredQuality.apiValue}$modeSuffix"
+        "${userScope}_${effectiveSong.hash.lowercase()}_${preferredQuality.apiValue}"
     } else ""
     getValidCachedPlayback(cacheKey, legacyKey)?.let { return it }
     if (baseSongHashAliasKey.isNotBlank()) {
@@ -282,26 +281,6 @@ internal suspend fun MusicApiRepository.resolvePlaybackInternal(
         return privResult
     }
     return resolveFallbackResult(song, session, preferredQuality, previewFallback = privResult, invalidSessionFlag = invalidSessionFlag)
-}
-
-internal suspend fun MusicApiRepository.matchAccompanyHashImpl(song: Song): String {
-    if (isValidHash(song.accompanyHash)) return song.accompanyHash
-    val originalHashes = KugouAccompanyMatcher.collectOriginalSongHashes(song)
-    val cleanTitle = KugouAccompanyMatcher.cleanQueryTitleForAccompany(song.title)
-    val cleanArtist = song.artist.trim().takeUnless { it == "未知歌手" || it == "群星" }.orEmpty()
-    if (cleanTitle.isBlank()) return ""
-    val keyword = "$cleanArtist $cleanTitle 伴奏".trim()
-    val matched = suspendRunCatching {
-        val res = searchSongs(keyword, page = 1, pageSize = 10)
-        res.songs
-            .mapNotNull { cand ->
-                KugouAccompanyMatcher.scoreOfficialCatalogAccompanyCandidate(song, cand, originalHashes)?.let { cand to it }
-            }
-            .maxByOrNull { it.second }
-            ?.first
-            ?.let { it.hashFlac.ifBlank { it.hash320.ifBlank { it.hash128.ifBlank { it.hash } } } }
-    }.getOrNull().orEmpty()
-    return matched
 }
 
 internal fun MusicApiRepository.deduceQualityImpl(

@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
 
     private val refreshRateHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private var usbHardwareVolumeToast: android.widget.Toast? = null
+    private var lastUsbVolumeToastAtMs: Long = 0L
     private var isPointerDownForRefresh: Boolean = false
     private var hasInteractionBoostForRefresh: Boolean = false
     private var isPowerSaveModeCached: Boolean = false
@@ -410,6 +411,8 @@ class MainActivity : ComponentActivity() {
         activeActivityRefs.removeAll { it.get() == null || it.get() === this }
         refreshRateHandler.removeCallbacks(idleRefreshReleaseRunnable)
         refreshRateHandler.removeCallbacks(deferredWindowBoostRunnable)
+        usbHardwareVolumeToast?.cancel()
+        usbHardwareVolumeToast = null
         super.onDestroy()
     }
 
@@ -500,13 +503,17 @@ class MainActivity : ComponentActivity() {
                         } else {
                             if (isSoftVol) "USB DAC 高精音量 $pctInt% ($dbLabel)" else "USB DAC 硬件音量 $pctInt% ($dbLabel)"
                         }
-                        runCatching {
-                            usbHardwareVolumeToast?.cancel()
-                            usbHardwareVolumeToast = android.widget.Toast.makeText(
-                                applicationContext,
-                                msg,
-                                android.widget.Toast.LENGTH_SHORT
-                            ).also { it.show() }
+                        val nowMs = android.os.SystemClock.elapsedRealtime()
+                        if (nowMs - lastUsbVolumeToastAtMs >= 120L || pctInt == 0 || pctInt == 100) {
+                            lastUsbVolumeToastAtMs = nowMs
+                            runCatching {
+                                usbHardwareVolumeToast?.cancel()
+                                usbHardwareVolumeToast = android.widget.Toast.makeText(
+                                    applicationContext,
+                                    msg,
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).also { it.show() }
+                            }
                         }
                     }
                 }

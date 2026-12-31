@@ -102,7 +102,9 @@ class MusicApiRepository(
     internal val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val inFlightPlayback = ConcurrentHashMap<String, Deferred<PlaybackResult>>()
     internal val playbackResultCache = ConcurrentHashMap<String, CacheEntry<PlaybackResult>>()
+    internal val accompanyMissCache = ConcurrentHashMap<String, Long>()
     internal val playbackCacheTtlMs = 20 * 60 * 1000L
+    internal val accompanyMissCacheTtlMs = 90 * 1000L
     // 容量提升至 5,000 且仅按主 hash / 请求 hash 建索引（避免单曲写入 5~9 条 relate_goods 引发大歌单 LRU 抖动）
     internal val privilegeLiteObjCache = com.concept.music.util.BoundedLruCache<String, JsonObject>(5000)
 
@@ -574,6 +576,41 @@ class MusicApiRepository(
                 iter.remove()
             }
         }
+        val missIter = accompanyMissCache.keys.iterator()
+        while (missIter.hasNext()) {
+            val key = missIter.next()
+            for (needle in needles) {
+                if (key.endsWith("_$needle")) {
+                    missIter.remove()
+                    break
+                }
+            }
+        }
+    }
+
+    internal fun isAccompanyNegativeCached(missKey: String): Boolean {
+        val savedAt = accompanyMissCache[missKey] ?: return false
+        val age = System.currentTimeMillis() - savedAt
+        if (age in 0L..accompanyMissCacheTtlMs) return true
+        accompanyMissCache.remove(missKey, savedAt)
+        return false
+    }
+
+    internal fun markAccompanyNegativeCache(missKey: String) {
+        val now = System.currentTimeMillis()
+        if (accompanyMissCache.size > 256) {
+            accompanyMissCache.entries.removeIf { (_, ts) -> now - ts > accompanyMissCacheTtlMs }
+            if (accompanyMissCache.size > 256) {
+                accompanyMissCache.clear()
+            }
+        }
+        accompanyMissCache[missKey] = now
+    }
+
+    internal fun clearAccompanyNegativeCache(missKey: String) {
+        if (missKey.isNotBlank()) {
+            accompanyMissCache.remove(missKey)
+        }
     }
 
     internal fun getValidCachedPlayback(cacheKey: String, legacyKey: String? = null): PlaybackResult? {
@@ -633,7 +670,12 @@ class MusicApiRepository(
     ): PlaybackResult? {
         val userScope = accounts.context()?.session?.userId ?: "guest"
         if (useAccompaniment) {
-            val baseHashLower = song.hash.ifBlank { song.hash320.ifBlank { song.hash128 } }.trim().lowercase()
+            val baseHashLower = song.hash
+                .ifBlank { song.hash320 }
+                .ifBlank { song.hash128 }
+                .ifBlank { song.mp3Hash128 }
+                .ifBlank { song.hashFlac }
+                .trim().lowercase()
             if (baseHashLower.isBlank()) return null
             val accCacheKey = "${userScope}_acc3_${baseHashLower}_${preferredQuality.apiValue}"
             return getValidCachedPlayback(accCacheKey)?.takeIf {
@@ -642,13 +684,12 @@ class MusicApiRepository(
         }
         val targetHash = song.hashForQuality(preferredQuality).ifBlank { song.hash }
         if (targetHash.isBlank() && song.hash.isBlank()) return null
-        val modeSuffix = ""
         val primaryHashLower = targetHash.ifBlank { song.hash }.lowercase()
-        val legacyKey = "${primaryHashLower}_${preferredQuality.apiValue}$modeSuffix"
+        val legacyKey = "${primaryHashLower}_${preferredQuality.apiValue}"
         val cacheKey = "${userScope}_$legacyKey"
         getValidCachedPlayback(cacheKey, legacyKey)?.let { return it }
         if (song.hash.isNotBlank() && !song.hash.equals(primaryHashLower, ignoreCase = true)) {
-            val baseLegacy = "${song.hash.lowercase()}_${preferredQuality.apiValue}$modeSuffix"
+            val baseLegacy = "${song.hash.lowercase()}_${preferredQuality.apiValue}"
             val baseKey = "${userScope}_$baseLegacy"
             getValidCachedPlayback(baseKey, baseLegacy)?.let { return it }
         }
@@ -826,7 +867,6 @@ class MusicApiRepository(
     preferredQuality: AudioQuality = song.highestQuality,
     useAccompaniment: Boolean = false
 ): PlaybackResult = resolvePlaybackImpl(song, preferredQuality, useAccompaniment)
-    suspend fun matchAccompanyHash(song: Song): String = matchAccompanyHashImpl(song)
     internal fun deduceQuality(
     url: String,
     bitrateRaw: Long?,

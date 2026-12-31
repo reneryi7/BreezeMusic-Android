@@ -182,10 +182,15 @@ class UsbRoutingAudioSink(
                 return
             }
 
-            // 硬件切流或首包 URB 提交失败：立即释放独占并归还 snd-usb-audio，随后由 delegate.configure() 恢复系统出声
+            // 硬件切流或首包 URB 提交失败：立即释放独占并归还 snd-usb-audio；
+            // 先上报当前曲目采样率避免熔断器漏记，并置 usbFaultedForConfig=true 施压暂停消费，
+            // 等待 UsbExclusiveAudioManager 检测到内核 USB 声卡回归并绑定 preferredDevice 后统一热重绑出声，杜绝短暂扬声器公放漏音！
             usbActiveForConfig = false
+            usbFaultedForConfig = true
             isPlayingUsb = false
+            onTrackFormatConfigured?.invoke(sr, enc)
             onStreamConfigureFailedAction(nativeCfg.status, sr)
+            return
         } else if (usbActiveForConfig) {
             stopStreamAction()
             usbActiveForConfig = false
@@ -228,9 +233,10 @@ class UsbRoutingAudioSink(
             delegate.handleDiscontinuity()
             return
         }
-        // 同格式无缝切歌不经 flush() 时，必须以当前已完成帧作为新段时钟基准，并清除旧曲 EOS 标志
+        // 同格式无缝切歌不经 flush() 时，必须以当前已提交帧 (framesSubmitted = statsScratch[0]) 作为新段时钟基准，
+        // 避免旧曲仍残留在环形缓冲/在飞 URB 中的 ~200ms 音频完成时导致新曲时钟与歌词瞬间前跳，并清除旧曲 EOS 标志
         clockBaseFramesCompleted = if (readStreamStatsAction(statsScratch)) {
-            statsScratch[1].coerceAtLeast(0L)
+            maxOf(statsScratch[0], statsScratch[1]).coerceAtLeast(0L)
         } else {
             0L
         }
@@ -246,9 +252,8 @@ class UsbRoutingAudioSink(
         encodedAccessUnitCount: Int
     ): Boolean {
         if (usbFaultedForConfig) {
-            // 等待上层 onNativeDeviceFaulted 触发安全暂停或完整 rebind；绝不向未配置的 delegate 转发帧
-            buffer.position(buffer.limit())
-            return true
+            // 故障/切流等待内核驱动归还期施加背压返回 false，保持当前播放位置不吞帧，杜绝数百倍速播完误跳下一首
+            return false
         }
         if (!usbActiveForConfig) {
             return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
@@ -268,22 +273,14 @@ class UsbRoutingAudioSink(
             lastReportedPositionUs = startPresentationTimeUs
         }
 
-        val hasNonZero = probeBufferNonZeroReadOnly(buffer)
-        UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested, nonZeroBuffer = hasNonZero)
-
-        // 只读采集律动遥测，零字节修改 PCM，保证 120Hz 律动背景在 USB 独占下照常跟随节拍
-        if (AudioRhythmTelemetry.telemetrySamplingEnabled) {
-            rhythmSampler.sampleReadOnly(buffer, configuredEncoding, configuredChannels, configuredSampleRateHz)
-        }
-
+        val startPos = buffer.position()
         val consumed: Int = if (buffer.isDirect) {
-            writeDirectBufferAction(buffer, buffer.position(), remaining)
+            writeDirectBufferAction(buffer, startPos, remaining)
         } else {
             val staging = ensureDirectStagingBuffer(remaining)
             staging.clear()
-            val savedPos = buffer.position()
             staging.put(buffer)
-            buffer.position(savedPos)
+            buffer.position(startPos)
             writeDirectBufferAction(staging, 0, remaining)
         }
 
@@ -292,16 +289,21 @@ class UsbRoutingAudioSink(
             usbActiveForConfig = false
             isPlayingUsb = false
             onNativeDeviceFaultedAction(consumed)
-            buffer.position(buffer.limit())
-            return true
+            return false
         }
 
         if (consumed > 0) {
+            // 仅对本次实际被消费的字节区间做非零探查与律动遥测，彻底消除背压重试期重复采样浪费与波形失真
+            val hasNonZero = probeBufferNonZeroReadOnly(buffer, startPos, consumed)
+            UsbHostExclusiveSession.recordSinkTelemetry(deckSlotId, playRequested, nonZeroBuffer = hasNonZero)
+            if (AudioRhythmTelemetry.telemetrySamplingEnabled) {
+                rhythmSampler.sampleReadOnly(buffer, startPos, consumed, configuredEncoding, configuredChannels, configuredSampleRateHz)
+            }
             if (!positionAdvancingSignaled && playRequested) {
                 positionAdvancingSignaled = true
                 runCatching { listener?.onPositionAdvancing(System.currentTimeMillis()) }
             }
-            buffer.position((buffer.position() + consumed).coerceAtMost(buffer.limit()))
+            buffer.position((startPos + consumed).coerceAtMost(buffer.limit()))
         }
         return !buffer.hasRemaining()
     }
@@ -512,14 +514,13 @@ class UsbRoutingAudioSink(
         delegate.release()
     }
 
-    private fun probeBufferNonZeroReadOnly(buf: ByteBuffer): Boolean {
-        val pos = buf.position()
-        val rem = buf.remaining()
+    private fun probeBufferNonZeroReadOnly(buf: ByteBuffer, startPos: Int, length: Int): Boolean {
+        val rem = length.coerceAtMost(buf.limit() - startPos)
         if (rem <= 0) return false
-        val p0 = pos
-        val p1 = pos + rem / 3
-        val p2 = pos + (rem * 2) / 3
-        val p3 = (pos + rem - 1).coerceAtLeast(pos)
+        val p0 = startPos
+        val p1 = startPos + rem / 3
+        val p2 = startPos + (rem * 2) / 3
+        val p3 = (startPos + rem - 1).coerceAtLeast(startPos)
         return buf.get(p0).toInt() != 0 ||
             buf.get(p1).toInt() != 0 ||
             buf.get(p2).toInt() != 0 ||
@@ -576,7 +577,7 @@ private class UsbReadOnlyRhythmSampler {
         beatImpulse = 0f
     }
 
-    fun sampleReadOnly(buf: ByteBuffer, encoding: Int, channels: Int, sampleRate: Int) {
+    fun sampleReadOnly(buf: ByteBuffer, startPos: Int, length: Int, encoding: Int, channels: Int, sampleRate: Int) {
         val bps = when (encoding) {
             C.ENCODING_PCM_16BIT -> 2
             C.ENCODING_PCM_24BIT -> 3
@@ -584,9 +585,10 @@ private class UsbReadOnlyRhythmSampler {
             else -> 2
         }
         val frameSize = bps * channels.coerceAtLeast(1)
-        val basePos = buf.position()
-        val totalFrames = (buf.limit() - basePos) / frameSize
+        val clampedLen = length.coerceAtMost(buf.limit() - startPos)
+        val totalFrames = clampedLen / frameSize
         if (totalFrames <= 0) return
+        val basePos = startPos
 
         val savedOrder = buf.order()
         if (savedOrder != ByteOrder.LITTLE_ENDIAN) {

@@ -769,7 +769,7 @@ class UsbExclusiveAndCommentsParityTest {
             write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0))
             write(byteArrayOf(8, 0x24, 0x0A, 0x10, 0x00, 0x03, 0x00, 0x00)) // CS 0x10 External Writable
             write(byteArrayOf(8, 0x24, 0x0A, 0x11, 0x03, 0x03, 0x00, 0x00)) // CS 0x11 Internal Programmable Writable
-            write(byteArrayOf(8, 0x24, 0x0B, 0x20, 2, 0x10, 0x11, 0x00))     // Clock Selector 0x20: pin1=0x10(Ext), pin2=0x11(Int)
+            write(byteArrayOf(9, 0x24, 0x0B, 0x20, 2, 0x10, 0x11, 0x00, 0x00)) // Clock Selector 0x20 (standard 9B): pin1=0x10(Ext), pin2=0x11(Int)
             write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x20, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
             write(byteArrayOf(12, 0x24, 0x03, 2, 0x02, 0x03, 0, 1, 0x20, 0, 0, 0))
             write(byteArrayOf(9, 0x04, 3, 1, 2, 0x01, 0x02, 0x20, 0))
@@ -889,6 +889,53 @@ class UsbExclusiveAndCommentsParityTest {
         assertTrue("C++ 引擎必须具备 streamEpoch_ 与 framesInFlight_ 防止 Seek 旧帧污染及歌尾永不结束", isoCpp.contains("streamEpoch_") && isoCpp.contains("framesInFlight_"))
         assertTrue("C++ 引擎必须具备 UAC2 GET_RANGE 2B STALL 大缓冲回退与 0x8000 静音边界处理", isoCpp.contains("kFallbackSubRanges") && isoCpp.contains("INT16_MIN"))
         assertTrue("C++ 引擎必须区分真实断开 isDisconnectUsbErrno 与瞬时控制 STALL", isoCpp.contains("isDisconnectUsbErrno"))
-        assertTrue("C++ 引擎必须具备连续全包失败熔断与 300ms poll URB 回收防内核 UAF", isoCpp.contains("consecutiveAllFailedUrbs >= 32") && isoCpp.contains("milliseconds(300)"))
+        assertTrue("C++ 引擎必须具备连续全包失败熔断与 300ms poll URB 回收防内核 UAF", isoCpp.contains("consecutiveAllFailedUrbs >= 32") && isoCpp.contains("discardAndReapAll(300)"))
+
+        // 6. 稳定性、性能、低功耗与内存安全深度加固校验：
+        // 6a. Mixer 拓扑侧音隔离：Output Terminal 上游 Mixer 同时连接 Pin1(播放 FU#2 -> USB In#1) 与 Pin2(麦侧音 FU#9 -> Mic In#8)
+        val rawMixerSidetone = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(9, 0x02, 0xB0.toByte(), 0x00, 2, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0)) // AC UAC2
+            write(byteArrayOf(8, 0x24, 0x0A, 0x29, 0x03, 0x07, 0x00, 0x00)) // Clock 0x29
+            // USB Streaming Input Terminal #1
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x29, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
+            // Microphone Input Terminal #8 (type = 0x0201)
+            write(byteArrayOf(17, 0x24, 0x02, 8, 0x01, 0x02, 0, 0x29, 1, 0x01, 0, 0, 0, 0, 0, 0, 0))
+            // Playback FU #2 <- USB In #1
+            write(byteArrayOf(18, 0x24, 0x06, 2, 1, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0))
+            // Sidetone Mic FU #9 <- Mic In #8
+            write(byteArrayOf(18, 0x24, 0x06, 9, 8, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0x0F, 0, 0, 0, 0))
+            // UAC2 Mixer Unit #4: [3]id=4 [4]nrIn=2 [5]pin1=2(Playback FU) [6]pin2=9(Sidetone FU) + 7B tail = len 14
+            write(byteArrayOf(14, 0x24, 0x04, 4, 2, 2, 9, 2, 0x03, 0, 0, 0, 0, 0))
+            // Headphone Output Terminal #3 <- Mixer #4
+            write(byteArrayOf(12, 0x24, 0x03, 3, 0x02, 0x03, 0, 4, 0x29, 0, 0, 0))
+            // AS OUT intf=1 alt=1 -> Terminal #1
+            write(byteArrayOf(9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 4, 24))
+            // EP OUT maxPkt=1024 + SuperSpeed Companion wBytesPerInterval=384 (小于 wMaxPacketSize 时必须精确下修覆盖)
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x00, 0x04, 1))
+            write(byteArrayOf(6, 0x30, 0x00, 0x00, 0x80.toByte(), 0x01))
+        }.toByteArray()
+        val parsedMixer = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawMixerSidetone)
+        assertTrue(parsedMixer.isValid)
+        assertEquals("Mixer 拓扑必须精准锁定播放支路主 FU #2，严禁误选麦侧音 FU #9", 2, parsedMixer.featureUnitId)
+        assertEquals("playbackFeatureUnits 严禁包含非播放支路的麦克风侧音 FU #9", listOf(2), parsedMixer.playbackFeatureUnits.map { it.id })
+        assertEquals("USB 3.0 Companion wBytesPerInterval=384 必须精确覆盖虚高的 1024 包上限", 384, parsedMixer.outAltSettings.first().epOutMaxPacket)
+
+        // 6b. 关键源码级并发、低功耗与零阻塞守卫
+        assertTrue("C++ 必须通过 findSlotByUrb 严格校验回收指针杜绝 usercontext UAF", isoCpp.contains("findSlotByUrb") && isoCpp.contains("u->usercontext = nullptr;"))
+        assertTrue("C++ 必须以线程局部 localInFlightFrames/localCompletedFrames 单写者消除 flush 竞态", isoCpp.contains("localInFlightFrames") && isoCpp.contains("localCompletedFrames"))
+        assertTrue("C++ 必须支持暂停 3s 低功耗休眠 pauseWakeCv_ 与 poll 看门狗", isoCpp.contains("pauseWakeCv_.wait") && isoCpp.contains("consecutivePollTimeouts >= 100"))
+        assertTrue("C++ 必须防护共享 ch0/ch1 DAC 在低音量下被反手拉升至 0 dB 炸耳", isoCpp.contains("clamped > caps_.volumeRange.minUnit256Db + 512"))
+        assertTrue("UsbExclusiveAudioManager 必须以 isInsideReevaluateSerial 防止自杀式取消 awaitKernelUsbAudioDeviceReady", mgrSrc.contains("isInsideReevaluateSerial"))
+        assertTrue("UsbHostExclusiveSession 必须使用 AtomicReference snapshotRef 与原子打包 pendingVolumeCmd", hostSessionSrc.contains("snapshotRef") && hostSessionSrc.contains("pendingVolumeCmd"))
+        assertTrue(
+            "UsbRoutingAudioSink 故障态必须返回 false 背压保位而非高速吞帧跳歌",
+            !sinkSrc.contains("buffer.position(buffer.limit())") &&
+                sinkSrc.contains("故障/切流等待内核驱动归还期施加背压返回 false")
+        )
+        val quickSheetSrc = java.io.File(root, "app/src/main/java/com/concept/music/ui/components/UsbExclusiveQuickControlSheet.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("诊断信息复制不得在主线程同步阻塞等待 ctrlMutex_", !quickSheetSrc.contains("val latest = UsbExclusiveAudioManager.buildDiagnosticsReport()"))
     }
 }

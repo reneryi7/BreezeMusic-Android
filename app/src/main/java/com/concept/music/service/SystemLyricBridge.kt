@@ -807,6 +807,10 @@ object SystemLyricBridge {
         syncSystemOverlayWindow()
         if (savedEnabled) {
             refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
+        } else {
+            coverExtractJob?.cancel()
+            coverExtractJob = null
+            inFlightCoverUrl = ""
         }
         onDesktopLyricNotificationStateChanged?.invoke()
         PlaybackService.refreshMediaNotificationCustomLayout()

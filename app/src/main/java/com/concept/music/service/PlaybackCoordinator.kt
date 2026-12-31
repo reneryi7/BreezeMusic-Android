@@ -914,6 +914,7 @@ object PlaybackCoordinator {
         while (isActive && attempts < maxAttempts && visited.add(attemptIdx)) {
             attempts++
             val candidate = queue[attemptIdx]
+            val wantAccForCandidate = accompanyModeEnabledSnapshot && !candidate.isLocalSong && !candidate.isCloudSong
             val attemptOutcome = withContext(Dispatchers.IO) {
                 suspendRunCatching {
                     val reqQ = if (effectiveQuality in candidate.effectiveQualities) {
@@ -921,7 +922,16 @@ object PlaybackCoordinator {
                     } else {
                         candidate.highestQuality
                     }
-                    VipManager.music.resolvePlayback(candidate, reqQ)
+                    if (wantAccForCandidate) {
+                        suspendRunCatching {
+                            VipManager.music.resolvePlayback(candidate, reqQ, useAccompaniment = true)
+                        }.getOrNull()?.takeIf {
+                            it.url.isNotBlank() &&
+                                it.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
+                        } ?: VipManager.music.resolvePlayback(candidate, reqQ, useAccompaniment = false)
+                    } else {
+                        VipManager.music.resolvePlayback(candidate, reqQ, useAccompaniment = false)
+                    }
                 }
             }
             val result = attemptOutcome.getOrNull()
@@ -973,16 +983,29 @@ object PlaybackCoordinator {
         val resolvedHash = playbackResult.resolvedHash.ifBlank {
             targetSong.hashForQuality(playbackResult.actualQuality).ifBlank { targetSong.hash }
         }
+        val isAccStream = playbackResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE
+        if (accompanyModeEnabledSnapshot && !isAccStream) {
+            accompanyModeEnabledSnapshot = false
+        }
         val cacheKey = AudioCacheManager.buildCacheKey(
             hash = resolvedHash,
             qualityApiValue = playbackResult.actualQuality.apiValue,
-            isFreePart = playbackResult.isFreePart
+            isFreePart = playbackResult.isFreePart,
+            isAccompaniment = isAccStream
         )
         val isLikedNow = withContext(Dispatchers.IO) {
             val likedList = runCatching {
                 VipManager.discoverCache.getLikedSongs(userScopeKey.takeIf { it != "guest" })
             }.getOrDefault(emptyList())
             likedList.any { com.concept.music.data.repository.isSameMusicTrack(it, targetSong) } || targetSong.isFavorite
+        }
+        val itemExtras = android.os.Bundle().apply {
+            if (playbackResult.isMultiTrackMkv) {
+                putBoolean(EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+            }
+            if (isAccStream) {
+                putString(EXTRA_ACCOMPANY_SOURCE_TYPE, playbackResult.accompanySourceType.name)
+            }
         }
 
         val item = MediaItem.Builder()
@@ -996,6 +1019,7 @@ object PlaybackCoordinator {
                     .setAlbumTitle(targetSong.album)
                     .setArtworkUri(targetSong.coverUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
                     .setUserRating(androidx.media3.common.HeartRating(isLikedNow))
+                    .setExtras(itemExtras)
                     .build()
             )
             .build()

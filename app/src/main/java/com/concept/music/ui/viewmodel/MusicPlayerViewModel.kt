@@ -137,6 +137,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     internal var resolveJob: Job? = null
     internal var accompanyProbeJob: Job? = null
+    internal var accompanyProbeRequestSeq: Long = 0L
+    internal var isSwitchingAccompanyStream: Boolean = false
     internal var lyricJob: Job? = null
     internal var commentsJob: Job? = null
     internal var commentCountJob: Job? = null
@@ -429,7 +431,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem != null) {
-                handleSongTransition(mediaItem.mediaId, reason)
+                handleSongTransition(mediaItem.mediaId, reason, mediaItem.mediaMetadata.extras)
             }
             syncPlayer()
         }
@@ -494,9 +496,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             // 若当前处于伴奏模式且播放异常，优先自动关闭伴奏并回退原唱播放，绝不误判为无版权连环跳歌
-            if (failedSong != null && st.accompanyModeEnabled && !failedSong.isLocalSong) {
+            if (failedSong != null && st.accompanyModeEnabled && !failedSong.isLocalSong && !failedSong.isCloudSong) {
                 val retryPos = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+                accompanyProbeRequestSeq++
                 accompanyProbeJob?.cancel()
+                accompanyProbeJob = null
                 PlaybackCoordinator.accompanyModeEnabledSnapshot = false
                 mutableState.update { cur ->
                     cur.copy(
@@ -505,6 +509,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE
                     )
                 }
+                isSwitchingAccompanyStream = true
                 playSongImpl(
                     song = failedSong.copy(playUrl = ""),
                     queue = st.playlistQueue,
@@ -714,6 +719,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isPendingStartupAutoPlay = false
                 hasTriggeredStartupAutoPlay = true
                 isPausingWithFade = false
+                accompanyProbeRequestSeq++
+                accompanyProbeJob?.cancel()
+                accompanyProbeJob = null
+                isSwitchingAccompanyStream = false
+                PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+                prefetchedAccompanySourceByMediaId.clear()
                 nextShuffleIndex = -1
                 lastClimaxSkipSongId = ""
                 pendingSeekPositionMs = -1L
@@ -758,6 +769,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         loading = false,
                         error = null,
+                        accompanyModeEnabled = false,
+                        accompanyProbing = false,
+                        accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
                         currentSong = resolvedSong,
                         playlistQueue = list,
                         currentIndex = safeIdx,
@@ -949,6 +963,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             notifySongCompleted = false
                         )
                         resolveJob?.cancel()
+                        accompanyProbeRequestSeq++
+                        accompanyProbeJob?.cancel()
+                        accompanyProbeJob = null
+                        isSwitchingAccompanyStream = false
+                        PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+                        prefetchedAccompanySourceByMediaId.clear()
                         lyricJob?.cancel()
                         commentsJob?.cancel()
                         prefetchJob?.cancel()
@@ -1213,9 +1233,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             startupAutoPlayJob?.cancel()
             startupDeferredTasksJob?.cancel()
             resolveJob?.cancel()
+            accompanyProbeRequestSeq++
+            accompanyProbeJob?.cancel()
+            accompanyProbeJob = null
             playPauseFadeJob?.cancel()
             isPausingWithFade = false
             player?.pause()
+            if (isSwitchingAccompanyStream) {
+                // 伴奏/原唱切流解析阶段被暂停打断：清空播放器内旧流避免下次点播音/态撕裂，保留 currentPositionMs 待续播
+                isSwitchingAccompanyStream = false
+                player?.clearMediaItems()
+            }
             player?.volume = 1f
             val holdPos = currentSmoothPositionMs().takeIf { it > 0L } ?: state.currentPositionMs
             updatePositionSnapshot(
@@ -1228,6 +1256,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 cur.copy(
                     loading = false,
                     isPlaying = false,
+                    accompanyProbing = false,
                     currentPositionMs = holdPos
                 )
             }
@@ -1339,9 +1368,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             startupAutoPlayJob?.cancel()
             startupDeferredTasksJob?.cancel()
             resolveJob?.cancel()
+            accompanyProbeRequestSeq++
+            accompanyProbeJob?.cancel()
+            accompanyProbeJob = null
             playPauseFadeJob?.cancel()
             isPausingWithFade = false
             activePlayer?.pause()
+            if (isSwitchingAccompanyStream) {
+                isSwitchingAccompanyStream = false
+                activePlayer?.clearMediaItems()
+            }
             activePlayer?.volume = 1f
             val holdPos = currentSmoothPositionMs().takeIf { it > 0L } ?: state.currentPositionMs
             updatePositionSnapshot(
@@ -1354,6 +1390,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 cur.copy(
                     loading = false,
                     isPlaying = false,
+                    accompanyProbing = false,
                     currentPositionMs = holdPos
                 )
             }
@@ -1740,7 +1777,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             notifySongCompleted = false
         )
         resolveJob?.cancel()
+        accompanyProbeRequestSeq++
         accompanyProbeJob?.cancel()
+        accompanyProbeJob = null
+        prefetchedAccompanySourceByMediaId.clear()
         lyricJob?.cancel()
         commentsJob?.cancel()
         commentCountJob?.cancel()
@@ -1808,8 +1848,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     internal fun handleSongTransition(
         transitionedMediaId: String,
-        reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-    ) = handleSongTransitionImpl(transitionedMediaId, reason)
+        reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+        transitionedExtras: android.os.Bundle? = null
+    ) = handleSongTransitionImpl(transitionedMediaId, reason, transitionedExtras)
 
     fun switchToRecentQueue(queueId: String) = switchToRecentQueueImpl(queueId)
     fun deleteRecentQueue(queueId: String) = deleteRecentQueueImpl(queueId)

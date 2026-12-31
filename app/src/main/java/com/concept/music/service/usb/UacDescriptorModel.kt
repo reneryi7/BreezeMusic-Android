@@ -28,6 +28,7 @@ data class UacAltSettingModel(
     val epOutSyncType: Int,
     val epFeedbackAddress: Int = 0,
     val epFeedbackMaxPacket: Int = 0,
+    val epFeedbackInterval: Int = 1,
     val uac1HasSamFreqCtrl: Boolean = false,
     val uac1SampleRates: List<Int> = emptyList(),
     val clockSourceId: Int = 0,
@@ -160,6 +161,7 @@ object UacDescriptorModel {
             var epOutSync = 0
             var epFb = 0
             var epFbMaxPkt = 0
+            var epFbInterval = 1
             var epIn = 0
             var epInMaxPkt = 0
             var epInInterval = 1
@@ -167,6 +169,7 @@ object UacDescriptorModel {
             var epInUsage = 0
             var smallInAddr = 0
             var smallInMaxPkt = 0
+            var smallInInterval = 1
             var synchAddr = 0
             var lastEpTarget = 0 // 1=OUT, 2=FB, 3=IN, 4=SMALL_IN
             var uac1SamCtrl = false
@@ -207,6 +210,7 @@ object UacDescriptorModel {
                 if (pending.epOut != 0 && pending.epFb == 0 && pending.smallInAddr != 0) {
                     pending.epFb = pending.smallInAddr
                     pending.epFbMaxPkt = pending.smallInMaxPkt
+                    pending.epFbInterval = pending.smallInInterval
                 }
                 if (pending.epOut != 0) {
                     if (pending.epFbMaxPkt == 4) indicatesHs = true
@@ -224,6 +228,7 @@ object UacDescriptorModel {
                         epOutSyncType = pending.epOutSync,
                         epFeedbackAddress = pending.epFb,
                         epFeedbackMaxPacket = pending.epFbMaxPkt,
+                        epFeedbackInterval = pending.epFbInterval.coerceAtLeast(1),
                         uac1HasSamFreqCtrl = pending.uac1SamCtrl,
                         uac1SampleRates = pending.uac1Rates.distinct().sorted()
                     )
@@ -255,31 +260,50 @@ object UacDescriptorModel {
                     inTerms.filter { it.type == 0x0101 }.forEach { playbackInIds += it.id }
                 }
 
+                // 记忆化逐支路精确可达性判定：严禁把 Mixer/Selector 上的麦克风侧音 FU 误收进播放链路导致 0 dB 啸叫
+                val reachMemo = HashMap<Int, Int>() // 1=visiting, 2=reachable, 3=unreachable
+                fun canReachPlaybackInput(entityId: Int): Boolean {
+                    if (entityId == 0) return false
+                    if (entityId in playbackInIds) return true
+                    val cached = reachMemo[entityId]
+                    if (cached != null) return cached == 2
+                    reachMemo[entityId] = 1
+                    val fu = featUnits.firstOrNull { it.id == entityId }
+                    if (fu != null) {
+                        val ok = canReachPlaybackInput(fu.sourceId)
+                        reachMemo[entityId] = if (ok) 2 else 3
+                        return ok
+                    }
+                    val ru = routeUnits.firstOrNull { it.id == entityId }
+                    if (ru != null) {
+                        val ok = ru.sources.any { canReachPlaybackInput(it) }
+                        reachMemo[entityId] = if (ok) 2 else 3
+                        return ok
+                    }
+                    reachMemo[entityId] = 3
+                    return false
+                }
+
                 val collectedFus = mutableListOf<FeatUnit>()
                 fun collectFeaturesOnPath(startId: Int) {
+                    if (!canReachPlaybackInput(startId)) return
                     val stack = ArrayDeque<Int>()
                     val visited = HashSet<Int>()
-                    val pathFus = mutableListOf<FeatUnit>()
                     stack.addLast(startId)
-                    var reachedIn = false
                     while (stack.isNotEmpty()) {
                         val cur = stack.removeLast()
                         if (cur == 0 || !visited.add(cur)) continue
-                        if (cur in playbackInIds) {
-                            reachedIn = true
-                            continue
-                        }
+                        if (cur in playbackInIds) continue
                         val fu = featUnits.firstOrNull { it.id == cur }
                         if (fu != null) {
-                            pathFus += fu
-                            stack.addLast(fu.sourceId)
+                            if (canReachPlaybackInput(fu.sourceId)) {
+                                if (collectedFus.none { it.id == fu.id }) collectedFus += fu
+                                stack.addLast(fu.sourceId)
+                            }
                             continue
                         }
-                        routeUnits.firstOrNull { it.id == cur }?.sources?.forEach { stack.addLast(it) }
-                    }
-                    if (reachedIn) {
-                        for (fu in pathFus) {
-                            if (collectedFus.none { it.id == fu.id }) collectedFus += fu
+                        routeUnits.firstOrNull { it.id == cur }?.sources?.asReversed()?.forEach { src ->
+                            if (canReachPlaybackInput(src)) stack.addLast(src)
                         }
                     }
                 }
@@ -487,23 +511,22 @@ object UacDescriptorModel {
                                     inTerms += InTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7))
                                 subtype == 0x03 && bLen >= 12 ->
                                     outTerms += OutTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7), u8(data, off + 8))
-                                (subtype == 0x04 || subtype == 0x05) && bLen >= 6 -> {
-                                    val nrIn = u8(data, off + 4)
-                                    val srcs = (0 until nrIn).mapNotNull { i ->
-                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
-                                    }
+                                (subtype == 0x04 || subtype == 0x05) && bLen >= 7 -> {
+                                    val tailBytes = if (subtype == 0x04) 7 else 2
+                                    val maxPins = (bLen - 5 - tailBytes).coerceAtLeast(0)
+                                    val nrIn = u8(data, off + 4).coerceAtMost(maxPins)
+                                    val srcs = (0 until nrIn).map { i -> u8(data, off + 5 + i) }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
                                 subtype == 0x07 && bLen >= 7 -> {
                                     // UAC2 Effect Unit
                                     routeUnits += RouteUnit(u8(data, off + 3), listOf(u8(data, off + 6)))
                                 }
-                                (subtype == 0x08 || subtype == 0x09) && bLen >= 8 -> {
-                                    // UAC2 Processing / Extension Unit
-                                    val nrIn = u8(data, off + 6)
-                                    val srcs = (0 until nrIn).mapNotNull { i ->
-                                        if (7 + i < bLen) u8(data, off + 7 + i) else null
-                                    }
+                                (subtype == 0x08 || subtype == 0x09) && bLen >= 10 -> {
+                                    // UAC2 Processing / Extension Unit (reserve >=2B trailing fields)
+                                    val maxPins = (bLen - 9).coerceAtLeast(0)
+                                    val nrIn = u8(data, off + 6).coerceAtMost(maxPins)
+                                    val srcs = (0 until nrIn).map { i -> u8(data, off + 7 + i) }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
                                 subtype == 0x06 && bLen >= 10 -> {
@@ -525,10 +548,10 @@ object UacDescriptorModel {
                                 subtype == 0x0A && bLen >= 8 ->
                                     clockSources += ClockSrc(u8(data, off + 3), u8(data, off + 4), u8(data, off + 5))
                                 subtype == 0x0B && bLen >= 7 -> {
-                                    val nPins = u8(data, off + 4)
-                                    val pins = (0 until nPins).mapNotNull { i ->
-                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
-                                    }
+                                    val rawPins = u8(data, off + 4)
+                                    val safeMaxPins = if (5 + rawPins + 1 == bLen) rawPins else (bLen - 7).coerceAtLeast(0)
+                                    val nPins = rawPins.coerceAtMost(safeMaxPins)
+                                    val pins = (0 until nPins).map { i -> u8(data, off + 5 + i) }
                                     clockSelectors += ClockSel(u8(data, off + 3), pins)
                                 }
                                 subtype == 0x0C && bLen >= 7 -> {
@@ -541,18 +564,17 @@ object UacDescriptorModel {
                                     inTerms += InTerm(u8(data, off + 3), le16(data, off + 4), 0)
                                 subtype == 0x03 && bLen >= 9 ->
                                     outTerms += OutTerm(u8(data, off + 3), le16(data, off + 4), u8(data, off + 7), 0)
-                                (subtype == 0x04 || subtype == 0x05) && bLen >= 6 -> {
-                                    val nrIn = u8(data, off + 4)
-                                    val srcs = (0 until nrIn).mapNotNull { i ->
-                                        if (5 + i < bLen) u8(data, off + 5 + i) else null
-                                    }
+                                (subtype == 0x04 || subtype == 0x05) && bLen >= 7 -> {
+                                    val tailBytes = if (subtype == 0x04) 5 else 1
+                                    val maxPins = (bLen - 5 - tailBytes).coerceAtLeast(0)
+                                    val nrIn = u8(data, off + 4).coerceAtMost(maxPins)
+                                    val srcs = (0 until nrIn).map { i -> u8(data, off + 5 + i) }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
-                                (subtype == 0x07 || subtype == 0x08) && bLen >= 8 -> {
-                                    val nrIn = u8(data, off + 6)
-                                    val srcs = (0 until nrIn).mapNotNull { i ->
-                                        if (7 + i < bLen) u8(data, off + 7 + i) else null
-                                    }
+                                (subtype == 0x07 || subtype == 0x08) && bLen >= 10 -> {
+                                    val maxPins = (bLen - 9).coerceAtLeast(0)
+                                    val nrIn = u8(data, off + 6).coerceAtMost(maxPins)
+                                    val srcs = (0 until nrIn).map { i -> u8(data, off + 7 + i) }
                                     routeUnits += RouteUnit(u8(data, off + 3), srcs)
                                 }
                                 subtype == 0x06 && bLen >= 8 -> {
@@ -644,12 +666,14 @@ object UacDescriptorModel {
                                 if (pending.epFb == 0) {
                                     pending.epFb = epAddr
                                     pending.epFbMaxPkt = effMax
+                                    pending.epFbInterval = interval.coerceAtLeast(1)
                                     pending.lastEpTarget = 2
                                 }
                             } else if (smallIn) {
                                 if (pending.smallInAddr == 0) {
                                     pending.smallInAddr = epAddr
                                     pending.smallInMaxPkt = effMax
+                                    pending.smallInInterval = interval.coerceAtLeast(1)
                                     pending.lastEpTarget = 4
                                 }
                             } else if (pending.epIn == 0 && effMax > 8) {
@@ -668,9 +692,9 @@ object UacDescriptorModel {
                     if (bytesPerInterval > 0) {
                         indicatesHs = true
                         when (pending.lastEpTarget) {
-                            1 -> if (bytesPerInterval > pending.epOutMaxPkt) pending.epOutMaxPkt = bytesPerInterval
+                            1 -> pending.epOutMaxPkt = bytesPerInterval
                             2 -> pending.epFbMaxPkt = bytesPerInterval
-                            3 -> if (bytesPerInterval > pending.epInMaxPkt) pending.epInMaxPkt = bytesPerInterval
+                            3 -> pending.epInMaxPkt = bytesPerInterval
                             4 -> pending.smallInMaxPkt = bytesPerInterval
                         }
                     }
@@ -751,7 +775,12 @@ object UacDescriptorModel {
         val outClockId = outAlt.clockSourceId.takeIf { it != 0 } ?: device.clockSourceId
         return device.inAltSettings
             .filter { inAlt ->
-                if (inAlt.interfaceNum == outAlt.interfaceNum || inAlt.epInAddress == 0 || inAlt.epInMaxPacket <= 8) {
+                if (inAlt.interfaceNum == outAlt.interfaceNum ||
+                    inAlt.epInAddress == 0 ||
+                    inAlt.epInMaxPacket <= 8 ||
+                    inAlt.channels <= 0 ||
+                    inAlt.subslotSize <= 0
+                ) {
                     return@filter false
                 }
                 val explicitImplicit = inAlt.epInUsageType == 2

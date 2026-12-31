@@ -394,6 +394,7 @@ class ConceptOverlaySheetScope internal constructor(
     },
     val enterProgressProvider: () -> Float = { 1f },
     val shadowProgressProvider: () -> Float = { 1f },
+    private val isLandscapePanel: Boolean = false,
     private val reducedMotion: Boolean = false,
     private val onDragDelta: (Float) -> Unit,
     private val onDragFinish: () -> Unit,
@@ -472,8 +473,10 @@ class ConceptOverlaySheetScope internal constructor(
 
     /**
      * 抽屉/弹窗内部分区级联轻浮入场微动效：
-     * 按 `order` 顺次错开微相位，以 10..14dp 轻盈浮升 + 微缩放 + 无 FBO 柔润显影落位；
-     * 稳态自动短路归零，退场期间随外框一体稳定收拢绝不倒放晃动。
+     * 按 `order` 顺次错开微相位，以 10..14dp 轻盈浮升 + 微缩放平稳落位；
+     * - 居中浮窗 (`isLandscapePanel = true`) 外层容器已执行平滑显影，内部分区不再叠加 `ModulateAlpha`
+     *   避免双层 alpha 乘积发暗与多层不透明子卡片叠色透底；
+     * - 稳态自动短路归零，退场期间随外框一体稳定收拢绝不倒放晃动。
      */
     fun Modifier.sheetStaggeredSection(
         order: Int,
@@ -482,7 +485,7 @@ class ConceptOverlaySheetScope internal constructor(
         span: Float = 0.54f,
         offsetYDp: Dp = 13.dp,
         minScale: Float = 0.976f,
-        animateAlpha: Boolean = true
+        animateAlpha: Boolean = false
     ): Modifier = if (reducedMotion) {
         this
     } else {
@@ -502,7 +505,7 @@ class ConceptOverlaySheetScope internal constructor(
                 scaleX = s
                 scaleY = s
                 transformOrigin = TransformOrigin(0.5f, 0.22f)
-                if (animateAlpha) {
+                if (animateAlpha && !isLandscapePanel) {
                     alpha = (0.34f + 0.66f * localP).coerceIn(0f, 1f)
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
@@ -888,6 +891,7 @@ fun ConceptAnimatedOverlaySheet(
                 val dragDecay = (dragOffsetY.value.coerceAtLeast(0f) / effectiveH).coerceIn(0f, 0.85f)
                 (p * (1f - dragDecay)).coerceIn(0f, 1f)
             },
+            isLandscapePanel = isLandscape,
             reducedMotion = reducedMotion,
             onDragDelta = { delta ->
                 if (latestDismissable && !isLandscape && !isDismissing) {
@@ -952,6 +956,24 @@ fun ConceptAnimatedOverlaySheet(
                         }
                     } else {
                         scope.launch {
+                            // 若用户在入场动画中途拖拽又取消，onDragDelta 的 snapTo 已打断原入场弹簧，此处必须恢复完整展开至 1f
+                            if (!isDismissing && latestVisible && progress.value < 0.999f) {
+                                launch {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = if (reducedMotion) {
+                                            tween(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
+                                        } else {
+                                            ConceptMotion.spatialSheetSpring(
+                                                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                            )
+                                        }
+                                    )
+                                    if (!isDismissing) {
+                                        frozenEnterProgressRef[0] = 1f
+                                    }
+                                }
+                            }
                             dragOffsetY.animateTo(
                                 targetValue = 0f,
                                 animationSpec = ConceptMotion.gentleBounceSpring(
@@ -968,6 +990,23 @@ fun ConceptAnimatedOverlaySheet(
             onDragCancel = {
                 if (!isLandscape && !isDismissing) {
                     scope.launch {
+                        if (!isDismissing && latestVisible && progress.value < 0.999f) {
+                            launch {
+                                progress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = if (reducedMotion) {
+                                        tween(durationMillis = 80, easing = ConceptMotion.EmphasizedDecelerate)
+                                    } else {
+                                        ConceptMotion.spatialSheetSpring(
+                                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                                        )
+                                    }
+                                )
+                                if (!isDismissing) {
+                                    frozenEnterProgressRef[0] = 1f
+                                }
+                            }
+                        }
                         dragOffsetY.animateTo(
                             targetValue = 0f,
                             animationSpec = ConceptMotion.gentleBounceSpring(

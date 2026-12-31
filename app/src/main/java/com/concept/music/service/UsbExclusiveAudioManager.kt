@@ -131,10 +131,15 @@ object UsbExclusiveAudioManager {
     private const val KEY_HARDWARE_VOLUME_MODE = "usb_hardware_volume_mode_v1"
 
     private val lock = Any()
-    private val usbSerialExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "breeze-usb-audio-serial").apply { isDaemon = true }
+    // 惰性初始化单线程串行执行器：未开启开关且无 USB DAC 接入时零常驻后台线程
+    private val usbSerialExecutor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "breeze-usb-audio-serial").apply { isDaemon = true }
+        }
     }
     private val evaluationGen = AtomicLong(0L)
+    // 防止 reevaluateSerial() 主动调用 closeSession()/ensureSessionForDevice() 同步回调 onUsbHostSessionUpdated 自杀式递增 evaluationGen
+    private val isInsideReevaluateSerial = ThreadLocal.withInitial { false }
     /**
      * 粘性重绑标志：凡发生用户态硬件独占进出切换或 API 34 混音器变更，均置为 `true`，
      * 直到真正派发 `onRoutingStateChanged(..., requiresAudioTrackRebind = true)` 才原子清零。
@@ -217,7 +222,10 @@ object UsbExclusiveAudioManager {
             UsbHostExclusiveSession.onHardwareDetachedOrFaulted = { devName, wasActive ->
                 onUsbHostHardwareDetached(appCtx, devName, wasActive)
             }
-            UsbHostExclusiveSession.onStreamConfigureFailedFallback = { _, _, reason ->
+            UsbHostExclusiveSession.onStreamConfigureFailedFallback = { _, failedSampleRateHz, reason ->
+                if (failedSampleRateHz in 8_000..768_000) {
+                    lastTrackSampleRateHz = failedSampleRateHz
+                }
                 onUsbHostStreamConfigureFailed(appCtx, reason)
             }
             _state.update {
@@ -312,17 +320,17 @@ object UsbExclusiveAudioManager {
                     ?.apply()
                 UsbHostExclusiveSession.setHardwareVolumeModePreference(mode)
                 val snap = UsbHostExclusiveSession.snapshot
-                val canAdjust = !isLocked
                 _state.update { cur ->
+                    val canAdjust = cur.isUserSpaceHardwareExclusiveActive && !isLocked
                     cur.copy(
                         volumeFixedFullScale = isLocked,
                         hardwareVolumeMode = mode,
                         hardwareVolumeSupported = canAdjust,
-                        isSoftwareVolumeFallback = snap.isUsingSoftwareVolumeFallback,
+                        isSoftwareVolumeFallback = if (cur.isUserSpaceHardwareExclusiveActive) snap.isUsingSoftwareVolumeFallback else false,
                         hardwareVolumePercent = snap.hardwareVolumePercent,
                         hardwareVolumeDbLabel = if (canAdjust) {
                             UacDescriptorModel.formatUnit256DbLabel(snap.hardwareVolumeUnit256Db)
-                        } else cur.hardwareVolumeDbLabel
+                        } else ""
                     )
                 }
             }
@@ -400,6 +408,10 @@ object UsbExclusiveAudioManager {
         if (!isFlavorSupported()) return
         val appCtx = context.applicationContext
         val matched = selectPreferredUsbOutputDevice(outputs)
+        // 冷启动未开启 USB 独占且从未接入任何 USB DAC 时短路返回，实现零后台线程创建
+        if (initialized && !_state.value.isPreferenceEnabled && matched == null && activeUsbDeviceInfo == null && !lastUserSpaceActiveFlag) {
+            return
+        }
         val gen = evaluationGen.incrementAndGet()
         usbSerialExecutor.execute {
             runCatching {
@@ -490,6 +502,8 @@ object UsbExclusiveAudioManager {
     }
 
     private fun onUsbHostSessionUpdated(appCtx: Context, snap: com.concept.music.service.usb.UsbHostSessionSnapshot) {
+        // reevaluateSerial() 内部主动 closeSession()/ensureSessionForDevice() 引发的同步回调由外层统一收口，绝不自杀式递增 evaluationGen
+        if (isInsideReevaluateSerial.get() == true) return
         val cur = _state.value
         // 仅在状态发生实质切换（权限获批/拒绝、或运行时硬件信息刷新）时同步
         val justClaimedOrReleased = snap.isHardwareClaimed != lastUserSpaceActiveFlag
@@ -569,12 +583,14 @@ object UsbExclusiveAudioManager {
         maxWaitMs: Long = 900L
     ): AudioDeviceInfo? {
         if (am == null) return null
-        val deadline = System.currentTimeMillis() + maxWaitMs
+        // 使用单调时钟防墙钟/NTP 回拨导致超长等待
+        val nowMono = { runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L } }
+        val deadline = nowMono() + maxWaitMs
         while (evaluationGen.get() == expectedGen) {
             val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
             val matched = selectPreferredUsbOutputDevice(outputs)
             if (matched != null) return matched
-            val remain = deadline - System.currentTimeMillis()
+            val remain = deadline - nowMono()
             if (remain <= 0L) break
             runCatching { Thread.sleep(minOf(60L, remain)) }
         }
@@ -650,7 +666,13 @@ object UsbExclusiveAudioManager {
             lastTrackPcmEncoding = AudioFormat.ENCODING_INVALID
             lastUserSpaceActiveFlag = false
         }
-        UsbHostExclusiveSession.closeSession(isDetached = false)
+        // 异步排空原生会话关闭与 USBDEVFS_CONNECT 归还，绝不在主线程 PlaybackService.onDestroy() 中同步等待 USB 控制锁
+        val shouldAsyncClose = UsbHostExclusiveSession.isSessionOpenAndReady() || prevMixerDevice != null
+        if (shouldAsyncClose) {
+            usbSerialExecutor.execute {
+                runCatching { UsbHostExclusiveSession.closeSession(isDetached = false) }
+            }
+        }
         _state.update {
             it.copy(
                 connectedUsbDevice = null,
@@ -743,113 +765,129 @@ object UsbExclusiveAudioManager {
 
         // 若关闭开关、切换为系统直连模式、物理 USB 设备已拔出、或当前触发熔断/采样率不支持，
         // 立即归还用户态 USB 硬件并重绑内核 snd-usb-audio
-        if (!allowHardwareTakeoverNow) {
-            if (UsbHostExclusiveSession.isSessionOpenAndReady() || wasUserSpaceActive) {
-                UsbHostExclusiveSession.closeSession(isDetached = usbHostDevice == null)
-                lastUserSpaceActiveFlag = false
-                pendingAudioTrackRebind.set(true)
-                // 物理设备仍在连接状态时，等待内核 snd-usb-audio 重新上线后再重绑，杜绝切换瞬间外放漏音
-                if (usbHostDevice != null && mutableAudioDevice == null) {
-                    val restored = awaitKernelUsbAudioDeviceReady(am, expectedGen = expectedGen, maxWaitMs = 900L)
-                    if (evaluationGen.get() != expectedGen) return
-                    if (restored != null) {
-                        mutableAudioDevice = restored
-                        synchronized(lock) { activeUsbDeviceInfo = restored }
+        isInsideReevaluateSerial.set(true)
+        try {
+            if (!allowHardwareTakeoverNow) {
+                if (UsbHostExclusiveSession.isSessionOpenAndReady() || wasUserSpaceActive) {
+                    UsbHostExclusiveSession.closeSession(isDetached = usbHostDevice == null)
+                    lastUserSpaceActiveFlag = false
+                    pendingAudioTrackRebind.set(true)
+                    // 物理设备仍在连接状态时，等待内核 snd-usb-audio 重新上线后再重绑，杜绝切换瞬间外放漏音
+                    if (usbHostDevice != null && mutableAudioDevice == null) {
+                        val restored = awaitKernelUsbAudioDeviceReady(am, expectedGen = expectedGen, maxWaitMs = 900L)
+                        if (evaluationGen.get() != expectedGen) return
+                        if (restored != null) {
+                            mutableAudioDevice = restored
+                            synchronized(lock) { activeUsbDeviceInfo = restored }
+                        }
                     }
                 }
             }
+
+            // 若即将切入用户态硬件独占且设备已接入（且未触发熔断）：先清理旧 API 34 系统混音偏好，再走 UsbManager 授权与原生接管
+            if (allowHardwareTakeoverNow && usbHostDevice != null) {
+                if (am != null && previousMixerDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    Api34UsbMixerBridge.clearPreferredMixer(am, previousMixerDevice)
+                    synchronized(lock) {
+                        appliedMixerDeviceInfo = null
+                        appliedMixerSignature = ""
+                    }
+                }
+                if (!UsbHostExclusiveSession.isSessionOpenAndReady()) {
+                    onBeforeClaimUsbHostHardware?.invoke()
+                }
+                val hostSnap = UsbHostExclusiveSession.ensureSessionForDevice(
+                    context = appCtx,
+                    device = usbHostDevice,
+                    requestPermissionIfMissing = true,
+                    userInitiated = userInitiatedPermission
+                )
+                val transitionedToClaimed = hostSnap.isHardwareClaimed && !wasUserSpaceActive
+                // 先记录状态迁移的粘性重绑标志，即使此时被 USBDEVFS_DISCONNECT 触发的 AudioDeviceCallback 递增 evaluationGen 也不丢重绑！
+                if (transitionedToClaimed) {
+                    pendingAudioTrackRebind.set(true)
+                }
+                if (evaluationGen.get() != expectedGen) {
+                    // 若期间已被 releaseAndClear() 终止而本次刚新占领了硬件，必须立即归还防内核驱动失联
+                    if (transitionedToClaimed && _state.value.connectedUsbDevice == null && !lastUserSpaceActiveFlag && !_state.value.isPreferenceEnabled) {
+                        UsbHostExclusiveSession.closeSession(isDetached = false)
+                    }
+                    return
+                }
+
+                if (hostSnap.isHardwareClaimed) {
+                    val caps = hostSnap.capabilities
+                    val cfg = hostSnap.activeStreamConfig
+                    val streamActive = cfg?.isSuccess == true
+                    val hwRates = caps?.supportedSampleRates.orEmpty()
+                    val dacBits = cfg?.dacBitDepth?.takeIf { it > 0 } ?: (caps?.maxBitDepth ?: 24)
+                    val dacSubslot = cfg?.dacSubslotBytes?.takeIf { it > 0 } ?: if (dacBits > 16) 4 else 2
+                    val effRate = cfg?.sampleRateHz?.takeIf { it > 0 }
+                        ?: trackRate.takeIf { it > 0 }
+                        ?: hwRates.firstOrNull { it == 48_000 }
+                        ?: hwRates.firstOrNull()
+                        ?: 48_000
+                    val isLocked = hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
+                    val volSupported = !isLocked
+                    val uacLabel = caps?.uacVersionLabel.orEmpty().ifBlank { "UAC" }
+                    val asyncHint = if (hostSnap.isAsyncFeedbackActive || caps?.hasAsyncEndpoint == true) " · 异步时钟" else ""
+                    val swFallbackHint = if (hostSnap.isUsingSoftwareVolumeFallback && hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.AUTO_HARDWARE) {
+                        "（该 DAC 无硬件音量寄存器，已自动启用 64-bit 软件防炸耳调音）"
+                    } else ""
+                    val deviceSnapshot = UsbDacDeviceSnapshot(
+                        deviceId = hostSnap.detectedDeviceId,
+                        productName = hostSnap.detectedDeviceName.ifBlank { "USB DAC 设备" },
+                        deviceType = AudioDeviceInfo.TYPE_USB_DEVICE,
+                        supportedSampleRates = hwRates,
+                        supportedEncodings = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT),
+                        supportsHardwareBitPerfect = true
+                    )
+                    lastUserSpaceActiveFlag = true
+
+                    _state.update {
+                        it.copy(
+                            connectedUsbDevice = deviceSnapshot,
+                            activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
+                            isHardwareStreamActive = streamActive,
+                            permissionState = UsbPermissionState.GRANTED,
+                            uacVersionLabel = uacLabel,
+                            hardwareVolumeSupported = volSupported,
+                            isSoftwareVolumeFallback = hostSnap.isUsingSoftwareVolumeFallback,
+                            hardwareVolumeMode = hostSnap.hardwareVolumeMode,
+                            volumeFixedFullScale = isLocked,
+                            hardwareVolumePercent = hostSnap.hardwareVolumePercent,
+                            hardwareVolumeDbLabel = if (volSupported) {
+                                UacDescriptorModel.formatUnit256DbLabel(hostSnap.hardwareVolumeUnit256Db)
+                            } else "",
+                            dacBitDepth = dacBits,
+                            dacSubslotBytes = dacSubslot,
+                            isAsyncFeedbackActive = hostSnap.isAsyncFeedbackActive || caps?.hasAsyncEndpoint == true,
+                            underrunCount = hostSnap.underrunCount,
+                            negotiatedSampleRateHz = effRate,
+                            negotiatedEncodingLabel = formatDacEncodingLabel(dacBits, dacSubslot, trackEnc),
+                            trackSampleRateHz = trackRate,
+                            trackEncodingLabel = formatPcmEncodingShortLabel(trackEnc),
+                            statusReason = if (streamActive) {
+                                "用户态 $uacLabel 硬件独占直通已激活$asyncHint，已完全绕过系统重采样与通知混音$swFallbackHint"
+                            } else {
+                                "已接管 $uacLabel 硬件接口，开始播放或切歌时自动锁定源码时钟并启动 ISO 推流$swFallbackHint"
+                            },
+                            isDspBypassedByUsb = true
+                        )
+                    }
+                    AudioEffectManager.setUsbExclusiveHardwareBypass(true)
+                    // 发生真实硬件占领迁移时绝不被 allowHotRebind=false 压制重绑，避免内核已剥离但 ExoPlayer 仍滞留旧 DefaultAudioSink
+                    val shouldRebind = if (allowHotRebind || transitionedToClaimed) pendingAudioTrackRebind.getAndSet(false) else false
+                    onRoutingStateChanged?.invoke(null, true, shouldRebind)
+                    return
+                }
+            }
+        } finally {
+            isInsideReevaluateSerial.set(false)
         }
         val currentAudioDevice: AudioDeviceInfo? = mutableAudioDevice
-
-        // 若即将切入用户态硬件独占且设备已接入（且未触发熔断）：先清理旧 API 34 系统混音偏好，再走 UsbManager 授权与原生接管
         if (allowHardwareTakeoverNow && usbHostDevice != null) {
-            if (am != null && previousMixerDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                Api34UsbMixerBridge.clearPreferredMixer(am, previousMixerDevice)
-                synchronized(lock) {
-                    appliedMixerDeviceInfo = null
-                    appliedMixerSignature = ""
-                }
-            }
-            if (!UsbHostExclusiveSession.isSessionOpenAndReady()) {
-                onBeforeClaimUsbHostHardware?.invoke()
-            }
-            val hostSnap = UsbHostExclusiveSession.ensureSessionForDevice(
-                context = appCtx,
-                device = usbHostDevice,
-                requestPermissionIfMissing = true,
-                userInitiated = userInitiatedPermission
-            )
-            // 先记录状态迁移的粘性重绑标志，即使此时被 USBDEVFS_DISCONNECT 触发的 AudioDeviceCallback 递增 evaluationGen 也不丢重绑！
-            if (hostSnap.isHardwareClaimed && !wasUserSpaceActive) {
-                pendingAudioTrackRebind.set(true)
-            }
-            if (evaluationGen.get() != expectedGen) return
-
-            if (hostSnap.isHardwareClaimed) {
-                val caps = hostSnap.capabilities
-                val cfg = hostSnap.activeStreamConfig
-                val streamActive = cfg?.isSuccess == true
-                val hwRates = caps?.supportedSampleRates.orEmpty()
-                val dacBits = cfg?.dacBitDepth?.takeIf { it > 0 } ?: (caps?.maxBitDepth ?: 24)
-                val dacSubslot = cfg?.dacSubslotBytes?.takeIf { it > 0 } ?: if (dacBits > 16) 4 else 2
-                val effRate = cfg?.sampleRateHz?.takeIf { it > 0 }
-                    ?: trackRate.takeIf { it > 0 }
-                    ?: hwRates.firstOrNull { it == 48_000 }
-                    ?: hwRates.firstOrNull()
-                    ?: 48_000
-                val isLocked = hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
-                val volSupported = !isLocked
-                val uacLabel = caps?.uacVersionLabel.orEmpty().ifBlank { "UAC" }
-                val asyncHint = if (hostSnap.isAsyncFeedbackActive || caps?.hasAsyncEndpoint == true) " · 异步时钟" else ""
-                val swFallbackHint = if (hostSnap.isUsingSoftwareVolumeFallback && hostSnap.hardwareVolumeMode == UsbHardwareVolumeMode.AUTO_HARDWARE) {
-                    "（该 DAC 无硬件音量寄存器，已自动启用 64-bit 软件防炸耳调音）"
-                } else ""
-                val deviceSnapshot = UsbDacDeviceSnapshot(
-                    deviceId = hostSnap.detectedDeviceId,
-                    productName = hostSnap.detectedDeviceName.ifBlank { "USB DAC 设备" },
-                    deviceType = AudioDeviceInfo.TYPE_USB_DEVICE,
-                    supportedSampleRates = hwRates,
-                    supportedEncodings = listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED, AudioFormat.ENCODING_PCM_32BIT),
-                    supportsHardwareBitPerfect = true
-                )
-                lastUserSpaceActiveFlag = true
-
-                _state.update {
-                    it.copy(
-                        connectedUsbDevice = deviceSnapshot,
-                        activeMode = UsbExclusiveActiveMode.USB_HOST_UAC_EXCLUSIVE,
-                        isHardwareStreamActive = streamActive,
-                        permissionState = UsbPermissionState.GRANTED,
-                        uacVersionLabel = uacLabel,
-                        hardwareVolumeSupported = volSupported,
-                        isSoftwareVolumeFallback = hostSnap.isUsingSoftwareVolumeFallback,
-                        hardwareVolumeMode = hostSnap.hardwareVolumeMode,
-                        volumeFixedFullScale = isLocked,
-                        hardwareVolumePercent = hostSnap.hardwareVolumePercent,
-                        hardwareVolumeDbLabel = if (volSupported) {
-                            UacDescriptorModel.formatUnit256DbLabel(hostSnap.hardwareVolumeUnit256Db)
-                        } else "",
-                        dacBitDepth = dacBits,
-                        dacSubslotBytes = dacSubslot,
-                        isAsyncFeedbackActive = hostSnap.isAsyncFeedbackActive || caps?.hasAsyncEndpoint == true,
-                        underrunCount = hostSnap.underrunCount,
-                        negotiatedSampleRateHz = effRate,
-                        negotiatedEncodingLabel = formatDacEncodingLabel(dacBits, dacSubslot, trackEnc),
-                        trackSampleRateHz = trackRate,
-                        trackEncodingLabel = formatPcmEncodingShortLabel(trackEnc),
-                        statusReason = if (streamActive) {
-                            "用户态 $uacLabel 硬件独占直通已激活$asyncHint，已完全绕过系统重采样与通知混音$swFallbackHint"
-                        } else {
-                            "已接管 $uacLabel 硬件接口，开始播放或切歌时自动锁定源码时钟并启动 ISO 推流$swFallbackHint"
-                        },
-                        isDspBypassedByUsb = true
-                    )
-                }
-                AudioEffectManager.setUsbExclusiveHardwareBypass(true)
-                val shouldRebind = if (allowHotRebind) pendingAudioTrackRebind.getAndSet(false) else false
-                onRoutingStateChanged?.invoke(null, true, shouldRebind)
-                return
-            }
+            val hostSnap = UsbHostExclusiveSession.snapshot
 
             // 未完成硬件独占（等待授权 / 用户拒绝 / 非标准设备失败）：保持可见状态，若有系统 AudioDevice 则临时以系统直连兜底不断播
             val devName = hostSnap.detectedDeviceName.ifBlank {

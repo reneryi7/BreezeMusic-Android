@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace breeze::usbdac {
@@ -222,29 +223,75 @@ struct ConfigParseState {
             }
         }
 
-        // Collect ALL Feature Units sitting on any playback path from Output Terminal -> USB Input Terminal
+        // Exact per-branch reachability check from entity -> playback USB Input Terminal.
+        // Prevents Mixer/Selector microphone sidetone FUs (e.g. ALC4050/4080 headset dongles)
+        // from being misclassified as playback FUs and unmuted to 0 dB full-scale feedback howl.
+        std::unordered_map<uint8_t, int> reachMemo; // 0=unknown, 1=visiting, 2=reachable, 3=unreachable
+        auto canReachPlaybackInput = [&](uint8_t entityId) -> bool {
+            auto dfs = [&](auto&& self, uint8_t cur) -> bool {
+                if (cur == 0) return false;
+                if (playbackInputTerminals.count(cur) > 0) return true;
+                auto it = reachMemo.find(cur);
+                if (it != reachMemo.end()) {
+                    return it->second == 2;
+                }
+                reachMemo[cur] = 1; // cycle guard
+                bool ok = false;
+                for (const auto& fu : featureUnits) {
+                    if (fu.id == cur) {
+                        ok = self(self, fu.sourceId);
+                        reachMemo[cur] = ok ? 2 : 3;
+                        return ok;
+                    }
+                }
+                for (const auto& ru : routingUnits) {
+                    if (ru.id == cur) {
+                        for (uint8_t src : ru.sourceIds) {
+                            if (self(self, src)) {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        reachMemo[cur] = ok ? 2 : 3;
+                        return ok;
+                    }
+                }
+                reachMemo[cur] = 3;
+                return false;
+            };
+            return dfs(dfs, entityId);
+        };
+
         auto collectFeaturesOnPath = [&](uint8_t startEntity, std::vector<UacFeatureUnitSummary>& foundFus) -> bool {
+            if (!canReachPlaybackInput(startEntity)) return false;
             std::vector<uint8_t> stack;
             std::unordered_set<uint8_t> visited;
-            std::vector<UacFeatureUnitSummary> pathFus;
             stack.push_back(startEntity);
-            bool reachedUsbIn = false;
+            bool anyAdded = false;
 
             while (!stack.empty()) {
                 uint8_t cur = stack.back();
                 stack.pop_back();
                 if (cur == 0 || !visited.insert(cur).second) continue;
-
-                if (playbackInputTerminals.count(cur) > 0) {
-                    reachedUsbIn = true;
-                    continue;
-                }
+                if (playbackInputTerminals.count(cur) > 0) continue;
 
                 bool matched = false;
                 for (const auto& fu : featureUnits) {
                     if (fu.id == cur) {
-                        pathFus.push_back(fu);
-                        stack.push_back(fu.sourceId);
+                        if (canReachPlaybackInput(fu.sourceId)) {
+                            bool dup = false;
+                            for (const auto& existing : foundFus) {
+                                if (existing.id == fu.id) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup) {
+                                foundFus.push_back(fu);
+                                anyAdded = true;
+                            }
+                            stack.push_back(fu.sourceId);
+                        }
                         matched = true;
                         break;
                     }
@@ -253,30 +300,17 @@ struct ConfigParseState {
 
                 for (const auto& ru : routingUnits) {
                     if (ru.id == cur) {
-                        for (uint8_t src : ru.sourceIds) {
-                            stack.push_back(src);
+                        // Push in reverse order so Pin 1 (primary playback) is popped before higher pins
+                        for (auto it = ru.sourceIds.rbegin(); it != ru.sourceIds.rend(); ++it) {
+                            if (canReachPlaybackInput(*it)) {
+                                stack.push_back(*it);
+                            }
                         }
                         break;
                     }
                 }
             }
-
-            if (reachedUsbIn && !pathFus.empty()) {
-                for (const auto& fu : pathFus) {
-                    bool dup = false;
-                    for (const auto& existing : foundFus) {
-                        if (existing.id == fu.id) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if (!dup) {
-                        foundFus.push_back(fu);
-                    }
-                }
-                return true;
-            }
-            return false;
+            return anyAdded;
         };
 
         std::vector<UacFeatureUnitSummary> playbackFus;
@@ -607,11 +641,14 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                         ot.sourceId = d[7];
                         ot.clockSourceId = d[8];
                         curCfg.outputTerminals.push_back(ot);
-                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLen >= 6) {
+                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLen >= 7) {
+                        // Reserve mandatory trailing fields (UAC2 Mixer: >=7B tail, Selector: >=2B bmControls+iSelector)
+                        const size_t tailBytes = (subtype == kAcMixerUnit) ? 7u : 2u;
+                        const size_t maxPins = (bLen > 5u + tailBytes) ? (bLen - 5u - tailBytes) : 0u;
                         AcRoutingUnitInfo ru;
                         ru.id = d[3];
                         uint8_t nrIn = d[4];
-                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(5 + i) < bLen; ++i) {
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(i) < maxPins; ++i) {
                             ru.sourceIds.push_back(d[5 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
@@ -621,12 +658,13 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                         ru.id = d[3];
                         ru.sourceIds.push_back(d[6]);
                         curCfg.routingUnits.push_back(std::move(ru));
-                    } else if ((subtype == kAcProcessingUnit || subtype == kAcExtensionUnit) && bLen >= 8) {
-                        // UAC2 Processing/Extension Unit: [3]bUnitID [4..5]wType/Code [6]bNrInPins [7..]baSourceID
+                    } else if ((subtype == kAcProcessingUnit || subtype == kAcExtensionUnit) && bLen >= 10) {
+                        // UAC2 Processing/Extension Unit: [3]bUnitID [4..5]wType/Code [6]bNrInPins [7..]baSourceID + >=2B tail
+                        const size_t maxPins = (bLen > 9u) ? (bLen - 9u) : 0u;
                         AcRoutingUnitInfo ru;
                         ru.id = d[3];
                         uint8_t nrIn = d[6];
-                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(7 + i) < bLen; ++i) {
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(i) < maxPins; ++i) {
                             ru.sourceIds.push_back(d[7 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
@@ -657,10 +695,16 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                         cs.controls = d[5];
                         curCfg.clockSources.push_back(cs);
                     } else if (subtype == kAcClockSelector && bLen >= 7) {
+                        // UAC2 Clock Selector: [3]bClockID [4]bNrInPins [5..5+p-1]baCSourceID [end-2]bmControls [end-1]iClockSelector
+                        // Accept standard (7+p) and quirk firmwares omitting trailing iClockSelector (6+p),
+                        // while capping malformed oversized bNrInPins to (bLen - 7) so control/string bytes are never read as pins.
                         AcClockSelectorInfo sel;
                         sel.id = d[3];
                         uint8_t nrPins = d[4];
-                        for (uint8_t i = 0; i < nrPins && static_cast<size_t>(5 + i) < bLen; ++i) {
+                        const size_t safeMaxPins = (static_cast<size_t>(5u + nrPins + 1u) == bLen)
+                            ? static_cast<size_t>(nrPins)
+                            : ((bLen > 7u) ? (bLen - 7u) : 0u);
+                        for (uint8_t i = 0; i < nrPins && static_cast<size_t>(i) < safeMaxPins; ++i) {
                             sel.pinSourceIds.push_back(d[5 + i]);
                         }
                         curCfg.clockSelectors.push_back(std::move(sel));
@@ -683,20 +727,24 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                         ot.terminalType = readLe16(d + 4);
                         ot.sourceId = d[7];
                         curCfg.outputTerminals.push_back(ot);
-                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLen >= 6) {
+                    } else if ((subtype == kAcMixerUnit || subtype == kAcSelectorUnit) && bLen >= 7) {
+                        // Reserve mandatory trailing fields (UAC1 Mixer: >=5B tail, Selector: 1B iSelector)
+                        const size_t tailBytes = (subtype == kAcMixerUnit) ? 5u : 1u;
+                        const size_t maxPins = (bLen > 5u + tailBytes) ? (bLen - 5u - tailBytes) : 0u;
                         AcRoutingUnitInfo ru;
                         ru.id = d[3];
                         uint8_t nrIn = d[4];
-                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(5 + i) < bLen; ++i) {
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(i) < maxPins; ++i) {
                             ru.sourceIds.push_back(d[5 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
-                    } else if ((subtype == kAcEffectUnit || subtype == kAcProcessingUnit) && bLen >= 8) {
-                        // UAC1 Processing (0x07) / Extension (0x08) Unit: [3]bUnitID [4..5]wType [6]bNrInPins [7..]baSourceID
+                    } else if ((subtype == kAcEffectUnit || subtype == kAcProcessingUnit) && bLen >= 10) {
+                        // UAC1 Processing (0x07) / Extension (0x08) Unit: [3]bUnitID [4..5]wType [6]bNrInPins [7..]baSourceID + >=2B tail
+                        const size_t maxPins = (bLen > 9u) ? (bLen - 9u) : 0u;
                         AcRoutingUnitInfo ru;
                         ru.id = d[3];
                         uint8_t nrIn = d[6];
-                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(7 + i) < bLen; ++i) {
+                        for (uint8_t i = 0; i < nrIn && static_cast<size_t>(i) < maxPins; ++i) {
                             ru.sourceIds.push_back(d[7 + i]);
                         }
                         curCfg.routingUnits.push_back(std::move(ru));
@@ -839,15 +887,13 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                 }
             }
         } else if (bType == kDtSsEndpointCompanion && bLen >= 6 && curIntfIsAs && curCfg.inAsCandidate) {
-            // USB 3.0 SuperSpeed Endpoint Companion: wBytesPerInterval (offset 4..5) overrides effective max packet size
+            // USB 3.0 SuperSpeed Endpoint Companion: wBytesPerInterval (offset 4..5) is the authoritative per-interval limit
             uint16_t bytesPerInterval = readLe16(d + 4);
             if (bytesPerInterval > 0) {
                 curCfg.indicatesHighSpeed = true;
                 switch (curCfg.lastEpTarget) {
                     case ConfigParseState::LastEpTarget::OUT_DATA:
-                        if (bytesPerInterval > curCfg.pendingAlt.epOutMaxPacket) {
-                            curCfg.pendingAlt.epOutMaxPacket = bytesPerInterval;
-                        }
+                        curCfg.pendingAlt.epOutMaxPacket = bytesPerInterval;
                         break;
                     case ConfigParseState::LastEpTarget::EXPLICIT_FB:
                         curCfg.pendingAlt.epFeedbackMaxPacket = bytesPerInterval;
@@ -856,9 +902,7 @@ UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length, uint8_t 
                         curCfg.pendingSmallInMaxPkt = bytesPerInterval;
                         break;
                     case ConfigParseState::LastEpTarget::IN_DATA:
-                        if (bytesPerInterval > curCfg.pendingInAlt.epInMaxPacket) {
-                            curCfg.pendingInAlt.epInMaxPacket = bytesPerInterval;
-                        }
+                        curCfg.pendingInAlt.epInMaxPacket = bytesPerInterval;
                         break;
                     case ConfigParseState::LastEpTarget::NONE:
                         break;

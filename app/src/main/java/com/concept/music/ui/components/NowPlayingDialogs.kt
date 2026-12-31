@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -281,7 +282,7 @@ internal fun QualitySelectDialog(
                                 }
                             }
                             val isSelected = currentQualityLabel.contains(quality.label.take(2))
-                            val rowBgColor by animateColorAsState(
+                            val rowBgColorState = animateColorAsState(
                                 targetValue = if (isSelected) palette.selectedRowBg else Color.Transparent,
                                 animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                 label = "qualityRowBg_${quality.name}"
@@ -300,7 +301,7 @@ internal fun QualitySelectDialog(
                                         offsetYDp = 10.dp
                                     )
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(rowBgColor)
+                                    .drawBehind { drawRect(color = rowBgColorState.value) }
                                     .softClickable { onSelect() }
                                     .padding(vertical = 8.dp, horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -645,27 +646,28 @@ internal fun SleepTimerDialog(
                     ) {
                         presets.forEach { mins ->
                             val isPresetSelected = remainingSec > 0L && selectedPresetMinutes == mins
-                            val presetBg by animateColorAsState(
+                            val presetBgState = animateColorAsState(
                                 targetValue = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
                                 animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                 label = "sleepPresetBg_$mins"
                             )
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = presetBg,
-                                modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                    onSetTimer(mins, stopAfterSong)
-                                    Toast.makeText(
-                                        context,
-                                        if (isEnSleepBody) {
-                                            if (exitApp) "Sleep timer: $mins min (exit app)" else "Sleep timer: $mins min"
-                                        } else {
-                                            if (exitApp) "已设置 $mins 分钟后停止并关闭应用" else "已设置 $mins 分钟后停止"
-                                        },
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    requestDismiss()
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                        onSetTimer(mins, stopAfterSong)
+                                        Toast.makeText(
+                                            context,
+                                            if (isEnSleepBody) {
+                                                if (exitApp) "Sleep timer: $mins min (exit app)" else "Sleep timer: $mins min"
+                                            } else {
+                                                if (exitApp) "已设置 $mins 分钟后停止并关闭应用" else "已设置 $mins 分钟后停止"
+                                            },
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        requestDismiss()
+                                    }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .drawBehind { drawRect(color = presetBgState.value) }
                             ) {
                                 Text(
                                     text = if (isEnSleepBody) "$mins min" else "${mins}分钟",
@@ -677,27 +679,28 @@ internal fun SleepTimerDialog(
                             }
                         }
                         val stopEndSelected = pendingStopAtTrackEnd && remainingSec == 0L
-                        val stopEndChipBg by animateColorAsState(
+                        val stopEndChipBgState = animateColorAsState(
                             targetValue = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
                             animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                             label = "sleepStopEndChipBg"
                         )
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = stopEndChipBg,
-                            modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
-                                onSetTimer(0, true)
-                                Toast.makeText(
-                                    context,
-                                    if (isEnSleepBody) {
-                                        if (exitApp) "Exits app after current track" else "Stops after current track"
-                                    } else {
-                                        if (exitApp) "将在当前歌曲播完后退出并关闭应用" else "将在当前歌曲播完后停止"
-                                    },
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                requestDismiss()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .softCardClickable(shape = RoundedCornerShape(12.dp)) {
+                                    onSetTimer(0, true)
+                                    Toast.makeText(
+                                        context,
+                                        if (isEnSleepBody) {
+                                            if (exitApp) "Exits app after current track" else "Stops after current track"
+                                        } else {
+                                            if (exitApp) "将在当前歌曲播完后退出并关闭应用" else "将在当前歌曲播完后停止"
+                                        },
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    requestDismiss()
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .drawBehind { drawRect(color = stopEndChipBgState.value) }
                         ) {
                             Text(
                                 text = if (isEnSleepBody) "End of track" else "播完本首",
@@ -1128,17 +1131,18 @@ internal fun SpeedPitchDialog(
                         ) {
                             speedPresets.forEach { preset ->
                                 val isPresetSelected = abs(speed - preset) < 0.03f
-                                val presetChipBg by animateColorAsState(
+                                val presetChipBgState = animateColorAsState(
                                     targetValue = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
                                     animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                     label = "speedPresetBg_$preset"
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = presetChipBg,
-                                    modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
-                                        onSetSpeed(preset)
-                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .softCardClickable(shape = RoundedCornerShape(11.dp)) {
+                                            onSetSpeed(preset)
+                                        }
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .drawBehind { drawRect(color = presetChipBgState.value) }
                                 ) {
                                     Text(
                                         text = "${preset}x",

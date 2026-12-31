@@ -21,6 +21,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.pow
 
 enum class UsbPermissionState {
@@ -102,11 +103,15 @@ object UsbHostExclusiveSession {
             Thread(r, "breeze-usb-dac-vol").apply { isDaemon = true }
         }
     }
-    private const val NO_PENDING_VOLUME_UNITS = Int.MIN_VALUE
-    private val pendingVolumeUnits = AtomicInteger(NO_PENDING_VOLUME_UNITS)
-    @Volatile
-    private var pendingVolumeMute: Boolean = false
+    private const val NO_PENDING_VOLUME_CMD = Long.MIN_VALUE
+    // 原子打包 (units: lower 32 bits, mute: bit 32)，消除音量与静音标志跨线程撕裂
+    private val pendingVolumeCmd = AtomicLong(NO_PENDING_VOLUME_CMD)
     private val volumeDrainScheduled = AtomicBoolean(false)
+
+    private fun packVolumeCmd(units: Int, mute: Boolean): Long {
+        val low = units.toLong() and 0xFFFF_FFFFL
+        return if (mute) (low or (1L shl 32)) else low
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -121,8 +126,6 @@ object UsbHostExclusiveSession {
     private var activeNativeHandle: Long = 0L
     @Volatile
     private var activeCapabilities: NativeUsbDacCapabilities? = null
-    @Volatile
-    private var activeParsedModel: UacParsedDescriptorModel? = null
     @Volatile
     private var activeStreamConfig: NativeUsbStreamConfig? = null
 
@@ -149,9 +152,8 @@ object UsbHostExclusiveSession {
     @Volatile
     private var lastConfigureSummary: String = "none"
 
-    @Volatile
-    private var _snapshot: UsbHostSessionSnapshot = UsbHostSessionSnapshot()
-    val snapshot: UsbHostSessionSnapshot get() = _snapshot
+    private val snapshotRef = AtomicReference(UsbHostSessionSnapshot())
+    val snapshot: UsbHostSessionSnapshot get() = snapshotRef.get()
 
     @Volatile
     var onSessionStateChanged: ((UsbHostSessionSnapshot) -> Unit)? = null
@@ -307,8 +309,8 @@ object UsbHostExclusiveSession {
                 applyVolumeModeToActiveHandleLocked(handle, vr, mode)
                 publishSnapshotLocked()
             } else {
-                _snapshot = _snapshot.copy(hardwareVolumeMode = mode)
-                onSessionStateChanged?.invoke(_snapshot)
+                val updated = snapshotRef.updateAndGet { it.copy(hardwareVolumeMode = mode) }
+                onSessionStateChanged?.invoke(updated)
             }
         }
     }
@@ -418,30 +420,64 @@ object UsbHostExclusiveSession {
             context.applicationContext.getSystemService(Context.USB_SERVICE) as? UsbManager
         }.getOrNull() ?: return null
         val list = runCatching { usbMgr.deviceList?.values.orEmpty() }.getOrDefault(emptyList())
-        return list.firstOrNull { isUsbAudioOutputCapableDevice(it) }
+        // 优先挑选显式暴露 ISO OUT 音频流端点的真 DAC，杜绝纯麦克风/MIDI 键盘遮蔽同 Hub 下的真 DAC
+        return list.firstOrNull { hasExplicitIsoAudioOutEndpoint(it) }
+            ?: list.firstOrNull { isUsbAudioOutputCapableDevice(it) }
+    }
+
+    private fun hasExplicitIsoAudioOutEndpoint(device: UsbDevice): Boolean {
+        for (i in 0 until device.interfaceCount) {
+            val intf = device.getInterface(i)
+            if (intf.interfaceClass != UsbConstants.USB_CLASS_AUDIO || intf.interfaceSubclass != 2) continue
+            for (e in 0 until intf.endpointCount) {
+                val ep = intf.getEndpoint(e)
+                if (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && ep.direction == UsbConstants.USB_DIR_OUT) {
+                    return true
+                }
+            }
+        }
+        val cfgCount = runCatching { device.configurationCount }.getOrDefault(0)
+        for (c in 0 until cfgCount) {
+            val cfg = runCatching { device.getConfiguration(c) }.getOrNull() ?: continue
+            for (i in 0 until cfg.interfaceCount) {
+                val intf = cfg.getInterface(i)
+                if (intf.interfaceClass != UsbConstants.USB_CLASS_AUDIO || intf.interfaceSubclass != 2) continue
+                for (e in 0 until intf.endpointCount) {
+                    val ep = intf.getEndpoint(e)
+                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && ep.direction == UsbConstants.USB_DIR_OUT) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     internal fun isUsbAudioOutputCapableDevice(device: UsbDevice): Boolean {
+        if (hasExplicitIsoAudioOutEndpoint(device)) return true
+        // 部分设备仅在 AltSetting 0 枚举时 endpointCount==0；仅当存在 AudioControl + AudioStreaming 接口且非纯 Capture 麦克风时放行
         var hasAudioControl = false
-        var hasAudioStreamOut = false
+        var hasAudioStreamingZeroEp = false
+        var hasAnyIsoInOnly = false
         for (i in 0 until device.interfaceCount) {
             val intf = device.getInterface(i)
             if (intf.interfaceClass != UsbConstants.USB_CLASS_AUDIO) continue
             if (intf.interfaceSubclass == 1) {
                 hasAudioControl = true
             } else if (intf.interfaceSubclass == 2) {
-                for (e in 0 until intf.endpointCount) {
-                    val ep = intf.getEndpoint(e)
-                    val isIso = (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC)
-                    val isOut = (ep.direction == UsbConstants.USB_DIR_OUT)
-                    if (isIso && isOut) {
-                        hasAudioStreamOut = true
-                        break
+                if (intf.endpointCount == 0) {
+                    hasAudioStreamingZeroEp = true
+                } else {
+                    for (e in 0 until intf.endpointCount) {
+                        val ep = intf.getEndpoint(e)
+                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && ep.direction == UsbConstants.USB_DIR_IN) {
+                            hasAnyIsoInOnly = true
+                        }
                     }
                 }
             }
         }
-        return hasAudioStreamOut || (hasAudioControl && device.interfaceCount >= 2)
+        return hasAudioControl && hasAudioStreamingZeroEp && !hasAnyIsoInOnly
     }
 
     internal fun resolveUsbDeviceDisplayName(device: UsbDevice): String {
@@ -461,22 +497,22 @@ object UsbHostExclusiveSession {
         requestPermissionIfMissing: Boolean,
         userInitiated: Boolean
     ): UsbHostSessionSnapshot {
-        if (BuildConfig.IS_CAR_FLAVOR) return _snapshot
+        if (BuildConfig.IS_CAR_FLAVOR) return snapshotRef.get()
         val ctx = context.applicationContext
         registerLifecycle(ctx)
 
         if (device == null) {
             closeSession(isDetached = false)
-            return _snapshot
+            return snapshotRef.get()
         }
 
         val usbMgr = runCatching {
             ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
-        }.getOrNull() ?: return _snapshot
+        }.getOrNull() ?: return snapshotRef.get()
 
         synchronized(sessionLock) {
             if (activeNativeHandle > 0L && activeUsbDevice?.deviceId == device.deviceId) {
-                return _snapshot
+                return snapshotRef.get()
             }
             if (activeNativeHandle > 0L) {
                 closeSessionLocked(isDetached = false)
@@ -487,11 +523,11 @@ object UsbHostExclusiveSession {
                 deniedDeviceIds.remove(device.deviceId)
                 pendingPermissionDeviceId = -1
                 openAndClaimLocked(ctx, usbMgr, device)
-                return _snapshot
+                return snapshotRef.get()
             }
 
             if (!userInitiated && device.deviceId in deniedDeviceIds) {
-                _snapshot = UsbHostSessionSnapshot(
+                val snap = UsbHostSessionSnapshot(
                     detectedDeviceId = device.deviceId,
                     detectedDeviceName = devName,
                     vendorId = device.vendorId,
@@ -501,8 +537,9 @@ object UsbHostExclusiveSession {
                     hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "已取消 USB 硬件直管授权，点击「授权访问 DAC」可重新启用独占"
                 )
-                onSessionStateChanged?.invoke(_snapshot)
-                return _snapshot
+                snapshotRef.set(snap)
+                onSessionStateChanged?.invoke(snap)
+                return snap
             }
 
             if (requestPermissionIfMissing) {
@@ -521,7 +558,7 @@ object UsbHostExclusiveSession {
                     val pi = PendingIntent.getBroadcast(ctx, permissionReqSeq.incrementAndGet(), permIntent, flags)
                     runCatching { usbMgr.requestPermission(device, pi) }
                 }
-                _snapshot = UsbHostSessionSnapshot(
+                val snap = UsbHostSessionSnapshot(
                     detectedDeviceId = device.deviceId,
                     detectedDeviceName = devName,
                     vendorId = device.vendorId,
@@ -531,11 +568,12 @@ object UsbHostExclusiveSession {
                     hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "等待您在系统弹窗中允许访问 $devName 以启用真·硬件独占"
                 )
-                onSessionStateChanged?.invoke(_snapshot)
-                return _snapshot
+                snapshotRef.set(snap)
+                onSessionStateChanged?.invoke(snap)
+                return snap
             }
 
-            _snapshot = UsbHostSessionSnapshot(
+            val snap = UsbHostSessionSnapshot(
                 detectedDeviceId = device.deviceId,
                 detectedDeviceName = devName,
                 vendorId = device.vendorId,
@@ -544,8 +582,9 @@ object UsbHostExclusiveSession {
                 isHardwareClaimed = false,
                 hardwareVolumeMode = hardwareVolumeMode
             )
-            onSessionStateChanged?.invoke(_snapshot)
-            return _snapshot
+            snapshotRef.set(snap)
+            onSessionStateChanged?.invoke(snap)
+            return snap
         }
     }
 
@@ -570,7 +609,7 @@ object UsbHostExclusiveSession {
                 openAndClaimLocked(ctx, usbMgr, target)
             } else {
                 deniedDeviceIds.add(target.deviceId)
-                _snapshot = UsbHostSessionSnapshot(
+                val snap = UsbHostSessionSnapshot(
                     detectedDeviceId = target.deviceId,
                     detectedDeviceName = resolveUsbDeviceDisplayName(target),
                     vendorId = target.vendorId,
@@ -580,7 +619,8 @@ object UsbHostExclusiveSession {
                     hardwareVolumeMode = hardwareVolumeMode,
                     lastErrorReason = "您拒绝了 USB 硬件访问权限，已回退为系统音频直连"
                 )
-                onSessionStateChanged?.invoke(_snapshot)
+                snapshotRef.set(snap)
+                onSessionStateChanged?.invoke(snap)
             }
         }
     }
@@ -588,7 +628,7 @@ object UsbHostExclusiveSession {
     private fun openAndClaimLocked(ctx: Context, usbMgr: UsbManager, device: UsbDevice) {
         val devName = resolveUsbDeviceDisplayName(device)
         if (!UsbDacNativeBridge.ensureLoaded()) {
-            _snapshot = UsbHostSessionSnapshot(
+            val snap = UsbHostSessionSnapshot(
                 detectedDeviceId = device.deviceId,
                 detectedDeviceName = devName,
                 vendorId = device.vendorId,
@@ -598,7 +638,8 @@ object UsbHostExclusiveSession {
                 hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "当前构建环境未载入原生 USB 驱动库，已自动回退为系统音频直连"
             )
-            onSessionStateChanged?.invoke(_snapshot)
+            snapshotRef.set(snap)
+            onSessionStateChanged?.invoke(snap)
             return
         }
 
@@ -607,7 +648,7 @@ object UsbHostExclusiveSession {
         val rawDesc = conn?.rawDescriptors
         if (conn == null || fd < 0 || rawDesc == null || rawDesc.size < 9) {
             runCatching { conn?.close() }
-            _snapshot = UsbHostSessionSnapshot(
+            val snap = UsbHostSessionSnapshot(
                 detectedDeviceId = device.deviceId,
                 detectedDeviceName = devName,
                 vendorId = device.vendorId,
@@ -617,7 +658,8 @@ object UsbHostExclusiveSession {
                 hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "打开 USB 设备描述符失败，已自动回退为系统音频直连"
             )
-            onSessionStateChanged?.invoke(_snapshot)
+            snapshotRef.set(snap)
+            onSessionStateChanged?.invoke(snap)
             return
         }
 
@@ -633,7 +675,7 @@ object UsbHostExclusiveSession {
         if (handle <= 0L) {
             runCatching { conn.close() }
             circuitBrokenDeviceIds.add(device.deviceId)
-            _snapshot = UsbHostSessionSnapshot(
+            val snap = UsbHostSessionSnapshot(
                 detectedDeviceId = device.deviceId,
                 detectedDeviceName = devName,
                 vendorId = device.vendorId,
@@ -643,7 +685,8 @@ object UsbHostExclusiveSession {
                 hardwareVolumeMode = hardwareVolumeMode,
                 lastErrorReason = "未能识别标准 UAC1/UAC2 PCM 音频接口 (code=$handle)，已回退系统直连"
             )
-            onSessionStateChanged?.invoke(_snapshot)
+            snapshotRef.set(snap)
+            onSessionStateChanged?.invoke(snap)
             return
         }
 
@@ -652,7 +695,6 @@ object UsbHostExclusiveSession {
         activeUsbDevice = device
         activeNativeHandle = handle
         activeCapabilities = caps
-        activeParsedModel = runCatching { UacDescriptorModel.parseRawDescriptors(rawDesc) }.getOrNull()
         activeStreamConfig = null
         sinkConfigureAttempts.set(0)
         sinkNonZeroCalls.set(0L)
@@ -711,7 +753,7 @@ object UsbHostExclusiveSession {
         }
         synchronized(sessionLock) {
             if (activeNativeHandle <= 0L) return
-            val devId = activeUsbDevice?.deviceId ?: _snapshot.detectedDeviceId
+            val devId = activeUsbDevice?.deviceId ?: snapshotRef.get().detectedDeviceId
             if (devId != 0) {
                 if (statusCode == ERRNO_ENOTSUP && sampleRateHz > 0) {
                     unsupportedRatesByDeviceId
@@ -735,7 +777,7 @@ object UsbHostExclusiveSession {
     }
 
     fun buildDiagnosticsReport(): String {
-        val snap = _snapshot
+        val snap = snapshotRef.get()
         val handle = activeNativeHandle
         val nativeDiag = if (handle > 0L) UsbDacNativeBridge.getDiagnosticsString(handle) else ""
         return buildString {
@@ -818,42 +860,67 @@ object UsbHostExclusiveSession {
             vr == null || !vr.supported
         ) {
             val units = softwarePercentToUnit256Db(clamped)
-            val snappedPct = UacDescriptorModel.unit256DbToPercent(units, -60 * 256, 0)
-            val dbLabel = UacDescriptorModel.formatUnit256DbLabel(units)
-            currentVolumeUnit256Db = units
-            currentVolumePercent = snappedPct
-            lastNonFixedVolumePercent = snappedPct
-            _snapshot = _snapshot.copy(
-                hardwareVolumePercent = snappedPct,
-                hardwareVolumeUnit256Db = units,
-                isUsingSoftwareVolumeFallback = true
-            )
-            UsbDacNativeBridge.setSoftwareGain(handle, unit256DbToLinearGain(units))
-            return snappedPct to dbLabel
+            return applyVolumeUnitsAsync(handle, units, -60 * 256, 0, isSoftware = true, muteRequested = clamped <= 0.001f)
         }
 
         val units = UacDescriptorModel.percentToUnit256Db(clamped, vr.minUnit256Db, vr.maxUnit256Db, vr.resUnit256Db)
-        val snappedPercent = UacDescriptorModel.unit256DbToPercent(units, vr.minUnit256Db, vr.maxUnit256Db)
-        val dbLabel = UacDescriptorModel.formatUnit256DbLabel(units)
+        return applyVolumeUnitsAsync(handle, units, vr.minUnit256Db, vr.maxUnit256Db, isSoftware = false, muteRequested = clamped <= 0.001f)
+    }
 
+    private fun applyVolumeUnitsAsync(
+        handle: Long,
+        units: Int,
+        minUnits: Int,
+        maxUnits: Int,
+        isSoftware: Boolean,
+        muteRequested: Boolean
+    ): Pair<Float, String> {
+        val snappedPct = UacDescriptorModel.unit256DbToPercent(units, minUnits, maxUnits)
+        val dbLabel = UacDescriptorModel.formatUnit256DbLabel(units)
         currentVolumeUnit256Db = units
-        currentVolumePercent = snappedPercent
-        lastNonFixedVolumePercent = snappedPercent
-        _snapshot = _snapshot.copy(
-            hardwareVolumePercent = snappedPercent,
-            hardwareVolumeUnit256Db = units,
-            isUsingSoftwareVolumeFallback = false
-        )
-        pendingVolumeMute = clamped <= 0.001f
-        pendingVolumeUnits.set(units)
-        scheduleVolumeDrain()
-        return snappedPercent to dbLabel
+        currentVolumePercent = snappedPct
+        lastNonFixedVolumePercent = snappedPct
+        snapshotRef.updateAndGet { cur ->
+            if (!cur.isHardwareClaimed || activeNativeHandle != handle) cur else cur.copy(
+                hardwareVolumePercent = snappedPct,
+                hardwareVolumeUnit256Db = units,
+                isUsingSoftwareVolumeFallback = isSoftware
+            )
+        }
+        if (isSoftware) {
+            UsbDacNativeBridge.setSoftwareGain(handle, unit256DbToLinearGain(units))
+        } else {
+            pendingVolumeCmd.set(packVolumeCmd(units, muteRequested))
+            scheduleVolumeDrain()
+        }
+        return snappedPct to dbLabel
     }
 
     fun adjustHardwareVolumeByStepAsync(deltaPercent: Float): Pair<Float, String>? {
-        if (!isAdjustableVolumeAvailable()) return null
-        val next = (currentVolumePercent + deltaPercent).coerceIn(0f, 1f)
-        return setHardwareVolumeNormalizedAsync(next)
+        val handle = activeNativeHandle
+        if (handle <= 0L || hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK) return null
+        val curPct = currentVolumePercent
+        val curUnits = currentVolumeUnit256Db
+        val nextPct = (curPct + deltaPercent).coerceIn(0f, 1f)
+        val vr = activeCapabilities?.volumeRange
+        val isSoftware = hardwareVolumeMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+            usingSoftwareVolumeFallback || vr == null || !vr.supported
+        val minU = if (isSoftware) -60 * 256 else vr!!.minUnit256Db
+        val maxU = if (isSoftware) 0 else vr!!.maxUnit256Db
+        val resU = if (isSoftware) 128 else vr!!.resUnit256Db.coerceAtLeast(1)
+
+        var targetUnits = UacDescriptorModel.percentToUnit256Db(nextPct, minU, maxU, resU)
+        // 防止粗步进 DAC（如 >=3.5 dB/step）在 ±5% 步进时四舍五入吸附回原档位导致音量键完全调不动
+        if (targetUnits == curUnits && deltaPercent != 0f) {
+            val forced = if (deltaPercent > 0f) {
+                (curUnits + resU).coerceAtMost(maxU)
+            } else {
+                (curUnits - resU).coerceAtLeast(minU)
+            }
+            targetUnits = UacDescriptorModel.snapToVolumeResolution(forced, minU, maxU, resU)
+        }
+        val muteReq = targetUnits <= minU && deltaPercent < 0f && nextPct <= 0.001f
+        return applyVolumeUnitsAsync(handle, targetUnits, minU, maxU, isSoftware = isSoftware, muteRequested = muteReq)
     }
 
     private fun scheduleVolumeDrain() {
@@ -861,9 +928,10 @@ object UsbHostExclusiveSession {
         usbVolumeExecutor.execute {
             try {
                 while (true) {
-                    val targetUnits = pendingVolumeUnits.getAndSet(NO_PENDING_VOLUME_UNITS)
-                    if (targetUnits == NO_PENDING_VOLUME_UNITS) break
-                    val shouldMute = pendingVolumeMute
+                    val packed = pendingVolumeCmd.getAndSet(NO_PENDING_VOLUME_CMD)
+                    if (packed == NO_PENDING_VOLUME_CMD) break
+                    val targetUnits = packed.toInt()
+                    val shouldMute = (packed and (1L shl 32)) != 0L
                     synchronized(sessionLock) {
                         val handle = activeNativeHandle
                         val vr = activeCapabilities?.volumeRange
@@ -877,7 +945,7 @@ object UsbHostExclusiveSession {
                 }
             } finally {
                 volumeDrainScheduled.set(false)
-                if (pendingVolumeUnits.get() != NO_PENDING_VOLUME_UNITS) {
+                if (pendingVolumeCmd.get() != NO_PENDING_VOLUME_CMD) {
                     scheduleVolumeDrain()
                 }
             }
@@ -926,31 +994,55 @@ object UsbHostExclusiveSession {
     }
 
     fun syncRuntimeTelemetry(isAsyncActive: Boolean, underrunCount: Long) {
-        val cur = _snapshot
+        val handle = activeNativeHandle
+        if (handle <= 0L) return
+        val cur = snapshotRef.get()
+        if (!cur.isHardwareClaimed) return
         val latestPct = currentVolumePercent
         val latestUnits = currentVolumeUnit256Db
+        val latestSwFallback = usingSoftwareVolumeFallback
         if (cur.isAsyncFeedbackActive != isAsyncActive || cur.underrunCount != underrunCount) {
-            _snapshot = cur.copy(
-                hardwareVolumePercent = latestPct,
-                hardwareVolumeUnit256Db = latestUnits,
-                isUsingSoftwareVolumeFallback = usingSoftwareVolumeFallback,
-                isAsyncFeedbackActive = isAsyncActive,
-                underrunCount = underrunCount
-            )
-            onSessionStateChanged?.invoke(_snapshot)
+            var didUpdate = false
+            val updated = snapshotRef.updateAndGet { prev ->
+                if (!prev.isHardwareClaimed || activeNativeHandle != handle) {
+                    prev
+                } else if (prev.isAsyncFeedbackActive != isAsyncActive || prev.underrunCount != underrunCount) {
+                    didUpdate = true
+                    prev.copy(
+                        hardwareVolumePercent = latestPct,
+                        hardwareVolumeUnit256Db = latestUnits,
+                        isUsingSoftwareVolumeFallback = latestSwFallback,
+                        isAsyncFeedbackActive = isAsyncActive,
+                        underrunCount = underrunCount
+                    )
+                } else {
+                    prev
+                }
+            }
+            if (didUpdate) {
+                onSessionStateChanged?.invoke(updated)
+            }
         }
     }
 
     fun onNativeDeviceFaulted(errorCode: Int) {
-        val wasActive: Boolean
+        // 严禁在 ExoPlayer 音频热线程同步阻塞等待 workerThread_.join()（最高 300ms+）；
+        // 此处立即原子解绑句柄与通知上层暂停，底层 closeDevice/conn.close 交由 usbEventExecutor 异步安全回收。
+        val handleToClose: Long
+        val connToClose: UsbDeviceConnection?
         val devName: String
         synchronized(sessionLock) {
-            wasActive = activeNativeHandle > 0L
-            devName = _snapshot.detectedDeviceName
-            if (!wasActive) return
-            closeSessionLocked(isDetached = true, reason = "USB DAC 连接中断 ($errorCode)，已安全暂停并恢复系统路由")
+            handleToClose = activeNativeHandle
+            if (handleToClose <= 0L) return
+            connToClose = activeConnection
+            devName = snapshotRef.get().detectedDeviceName
+            detachSessionStateLocked(reason = "USB DAC 连接中断 ($errorCode)，已安全暂停并恢复系统路由")
         }
-        onHardwareDetachedOrFaulted?.invoke(devName, wasActive)
+        onHardwareDetachedOrFaulted?.invoke(devName, true)
+        usbEventExecutor.execute {
+            runCatching { UsbDacNativeBridge.closeDevice(handleToClose) }
+            runCatching { connToClose?.close() }
+        }
     }
 
     private fun handleDeviceDetached(device: UsbDevice) {
@@ -958,7 +1050,7 @@ object UsbHostExclusiveSession {
         val devName: String
         synchronized(sessionLock) {
             val matchesActive = activeUsbDevice?.deviceId == device.deviceId ||
-                _snapshot.detectedDeviceId == device.deviceId
+                snapshotRef.get().detectedDeviceId == device.deviceId
             if (!matchesActive) return
             wasActive = activeNativeHandle > 0L
             devName = resolveUsbDeviceDisplayName(device)
@@ -973,15 +1065,34 @@ object UsbHostExclusiveSession {
         }
     }
 
-    private fun closeSessionLocked(isDetached: Boolean, reason: String = "") {
-        val handle = activeNativeHandle
-        val conn = activeConnection
-        pendingVolumeUnits.set(NO_PENDING_VOLUME_UNITS)
+    private fun detachSessionStateLocked(reason: String = "") {
+        pendingVolumeCmd.set(NO_PENDING_VOLUME_CMD)
         activeNativeHandle = 0L
         activeConnection = null
         activeUsbDevice = null
         activeCapabilities = null
-        activeParsedModel = null
+        activeStreamConfig = null
+        pendingPermissionDeviceId = -1
+        usingSoftwareVolumeFallback = false
+        val snap = UsbHostSessionSnapshot(
+            permissionState = UsbPermissionState.NOT_NEEDED,
+            isHardwareClaimed = false,
+            hardwareVolumeMode = hardwareVolumeMode,
+            isUsingSoftwareVolumeFallback = false,
+            lastErrorReason = reason
+        )
+        snapshotRef.set(snap)
+        onSessionStateChanged?.invoke(snap)
+    }
+
+    private fun closeSessionLocked(isDetached: Boolean, reason: String = "") {
+        val handle = activeNativeHandle
+        val conn = activeConnection
+        pendingVolumeCmd.set(NO_PENDING_VOLUME_CMD)
+        activeNativeHandle = 0L
+        activeConnection = null
+        activeUsbDevice = null
+        activeCapabilities = null
         activeStreamConfig = null
         pendingPermissionDeviceId = -1
         usingSoftwareVolumeFallback = false
@@ -993,20 +1104,22 @@ object UsbHostExclusiveSession {
             runCatching { conn.close() }
         }
 
-        _snapshot = UsbHostSessionSnapshot(
+        val snap = UsbHostSessionSnapshot(
             permissionState = UsbPermissionState.NOT_NEEDED,
             isHardwareClaimed = false,
             hardwareVolumeMode = hardwareVolumeMode,
             isUsingSoftwareVolumeFallback = false,
             lastErrorReason = reason
         )
-        onSessionStateChanged?.invoke(_snapshot)
+        snapshotRef.set(snap)
+        onSessionStateChanged?.invoke(snap)
     }
 
     private fun publishSnapshotLocked() {
         val dev = activeUsbDevice
         val caps = activeCapabilities
-        _snapshot = UsbHostSessionSnapshot(
+        val prev = snapshotRef.get()
+        val snap = UsbHostSessionSnapshot(
             detectedDeviceId = dev?.deviceId ?: 0,
             detectedDeviceName = dev?.let { resolveUsbDeviceDisplayName(it) }.orEmpty(),
             vendorId = dev?.vendorId ?: 0,
@@ -1019,21 +1132,21 @@ object UsbHostExclusiveSession {
             hardwareVolumeUnit256Db = currentVolumeUnit256Db,
             hardwareVolumeMode = hardwareVolumeMode,
             isUsingSoftwareVolumeFallback = usingSoftwareVolumeFallback,
-            isAsyncFeedbackActive = activeStreamConfig?.isAsyncFeedback == true || _snapshot.isAsyncFeedbackActive,
-            underrunCount = _snapshot.underrunCount,
+            isAsyncFeedbackActive = activeStreamConfig?.isAsyncFeedback == true || prev.isAsyncFeedbackActive,
+            underrunCount = prev.underrunCount,
             lastErrorReason = ""
         )
-        onSessionStateChanged?.invoke(_snapshot)
+        snapshotRef.set(snap)
+        onSessionStateChanged?.invoke(snap)
     }
 
     internal fun resetForTest() {
         synchronized(sessionLock) {
-            pendingVolumeUnits.set(NO_PENDING_VOLUME_UNITS)
+            pendingVolumeCmd.set(NO_PENDING_VOLUME_CMD)
             activeNativeHandle = 0L
             activeConnection = null
             activeUsbDevice = null
             activeCapabilities = null
-            activeParsedModel = null
             activeStreamConfig = null
             pendingPermissionDeviceId = -1
             hardwareVolumeMode = UsbHardwareVolumeMode.AUTO_HARDWARE
@@ -1048,7 +1161,7 @@ object UsbHostExclusiveSession {
             deniedDeviceIds.clear()
             circuitBrokenDeviceIds.clear()
             unsupportedRatesByDeviceId.clear()
-            _snapshot = UsbHostSessionSnapshot()
+            snapshotRef.set(UsbHostSessionSnapshot())
         }
     }
 }

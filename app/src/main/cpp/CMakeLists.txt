@@ -27,6 +27,7 @@ target_compile_options(
     -Werror=return-type
     -fno-exceptions
     -fno-rtti
+    -fno-math-errno
     -fvisibility=hidden
     -fvisibility-inlines-hidden
     -ffunction-sections

@@ -796,6 +796,17 @@ internal class DualDeckCrossfadePlayer(
         sec.exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
         sec.exoPlayer.playbackParameters = cachedPlaybackParameters
         sec.exoPlayer.volume = externalMasterVolume
+        // 装载非多轨曲目前提前清除副 Deck 残留的多轨伴奏音轨覆写，避免解码后二次触发重选轨
+        val isNextMultiTrack = nextItem.mediaMetadata.extras
+            ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+        if (!isNextMultiTrack &&
+            sec.exoPlayer.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_AUDIO }
+        ) {
+            sec.exoPlayer.trackSelectionParameters = sec.exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+        }
         sec.exoPlayer.setMediaItem(nextItem, 0L)
         sec.exoPlayer.prepare()
     }

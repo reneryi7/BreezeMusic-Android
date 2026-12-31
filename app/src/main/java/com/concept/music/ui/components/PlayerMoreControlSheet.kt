@@ -58,8 +58,6 @@ import com.concept.music.ui.theme.softCardClickable
 import com.concept.music.ui.theme.toCoverColorRoles
 import com.concept.music.ui.viewmodel.CoverStyle
 import com.concept.music.ui.viewmodel.PlayerBackgroundStyle
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -401,41 +399,6 @@ private fun PlayerMoreControlSheetBody(
     }
     val tileBg = palette.groupCardBg
     val innerSlotBg = palette.innerSlotBg
-
-    val toggleBgColor by rememberOklabAnimatedColorState(
-        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.primaryContainer else targetPanelPalette.innerSlotBg,
-        durationMs = 480,
-        label = "moreSheetDynamicToggleBg"
-    )
-    val toggleDotColor by rememberOklabAnimatedColorState(
-        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.onPrimaryContainer else textSecondary,
-        durationMs = 480,
-        label = "moreSheetDynamicToggleDot"
-    )
-    val toggleTextColor by rememberOklabAnimatedColorState(
-        targetColor = if (dynamicCoverAccentEnabled) targetPrimaryRoles.onPrimaryContainer else textSecondary,
-        durationMs = 480,
-        label = "moreSheetDynamicToggleText"
-    )
-    val toggleDotPulse = remember { Animatable(1f) }
-    var hasSyncedDynamicToggle by remember { mutableStateOf(false) }
-    LaunchedEffect(dynamicCoverAccentEnabled, reducedMotion) {
-        if (!hasSyncedDynamicToggle) {
-            hasSyncedDynamicToggle = true
-            return@LaunchedEffect
-        }
-        if (reducedMotion) {
-            toggleDotPulse.snapTo(1f)
-        } else {
-            toggleDotPulse.snapTo(if (dynamicCoverAccentEnabled) 1.32f else 0.76f)
-            toggleDotPulse.animateTo(
-                targetValue = 1f,
-                animationSpec = ConceptMotion.expressiveSpring(
-                    visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                )
-            )
-        }
-    }
 
     with(sheetScope) {
             CompositionLocalProvider(LocalContentColor provides textPrimary) {
@@ -873,146 +836,41 @@ private fun PlayerMoreControlSheetBody(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            // 紧凑型智能取色开关胶囊（无边框线，采用色阶容器分离；容器色 / 圆点色 / 文案色 480ms OKLab 同步丝滑过渡）
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = toggleBgColor,
-                                modifier = Modifier
-                                    .softCardClickable(shape = RoundedCornerShape(10.dp)) {
-                                        onSetDynamicCoverAccentEnabled(!dynamicCoverAccentEnabled)
-                                    }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .graphicsLayer {
-                                                val s = toggleDotPulse.value
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                            .clip(CircleShape)
-                                            .background(toggleDotColor)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    AnimatedContent(
-                                        targetState = dynamicCoverAccentEnabled,
-                                        transitionSpec = {
-                                            fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing))
-                                                .togetherWith(fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)))
-                                        },
-                                        label = "dynamicAccentToggleLabel"
-                                    ) { enabled ->
-                                        Text(
-                                            text = if (isEn) {
-                                                if (enabled) "Dynamic: On" else "Dynamic: Off"
-                                            } else {
-                                                if (enabled) "智能取色 · 已开启" else "智能取色 · 已关闭"
-                                            },
-                                            color = toggleTextColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
+                            // 紧凑型智能取色开关胶囊（独立重组隔离 + 绘制期延迟读背景/圆点色，切换智能取色 0 次波及 600 行父函数）
+                            DynamicAccentTogglePill(
+                                enabled = dynamicCoverAccentEnabled,
+                                isEn = isEn,
+                                reducedMotion = reducedMotion,
+                                targetActiveBg = targetPrimaryRoles.primaryContainer,
+                                targetInactiveBg = targetPanelPalette.innerSlotBg,
+                                targetActiveContent = targetPrimaryRoles.onPrimaryContainer,
+                                targetInactiveContent = textSecondary,
+                                onToggle = { onSetDynamicCoverAccentEnabled(!dynamicCoverAccentEnabled) }
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // 三款封面样式切换（无描边，色阶容器分离 + 平滑选中微动效）
+                        // 三款封面样式切换（独立子组件 + 绘制期延迟读背景色，点击切换 0 次父函数重组）
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             CoverStyle.entries.forEach { style ->
-                                val selected = coverStyle == style
-                                val icon = when (style) {
-                                    CoverStyle.VINYL -> Icons.Rounded.Album
-                                    CoverStyle.SQUARE -> Icons.Rounded.CropSquare
-                                    CoverStyle.IMMERSIVE -> Icons.Rounded.Gradient
-                                }
-                                val styleLabel = if (isEn) {
-                                    when (style) {
-                                        CoverStyle.VINYL -> "Vinyl"
-                                        CoverStyle.SQUARE -> "Square"
-                                        CoverStyle.IMMERSIVE -> "Immersive"
-                                    }
-                                } else style.label
-                                val desc = when (style) {
-                                    CoverStyle.VINYL -> "拟真唱盘旋转"
-                                    CoverStyle.SQUARE -> "静态圆角方图"
-                                    CoverStyle.IMMERSIVE -> "全屏氛围融合"
-                                }
-                                val styleBgColor by animateColorAsState(
-                                    targetValue = if (selected) roles.primaryContainer else innerSlotBg,
-                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                    label = "coverStyleBg_${style.name}"
+                                CoverStyleOptionTile(
+                                    style = style,
+                                    selected = coverStyle == style,
+                                    isEn = isEn,
+                                    reducedMotion = reducedMotion,
+                                    selectedBg = roles.primaryContainer,
+                                    unselectedBg = innerSlotBg,
+                                    selectedFg = roles.onPrimaryContainer,
+                                    selectedSubtleFg = roles.onPrimaryContainerSubtle,
+                                    unselectedTitleFg = textPrimary,
+                                    unselectedSubFg = textSecondary,
+                                    onClick = { onSelectCoverStyle(style) },
+                                    modifier = Modifier.weight(1f)
                                 )
-                                val styleIconScale = animateFloatAsState(
-                                    targetValue = if (selected && !reducedMotion) 1.09f else 1f,
-                                    animationSpec = ConceptMotion.expressiveSpring(
-                                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                                    ),
-                                    label = "coverStyleIconScale_${style.name}"
-                                )
-                                val styleIconRotation = animateFloatAsState(
-                                    targetValue = if (selected && !reducedMotion && style == CoverStyle.VINYL) 24f else 0f,
-                                    animationSpec = ConceptMotion.expressiveSpring(
-                                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                                    ),
-                                    label = "coverStyleIconRot_${style.name}"
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = styleBgColor,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                            onSelectCoverStyle(style)
-                                        }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = styleLabel,
-                                            tint = if (selected) roles.onPrimaryContainer else textSecondary,
-                                            modifier = Modifier
-                                                .size(19.dp)
-                                                .graphicsLayer {
-                                                    val s = styleIconScale.value
-                                                    scaleX = s
-                                                    scaleY = s
-                                                    rotationZ = styleIconRotation.value
-                                                }
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = styleLabel,
-                                            color = if (selected) roles.onPrimaryContainer else textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (!isEn) {
-                                            Text(
-                                                text = desc,
-                                                color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
-                                                fontSize = 9.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
 
@@ -1046,80 +904,19 @@ private fun PlayerMoreControlSheetBody(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         PlayerBackgroundStyle.entries.forEach { bgStyle ->
-                                            val selected = playerBackgroundStyle == bgStyle
-                                            val bgLabel = if (isEn) {
-                                                when (bgStyle) {
-                                                    PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
-                                                    PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
-                                                    PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
-                                                    PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
-                                                }
-                                            } else bgStyle.label
-                                            val bgCardColor by animateColorAsState(
-                                                targetValue = if (selected) roles.primaryContainer else innerSlotBg,
-                                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                                label = "bgStyleCardBg_${bgStyle.name}"
+                                            PlayerBackgroundStyleChip(
+                                                bgStyle = bgStyle,
+                                                selected = playerBackgroundStyle == bgStyle,
+                                                isEn = isEn,
+                                                reducedMotion = reducedMotion,
+                                                selectedBg = roles.primaryContainer,
+                                                unselectedBg = innerSlotBg,
+                                                selectedFg = roles.onPrimaryContainer,
+                                                selectedSubtleFg = roles.onPrimaryContainerSubtle,
+                                                unselectedTitleFg = textPrimary,
+                                                unselectedSubFg = textSecondary,
+                                                onClick = { onSelectPlayerBackgroundStyle(bgStyle) }
                                             )
-                                            val dotProgress = animateFloatAsState(
-                                                targetValue = if (selected) 1f else 0f,
-                                                animationSpec = if (reducedMotion) {
-                                                    tween(durationMillis = 90)
-                                                } else {
-                                                    ConceptMotion.expressiveSpring(
-                                                        visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                                                    )
-                                                },
-                                                label = "bgStyleDot_${bgStyle.name}"
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = bgCardColor,
-                                                modifier = Modifier
-                                                    .width(if (isEn) 108.dp else 106.dp)
-                                                    .softCardClickable(shape = RoundedCornerShape(14.dp)) {
-                                                        onSelectPlayerBackgroundStyle(bgStyle)
-                                                    }
-                                            ) {
-                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            text = bgLabel,
-                                                            color = if (selected) roles.onPrimaryContainer else textPrimary,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(6.dp)
-                                                                .graphicsLayer {
-                                                                    val p = dotProgress.value.coerceIn(0f, 1.15f)
-                                                                    scaleX = p
-                                                                    scaleY = p
-                                                                    alpha = p.coerceIn(0f, 1f)
-                                                                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                                                                }
-                                                                .clip(CircleShape)
-                                                                .background(roles.onPrimaryContainer)
-                                                        )
-                                                    }
-                                                    if (!isEn) {
-                                                        Spacer(modifier = Modifier.height(2.dp))
-                                                        Text(
-                                                            text = bgStyle.subtitle,
-                                                            color = if (selected) roles.onPrimaryContainerSubtle else textSecondary,
-                                                            fontSize = 9.5.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
                                 }
@@ -1165,6 +962,276 @@ private fun PlayerMoreControlSheetBody(
 }
 
 @Composable
+private fun DynamicAccentTogglePill(
+    enabled: Boolean,
+    isEn: Boolean,
+    reducedMotion: Boolean,
+    targetActiveBg: Color,
+    targetInactiveBg: Color,
+    targetActiveContent: Color,
+    targetInactiveContent: Color,
+    onToggle: () -> Unit
+) {
+    val pillShape = RoundedCornerShape(10.dp)
+    val bgColorState = rememberOklabAnimatedColorState(
+        targetColor = if (enabled) targetActiveBg else targetInactiveBg,
+        durationMs = 480,
+        label = "moreSheetDynamicToggleBg"
+    )
+    val contentColorState = rememberOklabAnimatedColorState(
+        targetColor = if (enabled) targetActiveContent else targetInactiveContent,
+        durationMs = 480,
+        label = "moreSheetDynamicToggleContent"
+    )
+    val dotPulse = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, reducedMotion) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
+        if (reducedMotion) {
+            dotPulse.snapTo(1f)
+        } else {
+            dotPulse.snapTo(if (enabled) 1.32f else 0.76f)
+            dotPulse.animateTo(
+                targetValue = 1f,
+                animationSpec = ConceptMotion.expressiveSpring(
+                    visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                )
+            )
+        }
+    }
+    Box(
+        modifier = Modifier
+            .softCardClickable(shape = pillShape, onClick = onToggle)
+            .clip(pillShape)
+            .drawBehind { drawRect(color = bgColorState.value) }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .graphicsLayer {
+                        val s = dotPulse.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .drawBehind { drawRect(color = contentColorState.value) }
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            AnimatedContent(
+                targetState = enabled,
+                transitionSpec = {
+                    fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)))
+                },
+                label = "dynamicAccentToggleLabel"
+            ) { isOn ->
+                Text(
+                    text = if (isEn) {
+                        if (isOn) "Dynamic: On" else "Dynamic: Off"
+                    } else {
+                        if (isOn) "智能取色 · 已开启" else "智能取色 · 已关闭"
+                    },
+                    color = contentColorState.value,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverStyleOptionTile(
+    style: CoverStyle,
+    selected: Boolean,
+    isEn: Boolean,
+    reducedMotion: Boolean,
+    selectedBg: Color,
+    unselectedBg: Color,
+    selectedFg: Color,
+    selectedSubtleFg: Color,
+    unselectedTitleFg: Color,
+    unselectedSubFg: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val icon = when (style) {
+        CoverStyle.VINYL -> Icons.Rounded.Album
+        CoverStyle.SQUARE -> Icons.Rounded.CropSquare
+        CoverStyle.IMMERSIVE -> Icons.Rounded.Gradient
+    }
+    val styleLabel = if (isEn) {
+        when (style) {
+            CoverStyle.VINYL -> "Vinyl"
+            CoverStyle.SQUARE -> "Square"
+            CoverStyle.IMMERSIVE -> "Immersive"
+        }
+    } else style.label
+    val desc = when (style) {
+        CoverStyle.VINYL -> "拟真唱盘旋转"
+        CoverStyle.SQUARE -> "静态圆角方图"
+        CoverStyle.IMMERSIVE -> "全屏氛围融合"
+    }
+    val bgColorState = animateColorAsState(
+        targetValue = if (selected) selectedBg else unselectedBg,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "coverStyleBg_${style.name}"
+    )
+    // 单一驱动值同步控制缩放与黑胶轻旋，减少冷组合动画状态分配
+    val selectMotionState = animateFloatAsState(
+        targetValue = if (selected && !reducedMotion) 1f else 0f,
+        animationSpec = ConceptMotion.expressiveSpring(
+            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        ),
+        label = "coverStyleMotion_${style.name}"
+    )
+    Box(
+        modifier = modifier
+            .softCardClickable(shape = shape, onClick = onClick)
+            .clip(shape)
+            .drawBehind { drawRect(color = bgColorState.value) },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = styleLabel,
+                tint = if (selected) selectedFg else unselectedSubFg,
+                modifier = Modifier
+                    .size(19.dp)
+                    .graphicsLayer {
+                        val m = selectMotionState.value
+                        val s = 1f + 0.09f * m
+                        scaleX = s
+                        scaleY = s
+                        if (style == CoverStyle.VINYL) {
+                            rotationZ = 24f * m
+                        }
+                    }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = styleLabel,
+                color = if (selected) selectedFg else unselectedTitleFg,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!isEn) {
+                Text(
+                    text = desc,
+                    color = if (selected) selectedSubtleFg else unselectedSubFg,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerBackgroundStyleChip(
+    bgStyle: PlayerBackgroundStyle,
+    selected: Boolean,
+    isEn: Boolean,
+    reducedMotion: Boolean,
+    selectedBg: Color,
+    unselectedBg: Color,
+    selectedFg: Color,
+    selectedSubtleFg: Color,
+    unselectedTitleFg: Color,
+    unselectedSubFg: Color,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val bgLabel = if (isEn) {
+        when (bgStyle) {
+            PlayerBackgroundStyle.COVER_BLUR -> "Cover Blur"
+            PlayerBackgroundStyle.FLUID_AURORA -> "Aurora"
+            PlayerBackgroundStyle.RHYTHM_HALO -> "Rhythm Halo"
+            PlayerBackgroundStyle.STARLIGHT_NEBULA -> "Starlight"
+        }
+    } else bgStyle.label
+    val bgColorState = animateColorAsState(
+        targetValue = if (selected) selectedBg else unselectedBg,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "bgStyleCardBg_${bgStyle.name}"
+    )
+    val dotProgress = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = 90)
+        } else {
+            ConceptMotion.expressiveSpring(
+                visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+            )
+        },
+        label = "bgStyleDot_${bgStyle.name}"
+    )
+    Box(
+        modifier = Modifier
+            .width(if (isEn) 108.dp else 106.dp)
+            .softCardClickable(shape = shape, onClick = onClick)
+            .clip(shape)
+            .drawBehind { drawRect(color = bgColorState.value) }
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = bgLabel,
+                    color = if (selected) selectedFg else unselectedTitleFg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .graphicsLayer {
+                            val p = dotProgress.value.coerceIn(0f, 1.15f)
+                            scaleX = p
+                            scaleY = p
+                            alpha = p.coerceIn(0f, 1f)
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        }
+                        .clip(CircleShape)
+                        .background(selectedFg)
+                )
+            }
+            if (!isEn) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = bgStyle.subtitle,
+                    color = if (selected) selectedSubtleFg else unselectedSubFg,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BentoControlTile(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
@@ -1188,18 +1255,13 @@ internal fun BentoControlTile(
         baseSurfaceColor = sheetBg,
         durationMs = 480
     )
-    val animatedContainerColor by animateColorAsState(
+    // 延迟至绘制阶段读取容器动画色，切换状态全程 0 容器重组；单 Animatable 驱动脉冲与微倾，冷组合分配减半
+    val containerColorState = animateColorAsState(
         targetValue = if (active) roles.primaryContainer else inactiveBg,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "bentoTileBg"
     )
-    val animatedIconTint by animateColorAsState(
-        targetValue = if (active) roles.onPrimaryContainer else inactiveIconTint,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "bentoTileIconTint"
-    )
-    val iconPulse = remember { Animatable(1f) }
-    val iconTilt = remember { Animatable(0f) }
+    val iconImpact = remember { Animatable(0f) }
     var hasInitializedActive by remember { mutableStateOf(false) }
     LaunchedEffect(active, reducedMotion) {
         if (!hasInitializedActive) {
@@ -1207,38 +1269,25 @@ internal fun BentoControlTile(
             return@LaunchedEffect
         }
         if (reducedMotion) {
-            iconPulse.snapTo(1f)
-            iconTilt.snapTo(0f)
+            iconImpact.snapTo(0f)
         } else {
-            iconPulse.snapTo(if (active) 1.16f else 0.88f)
-            iconTilt.snapTo(if (active) -7f else 5f)
-            coroutineScope {
-                launch {
-                    iconPulse.animateTo(
-                        targetValue = 1f,
-                        animationSpec = ConceptMotion.expressiveSpring(
-                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                        )
-                    )
-                }
-                launch {
-                    iconTilt.animateTo(
-                        targetValue = 0f,
-                        animationSpec = ConceptMotion.expressiveSpring(
-                            visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
-                        )
-                    )
-                }
-            }
+            iconImpact.snapTo(if (active) 1f else -0.75f)
+            iconImpact.animateTo(
+                targetValue = 0f,
+                animationSpec = ConceptMotion.expressiveSpring(
+                    visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+                )
+            )
         }
     }
+    val tileShape = RoundedCornerShape(16.dp)
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = animatedContainerColor,
-        contentColor = textPrimary,
+    Box(
         modifier = modifier
-            .softCardClickable(shape = RoundedCornerShape(16.dp), onClick = onClick)
+            .softCardClickable(shape = tileShape, onClick = onClick)
+            .clip(tileShape)
+            .drawBehind { drawRect(color = containerColorState.value) },
+        contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
@@ -1248,14 +1297,15 @@ internal fun BentoControlTile(
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = animatedIconTint,
+                tint = if (active) roles.onPrimaryContainer else inactiveIconTint,
                 modifier = Modifier
                     .size(20.dp)
                     .graphicsLayer {
-                        val s = iconPulse.value
+                        val imp = iconImpact.value
+                        val s = 1f + 0.16f * imp
                         scaleX = s
                         scaleY = s
-                        rotationZ = iconTilt.value
+                        rotationZ = -7f * imp
                     }
             )
             val isEnTile = com.concept.music.util.LocalIsEnglishUi.current

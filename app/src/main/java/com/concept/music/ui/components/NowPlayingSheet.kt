@@ -1809,8 +1809,14 @@ private fun NowPlayingOverlaysHost(
         }
     }
 
-    // 共享单暗幕（纯 drawBehind 零重组、零 FBO；在「更多抽屉 → 音质/倍速/定时/下载/详情」交接全程恒定无闪烁）
-    if (hasSharedScrimOpen || sharedScrimAnim.value > 0.002f) {
+    // 共享单暗幕（derivedStateOf 门控挂载 + 纯 drawBehind 零重组、零 FBO；彻底消除暗幕退场期间 120Hz 重组整个 OverlaysHost）
+    val latestHasSharedScrimOpen = rememberUpdatedState(hasSharedScrimOpen)
+    val shouldMountSharedScrim by remember {
+        derivedStateOf {
+            latestHasSharedScrimOpen.value || sharedScrimAnim.value > 0.002f
+        }
+    }
+    if (shouldMountSharedScrim) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
