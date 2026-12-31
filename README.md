@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.8.1-00E5FF?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v1.8.2-00E5FF?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026--34)-3898FF?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Language-Kotlin%201.9-7F52FF?style=flat-square" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20120fps%20Spring-0EA5E9?style=flat-square" alt="Compose" />
@@ -72,7 +72,7 @@
 
 ### 2. FFmpeg 混合高解析解码、USB DAC 独占、64-bit 母带与 FFT 卷积 DSP、智能蓝牙及车载座舱声学
 * **混合 Hi-Res 音频解码、硬件 Audio Offload 与精准帧定位**：集成 `org.jellyfin.media3:media3-ffmpeg-decoder` 彻底根治 Android 8–12 机型 24-bit Hi-Res FLAC/APE/ALAC Codec2 崩溃；按格式智能路由 FFmpeg 与 MediaCodec（支持零拷贝 DSP 旁路与防抖息屏 Audio Offload），精简为纯音频 Media3 管线并采用 `SeekParameters.EXACT` + MP3 索引实现点击歌词零卡顿精准定位；支持 [RFC 9639](https://www.rfc-editor.org/info/rfc9639) 轻量 `Range` 硬件采样率/位深探测、坏缓存自动驱逐与无版权防死循环自动跳过。
-* **用户态 UAC1/UAC2 USB DAC 硬件真独占引擎（手机版 / 平板版专属，车机物理隔离零体积增量）**：自研零第三方库依赖纯 C++17 `usbdevfs` 原生等时传输引擎（`libbreeze_usbdac.so`，Release 纯 64 位 `arm64-v8a` 16KB 页对齐，APK 内压缩体积约 `100 KB`，仅接入并授权后惰性加载，非独占态零冷启/内存/线程开销）；在 Android 8.0–17 全机型绕过系统 AudioFlinger 重采样与通知音混音，实现真 24/32-bit Bit-Perfect 源码直通、全自动采样率切换（44.1–384 kHz）、异步反馈时钟校准、DAC 硬件音量与首次接管防炸耳上限保护（提供默认关闭且需二次确认的「0 dB 满幅直出锁定」台放选项），退出独占通过 `USBDEVFS_CONNECT` 秒级归还内核 `snd-usb-audio` 驱动无需重插小尾巴；设置页与播放页快捷面板均保留「硬件直管独占」与「系统直连（保留通知音）」双模式随时切换。
+* **用户态 UAC1/UAC2 USB DAC 硬件真独占引擎（手机版 / 平板版专属，车机物理隔离零体积增量）**：自研零第三方库依赖纯 C++17 `usbdevfs` 原生等时传输引擎（`libbreeze_usbdac.so`，Release 纯 64 位 `arm64-v8a` 16KB 页对齐，APK 内压缩体积约 `100 KB`，仅接入并授权后惰性加载，非独占态零冷启/内存/线程开销）；在 Android 8.0–17 全机型绕过系统 AudioFlinger 重采样与通知音混音，实现真 24/32-bit Bit-Perfect 源码直通、全自动采样率切换（44.1–384 kHz）、`32–40ms` 动态 ISO URB 管线、暂停 3 秒低功耗休眠、多配置/多级 FU/Mixer 侧音隔离/全格式异步与隐式反馈及 Comtrue/Savitech 固件时序兼容、三档防炸耳音量兼容模式（含无硬件 FU 自动 64-bit 软件衰减与需二次确认的「0 dB 满幅直出锁定」台放选项）以及可折叠异步硬件诊断卡片；退出独占通过全接口 `USBDEVFS_CONNECT` 并等待内核 `snd-usb-audio` 就绪实现秒级无漏音归还驱动无需重插小尾巴；设置页与播放页快捷面板均保留「硬件直管独占」与「系统直连（保留通知音）」双模式随时切换。
 * **酷狗官方音效中心、513-bin 64-bit 分段 FFT 立体声卷积与 64-bit 母带 DSP (`ConceptMasteringAudioProcessor`)**：
   * 接入酷狗官方音效分类、认证社区调音与 `classify=6` 热门耳机型号适配，支持 `.irs`/`.wav` 脉冲响应与 814 字节 `ViPER4WindowsX` `.vpf` 声学配置解析及 `≤20MB` 安全 LRU 缓存；自研纯 Kotlin 64-bit 均匀分段 FFT 卷积引擎（`PartitionedFftConvolver`，513 频点 Hermitian 半谱与 `L+jR` 打包复数 FFT，算力与内存均压降约 `50%`，实时音频线程零 LOS 分配）。
   * 全链路 64-bit 双精度块级交错双二阶滤波器网络（`THD = 0.000%`、`IMD = 0.000%`），配备零爆音软限幅与微淡变、0 dB 平直频段短路加速、批量 PEQ 响应计算（提速 `16.4×`）及 NaN/混响状态自愈；音效中心升级 `HorizontalPager` 零 FBO 三栏滑动控制台并独立拆出二级「调音台」（清晰区分「声场调音」修饰与 10 段全参数均衡器「参数均衡」自制工坊）。
@@ -83,7 +83,7 @@
 * **独立车机版（`BreezeMusic-car` · `com.concept.music.car`）**：
   * 专为安卓智能车机打造的流光玻璃座舱独立 UI，通过 `AppRootEntry` 源码集隔离实现 R8 摇树精简包体，保留双 ARM（`arm64-v8a + armeabi-v7a`）兼顾老旧车机；自适应 **21:9 超宽带鱼屏 / 16:9 中控横屏 / 比亚迪 DiLink 旋转竖屏 / 1/3 导航分屏** 四大窗口形态。
   * 落地五大车机性能治理：冷启动极简瘦身、三档硬件算力与高温热降频自适应渲染（高配座舱 / 均衡流畅 / 极简省电）、车机调优 Coil 缓存与内存释放、默认 2GB 隧道/地库缓存（45s–180s 长缓冲 + 下一首预缓存）及 DSP 律动遥测按需门控；支持语音点歌、受控防伪点火续播、酷狗/QQ 大屏双扫码、只读 U 盘无损直播与独立渲染的 4×2 车机专属桌面小组件。
-* **进阶播放控制**：支持高潮副歌速刷（Climax 30s）、KTV 伴奏切换、真·双轨等功率 48kHz DSP 交叉淡入淡出（默认关闭保留息屏 Audio Offload，支持 `0–12s` 自动重叠混音、独立 `1000ms` 手动切歌平滑交叉与副 Deck `6MB` 有界缓存自动回收）、ReplayGain 响度均衡、0.5x–2.0x 倍速与升降调调节、三档音频焦点混音/闪避及有线耳机多击线控定制。
+* **进阶播放控制**：支持高潮副歌速刷（Climax 30s）、三层云端官方 KTV 伴奏切换（VIP 魔法多轨 `.mkv` Track 0 → 官方曲库原版/KTV 高品量化打分 → 酷狗唱唱白名单探活，严防串回原唱与缓存碰撞并提供无伴奏明确提示）、真·双轨等功率 48kHz DSP 交叉淡入淡出（默认关闭保留息屏 Audio Offload，支持 `0–12s` 自动重叠混音、独立 `1000ms` 手动切歌平滑交叉与副 Deck `6MB` 有界缓存自动回收）、ReplayGain 响度均衡、0.5x–2.0x 倍速与升降调调节、三档音频焦点混音/闪避及有线耳机多击线控定制。
 
 ### 3. 三款高定封面、横竖屏解耦动态背景、炫彩详情页舞台、双风格小组件与统一歌词生态
 * **三款高定播放封面 × 横竖屏解耦四款无限动态背景**：
@@ -91,14 +91,14 @@
   * **四款无限动态背景**：**封面虚化 / 三气团液态丝绸流体极光（API 33+ 降采样 AGSL 丝绸焦散脊线、低频微呼吸与 IGN 蓝噪抖动） / 无限连续 OKLab 律动光晕（`SCREEN` 光学日冕与拖尾冲击波） / 银河 AGSL 暗夜星尘（四角星芒与高频星光闪烁）**，采用 Draw-Phase 零分配连续渲染、异步离线精灵烘焙与 `680ms` 双槽 OKLab 平滑溶色引擎（长时播放零周期跳变，过渡完自动停帧），配原生 **120Hz VSYNC 满帧渲染**、24 FPS 省电档及离页/遮挡/息屏 **0 FPS 门控**。
 * **全站独立详情页舞台焕新、无圆点凝光彗星进度条与无缝顶栏**：歌单与专辑详情页采用全出血沉浸头图、宽度解耦滚动跑马灯与折叠展开播放胶囊、放大版 `64dp` 居中主播放光球与实时毛玻璃多选坞；播放页配备融合水滴彗尾星尘与零 `pow()` AGSL 凝光导光管的无圆点彗星进度条（含微风四芒星芒、指尖涟漪与 `0-FPS` 门控）；专辑详情页配备定制透明亚克力唱片盒（`AlbumJewelCaseArtwork`）与封面色炫彩极光光碟；每日推荐、我喜欢与最近播放升级立体叠卡舞台；全站滚动态顶栏通过同源舞台切片（`drawSeamlessConceptStageTopSlice`）无缝遮挡滚过内容，彻底消除深浅主题色差加深，并配套单次测量平滑折叠容器与 `HorizontalPager` 听歌排行。
 * **四规格双风格微风桌面小组件、独立配置与跨 OEM 融合**：零外部依赖基于原生 `RemoteViews` + 离屏 `Canvas` 打造 **4×2 / 4×1 / 2×2 / 4×4** 四种规格与 **液态杂志（全出血海报 + 柔雾玻璃 + 4×4 纯音乐居中大封面）/ 轻盈水彩画廊（宣纸云团 + 倾角明信片 + 4×4 诗意大字引号歌词）** 两大风格，支持单组件独立配置、小组件工坊一键预设、全矢量图标、RGB_565 Bayer 抖动与 `<450KB` 安全 Binder 载荷，独立升格一级设置分类并适配 6 大国产 ROM。
-* **全表面统一 `LyricMotionEngine`、锁屏/流体云实时歌词与通知栏控台**：抽出竖屏封面页、横屏播放页、独立歌词页与系统悬浮桌面歌词共享的 `LyricMotionEngine` 逐字扫光/抬升/缩放管线（全端统一 `DEDICATED_PAGE` 流光规格与 `18dp` 无硬边辉光缓冲），彻底消除 HWUI 串色与拖尾，并搭配无缝 `LyricTimeline` 间奏时间轴与 C1 连续矢量波点；支持 ColorOS 16 等系统锁屏/流体云 `MediaMetadata.title` 实时逐行歌词（KRC 词界切分、息屏还原原歌名与一键开关）；通知栏与流体云统一「双向同步红心收藏 + 三态桌面歌词/解锁」控键（Android 8–12 五键对称排布）；支持 2K 超清歌词海报与 1000P 高清封面预览导出。
+* **全表面统一 `LyricMotionEngine`、锁屏/流体云实时歌词与通知栏控台**：抽出竖屏封面页、横屏播放页、独立歌词页与系统悬浮桌面歌词共享的 `LyricMotionEngine` 逐字扫光/抬升/缩放管线（全端统一 `DEDICATED_PAGE` 流光规格与 `18dp` 无硬边辉光缓冲），彻底消除 HWUI 串色与拖尾，并搭配无缝 `LyricTimeline` 间奏时间轴与 C1 连续矢量波点；桌面悬浮歌词「封面随动」100% 共享播放页 OKLab/OKLCH 封面取色与 480ms 零分配 OKLab 溶色（零字体描边且默认新用户开启、无损保留老用户配色）；支持 ColorOS 16 等系统锁屏/流体云 `MediaMetadata.title` 实时逐行歌词（KRC 词界切分、息屏还原原歌名与一键开关）；通知栏与流体云统一「双向同步红心收藏 + 三态桌面歌词/解锁」控键（Android 8–12 五键对称排布）；支持 2K 超清歌词海报与 1000P 高清封面预览导出。
 
 ### 4. 全站实时毛玻璃、120Hz LTPO、零反射序列化与多端自适应架构
 * **零依赖 OKLab AGSL 实时毛玻璃、120Hz 手指连选与 `ConceptMotion` 动效体系**：基于 `RenderNode + RenderEffect` 与 Android 13+ 零幂次向量化 OKLab AGSL 打造全站实时毛玻璃（覆盖底栏、迷你播放条、多选操作坞及「回顶 / 定位当前播放」悬浮球），配合对称临界阻尼物理弹簧、全站 14 处 Tag 栏四梯队零 FBO 翻页动效、5 处多选页面 120Hz 手指滑动范围连选（含边缘加速自滚）、3D 最近队列卡组惯性甩卡与橡皮筋阻尼、双层柔影弹簧锚点弹窗、全站动态封面色彩弹窗与评论区适配（`480ms` OKLab 平滑过渡）、日夜自适应「微风声羽」启动图标（含 Android 13+ 真镂空单色层）、精简 11 项设置中心（含顶部无边框同义词搜索）与手机端 `416.8dp` 统一视觉缩放。
 * **全栈冷启动、120Hz LTPO 与 4 批次低功耗治理**：15 个高频核心模型手写零反射流式稀疏 `FastModelTypeAdapters`（JSON 体积 `-65.2%`、解析提速 `4.30×`），内置 ART `baseline-prof.txt` 与双阶段 Choreographer 首页秒开；Android 15/16 动态 LTPO 刷新率投票直绑 `AndroidComposeView`（活跃锁 120Hz，静默 12s 自动释放回落低刷，OPPO Find X6 实测 6 场景综合掉帧 `7.50% → 1.20%`、Skia 显存 `-85.6%~-88.5%`）；全链路缓存态降级 `WAKE_MODE_LOCAL`、`collectAsStateWithLifecycle` 与有界内存 `onTrimMemory` 守护，并内置心流专注舱（番茄钟 + 程序化环境白噪音混音）。
 * **手机、平板与车机三端独立自适应与极简双语界面**：基于 `WindowSizeClass` 与 Android 16 大屏规范，平板横屏支持发现/我的双栏平铺、设置页 Master-Detail 左右分栏与合并式黑胶/歌词舞台；平板竖屏与分屏支持左侧垂直居中悬浮胶囊导航栏与 90° 全屏横屏画布翻转；车机独立版按屏幕宽高比自动在带鱼屏、标准横屏、旋转竖屏与导航分屏卡之间切换；手机版与平板版内置零 AppCompat 轻量极简英文界面（支持「跟随系统 / 简体中文 / English」，Android 13+ 双向同步系统应用语言），车机独立版物理锁死纯中文。
 
-### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.8.1`)
+### 5. 全链路安全、6 阶段稳定性加固与本地隐私保护 (`v1.3.5 ~ v1.8.2`)
 * **Fail-Safe 硬件级 AES-256-GCM 加密与 33 模型原子持久化**：账号登录凭证与内部 256-bit IPC 能力令牌均基于 **AndroidKeyStore 256-bit AES-GCM**（随机 IV + AAD 绑定）加密持久化并强化 Fail-Safe 会话保护；33 个核心数据模型接入 `AtomicFilePersistence`（损坏自动 `.corrupt.*.bak` 隔离与反序列化类型安全清洗）；全面禁云备份与 Android 12+ 换机/USB 数据提取（`allowBackup="false"` + `data_extraction_rules.xml`）。
 * **敏感窗口纵深防护与 12 项权限全闭环**：登录页、车机大屏双扫码与安全验证弹窗（含独立 Dialog 窗口）接入引用计数式安全窗口守卫，统一启用 `FLAG_SECURE`、Android 12+ 隐藏悬浮窗与 `filterTouchesWhenObscured` 防点击劫持；WebView 验证码弹窗使用 `WebViewAssetLoader` + `WebMessageListener` + 严格 CSP 沙箱隔离；完整闭环 12 项运行权限并按手机（12）/ 平板（11）/ 车机（10）三端变体裁剪可见权限。
 * **全链路网络安全、预发布过滤与稳定性守卫**：核心登录、用户信息、更新与验证域名系统级强制 TLS，QQ 扫码 OAuth 网关独立物理隔离；全链路接入公网 DNS 防重绑定（切网自动失效缓存）、逐跳重定向校验（覆盖官方 `.irs`/`.wav`/`.vpf` 音效资产先验后写原子缓存）与图像 Fail-Closed 解压炸弹防护；在线更新强制权威源或跨独立镜像双共识、严格过滤 `draft` / `prerelease` 预发布版并强钉扎官方 Releases 路径；跨百余文件落地 FGS 5 秒契约、解析器 32 位溢出防护、KRC 确定性释放与 Gradle USB 默认 `--user 0` 防多用户残留保护。
@@ -125,9 +125,9 @@
 
 | 安装包变体 | 文件名示例 | 包名与特性说明 |
 | :--- | :--- | :--- |
-| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.8.1.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
-| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.8.1.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
-| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.8.1.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
+| **手机版（推荐手机用户）** | `BreezeMusic-phone-v1.8.2.apk` | 包名 `com.concept.music`（纯 64 位 `arm64-v8a`），`416.8dp` 竖屏精调、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与手机智能车载互联专属支持，可由历史手机版无缝覆盖升级 |
+| **平板版（推荐平板/大屏用户）** | `BreezeMusic-tablet-v1.8.2.apk` | 独立包名 `com.concept.music.tablet` 与独立签名（纯 64 位 `arm64-v8a`），大屏双栏、USB DAC 源码独占、听歌识曲与桌面快捷方式、极简英文界面、双风格四规格小组件与自由旋转，可与手机/车机版共存 |
+| **车机独立版（推荐安卓车机用户）** | `BreezeMusic-car-v1.8.2.apk` | 独立包名 `com.concept.music.car` 与独立签名（双 ARM `arm64-v8a + armeabi-v7a` 兼顾老旧车机），流光玻璃驾驶座舱、四形态屏幕自适应、五大性能治理与语音/点火续播，可与手机/平板版共存 |
 
 > [!TIP]
 > **安装、校验与回退旧版本提示**
@@ -192,7 +192,7 @@ BreezeMusic-Android/
 │       ├── player-portrait.jpg                      # 全屏沉浸播放页（竖屏）
 │       └── player-landscape.jpg                     # 横屏沉浸歌词播放页
 ├── app/
-│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.8.1 / Build 30, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res、C++17 USB DAC NDK 引擎与 ARM/R8 精简)
+│   ├── build.gradle.kts                             # 模块级 Gradle 构建配置 (v1.8.2 / Build 31, phone/tablet/car 三变体独立签名、FFmpeg Hi-Res、C++17 USB DAC NDK 引擎与 ARM/R8 精简)
 │   ├── compose_compiler_config.conf                 # Compose 编译器稳定性白名单配置
 │   ├── proguard-rules.pro                           # Release 混淆、R8 精简、Gson 模型保留与日志剥离规则
 │   └── src/

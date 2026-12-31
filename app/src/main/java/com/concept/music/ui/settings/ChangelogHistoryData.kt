@@ -32,6 +32,53 @@ internal val PROJECT_CHANGELOG_HISTORY: List<ChangelogVersionItem>
 
 private fun buildProjectChangelogHistory(): List<ChangelogVersionItem> = listOf(
     ChangelogVersionItem(
+        version = "v1.8.2",
+        date = "2027-01-01",
+        tag = "音频与交互专项深度加固版 · USB DAC 独占引擎重构与低功耗防漏音、三层云端官方 KTV 伴奏、桌面歌词 OKLab/OKLCH 对齐与播放页浮层 120Hz 零卡顿接力",
+        summary = "针对用户反馈的外接 USB DAC 固件兼容与独占播放稳定性（Issue #10）、KTV 伴奏精度与可用性（Issue #11）以及播放页浮层高刷动效手感推出深度加固更新：全面重构 C++17 用户态 USB DAC 独占引擎与 Media3 DualDeck 全槽位路由，修复 play()->configure() 静默假活、Seek 旧帧污染、歌尾卡死、切流外放漏音与复杂 UAC1/UAC2 多配置/多级 FU/Mixer 侧音/异步与隐式反馈兼容问题，新增暂停 3 秒低功耗休眠、三档音量兼容模式与异步硬件诊断卡片；自研三层云端官方 KTV 伴奏解析引擎（VIP 魔法多轨 .mkv Track 0 → 官方曲库量化打分 → 酷狗唱唱白名单探活），严防串回原唱并加固主线程 I/O 与并发竞态；将桌面悬浮歌词「封面随动」逐比特对齐播放页 OKLab/OKLCH 取色体系并升级 480ms 零分配 OKLab 溶色；将播放页「更多」抽屉与二级弹窗抽离为独立兄弟层共享暗幕、临界阻尼柔和启动与 120Hz 绘制期零重组架构",
+        highlights = listOf(
+            "USB DAC 用户态独占引擎深度重构与稳定性/低功耗加固（解决 Issue #10）：修复 Media3 play()->configure() 静默假活、全 DualDeck 槽位路由与背压保位，新增 32–40ms 动态深度 ISO URB 管线、150ms 首包握手、暂停 3 秒低功耗休眠、多配置/Mixer 侧音隔离/Comtrue & Savitech 20ms 固件时序/全格式异步与隐式反馈兼容、归还内核驱动防外放漏音、三档音量兼容模式与异步硬件诊断卡片",
+            "三层云端官方 KTV 伴奏高精度解析引擎（解决 Issue #11）：贯通 VIP 魔法多轨（.mkv MatroskaExtractor Track 0 伴奏轨）、官方曲库高品伴奏严格打分（保留英文空格、硬拒消音/翻弹/Live/错时长）与酷狗唱唱白名单探活三层链路，严防串回原唱与缓存碰撞，支持无伴奏/本地曲目明确反馈、切歌自动回退原唱、点击取消匹配及 IO 探活单飞去重",
+            "桌面悬浮歌词取色全链路对齐与 480ms OKLab 溶色：桌面歌词「封面随动」100% 共享播放页 OKLab 3D K-Means++ 与 OKLCH 可读色阶，联动全局「智能动态取色」开关，升级 480ms 零堆分配 OKLab 切色消除灰泥带并修复封面 URL 缓存投毒；保持零字体描边清透观感，新用户默认封面随动且老用户配色无损保留",
+            "播放页「更多」抽屉零卡顿接力、柔和启动与 120Hz 零重组治理：抽离独立兄弟层 NowPlayingOverlaysHost 与 derivedStateOf 共享单暗幕，配合 withFrameNanos 首帧对齐、快收接力弹簧与 OverlaySheetDismissRegistry 修复 6 处二级弹窗返回闪灭与旋转漏判；引入临界阻尼前段柔化曲线、纯 GPU 柔影与 drawBehind 延迟读动画色消除 120Hz 组合期重组"
+        ),
+        moduleGroups = listOf(
+            ChangelogModuleGroup(
+                moduleTitle = "一、USB DAC 用户态独占引擎深度重构、固件兼容与低功耗加固（解决 Issue #10）",
+                points = listOf(
+                    "修复 Media3 play()->configure() 丢失 playRequested 导致的静默假活，将非车机 DualDeckCrossfadePlayer 全部 Deck 槽位均包装 UsbRoutingAudioSink 并由 primaryDeckFlag 门控；引入粘性 pendingAudioTrackRebind、clockBaseFramesCompleted 无缝切歌时钟基准、usbFaultedForConfig 故障隔离、背压保位防高速吞帧跳歌，以及 streamEpoch_ 与线程局部单写者 localInFlightFrames/localCompletedFrames 彻底消除 Seek 旧帧污染、flush 竞态与歌尾卡死",
+                    "升级 32–40ms 动态深度 ISO URB 管线（HS 16×16 / FS 8×4）、150ms 首包同步握手（startCv_ + AltSetting 自动回落）、连续 32 包全失败熔断、poll 看门狗与 300ms URB 回收防内核 UAF（findSlotByUrb 校验指针并置空 usercontext）；新增暂停 3 秒自动进入 pauseWakeCv_ 低功耗休眠与 CMake -fno-math-errno 优化",
+                    "全面补齐 UAC1/UAC2 复杂拓扑与厂商 Quirks：支持多 Configuration 精确匹配当前激活配置、Extension Unit (0x09) / Clock Multiplier (0x0C) / Clock Selector 内部可编程时钟优先、Mixer 拓扑播放支路与麦克风侧音 FU 隔离、USB 3.0 Companion wBytesPerInterval 精确覆盖、Feedback IN 排在 OUT 之前的端点配对、全格式异步反馈（含 Apple USB-C Full-Speed UAC2 3B 10.14）与严苛隐式反馈守卫（拦截单声道 48kHz 麦克风误判）；内置 Comtrue (0x2fc6) / Savitech (0x262a) 20ms 控制延迟、CLOCK_VALID 探测、多级 FU 解静音、UAC2 GET_RANGE 2B STALL 回退与共享 ch0/ch1 低音量防误拉 0 dB 炸耳保护",
+                    "移除 Kotlin 层抢先 conn.setInterface 与盲目抢占全部接口逻辑，退出时统一对全接口执行 USBDEVFS_CONNECT 并通过 awaitKernelUsbAudioDeviceReady（配 isInsideReevaluateSerial 防自取消）等待 snd-usb-audio 就绪根除外放漏音；新增故障熔断器按采样率/设备隔离、无硬件 FU 自动回落 64-bit 软件防炸耳调音、三档音量兼容模式、AtomicReference/pendingVolumeCmd 原子无撕裂调音及可折叠异步硬件诊断卡片"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "二、三层云端官方 KTV 伴奏高精度解析引擎（解决 Issue #11）",
+                points = listOf(
+                    "全新构建 KugouAccompanyApi（KugouAccompanyMatcher）三层云端官方伴奏匹配链路：Tier 1 支持 VIP 魔法多轨（hash_multitrack + magic_acappella .mkv 双音轨，AudioOnlyExtractorsFactory 新增 MatroskaExtractor 并锁定 Track 0 伴奏轨，0ms 歌词偏移）；Tier 2 保留英文空格查询并实施严格量化打分（原版 > KTV > 官方、FLAC > 320 > 128，硬拒消音/变调/单乐器翻弹/Live 串版与 |Δdur| > 6s 错版）；Tier 3 酷狗唱唱伴奏池按 mp3Hash128 优先排序、对齐官方 & 签名并仅放行 song_type ∈ {0, 6} 白名单，直走 cmd=25 多 CDN 与 3s Range 探活过滤死链",
+                    "全链路严查 resolvedHash !in originalHashes 防串回原唱，并通过 _acc 缓存键后缀严格隔离伴奏与原唱本地音频缓存；无云端伴奏或本地歌曲立即给出明确反馈，切歌遇无伴奏曲目自动回退原唱并提示",
+                    "全面加固伴奏并发与主线程安全：将 probeAccompanyUrlAlive 切入 Dispatchers.IO 并复用单例 accompanyProbeClient 连接池彻底消除 NetworkOnMainThreadException；接入 inFlightPlayback 单飞去重、总超时限制与负缓存，新增 accompanyProbeRequestSeq 防旧探测竞态并支持再次点击取消匹配"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "三、桌面悬浮歌词 OKLab/OKLCH 动态取色对齐与 480ms 零分配溶色",
+                points = listOf(
+                    "新增 resolveDesktopLyricCoverColors，将桌面悬浮歌词「封面随动（DYNAMIC_COVER）」与播放页内歌词 100% 对齐至确定性 64×64 OKLab 3D K-Means++ 封面提取 + OKLCH 恒定色相可读色阶（0.46f / 0.50f），同步联动全局「智能动态取色」开关；保持零字体描边与清透可读观感（0.53f 未唱透明度、活跃词绽放辉光时暗影让渡 78%）",
+                    "桌面歌词切歌配色过渡升级为 480ms 零堆分配 OKLab 插值（lerpOklabArgbZeroAlloc / rememberOklabAnimatedColorState），彻底消除互补色灰泥带；NowPlayingSheet 以封面 URL 强绑定 extractedPaletteSnapshot 推送至 SystemLyricBridge 根治缓存投毒",
+                    "坚持非破坏性默认策略：新用户默认开启「封面随动」，老用户既有保存配色（如冰蓝）严格无损保留，歌词设置重置默认同步恢复「封面随动」；关闭桌面歌词自动取消后台提取并延后 FloatingLyricOverlay 动画状态分配降低后台负载"
+                )
+            ),
+            ChangelogModuleGroup(
+                moduleTitle = "四、播放页「更多」抽屉零卡顿接力、柔和启动与 120Hz 零重组治理",
+                points = listOf(
+                    "将 NowPlayingSheet 顶层浮层抽离为独立状态对象 NowPlayingOverlayState 与兄弟层 NowPlayingOverlaysHost，通过 derivedStateOf 门控共享单暗幕（shouldMountSharedScrim）、withFrameNanos 首帧对齐与快收接力弹簧（spatialSheetFastHandoffExitSpring）实现抽屉与二级弹窗零卡顿无缝切换；通过 OverlaySheetDismissRegistry 与统一 !hasAnyModalOpen 门控修复 6 个二级弹窗返回键硬闪灭及方向传感器旋转漏判",
+                    "严守 Spring.DampingRatioNoBouncy 临界阻尼零过冲不变量，新增单调前段柔化曲线 softenEntranceLeadingEdge、柔和启动弹簧（SHEET_SOFT_ENTER_STIFFNESS / FLOATING_POPUP_SOFT_ENTER_STIFFNESS）及手柄舒展、顶栏图标轻绽与分区错落入场微动效，全面接入「更多」抽屉、歌曲详情、音质/倍速/睡眠定时与下载弹窗，同步修复入场中途拖拽取消未回弹至完整展开及居中浮窗双层 alpha 叠加瑕疵",
+                    "新增 preferFastGpuLayerShadow 纯 GPU 柔影规避大模态浮窗首帧主线程 CPU BlurMaskFilter 尖峰；将「更多」抽屉、音质/倍速/睡眠定时及下载弹窗选项背景动画色延迟至 drawBehind 绘制期读取彻底消除 120Hz 组合期重组，下载弹窗升级 collectAsStateWithLifecycle 与 withFrameNanos 错峰音质富化"
+                )
+            )
+        )
+    ),
+    ChangelogVersionItem(
         version = "v1.8.1",
         date = "2026-12-31",
         tag = "音频架构重大升级与全站细节精修版 · 纯 C++17 用户态 UAC1/UAC2 USB DAC 真独占引擎、24-bit Hi-Res 精度根治、睡眠定时关闭退出应用与 6 项全站体验打磨",

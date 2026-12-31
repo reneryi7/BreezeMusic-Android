@@ -8,6 +8,45 @@
 
 ---
 
+## [1.8.2] - 2027-01-01
+
+### 新增 (Added)
+- **三层云端官方 KTV 伴奏高精度解析引擎（解决 [Issue #11](https://github.com/reneryi7/BreezeMusic-Android/issues/11)）**：
+  - 新增 `KugouAccompanyApi`（`KugouAccompanyMatcher`）构建三层云端官方伴奏解析链路：
+    - **Tier 1（VIP 魔法多轨）**：基于 `hash_multitrack` 与 `/v5/url?quality=magic_acappella` 获取 `.mkv` 双音轨（`AudioOnlyExtractorsFactory` 补齐 `MatroskaExtractor` 支持并锁定 Track 0 官方离线 AI 伴奏轨，实现 0ms 歌词同步偏移）；
+    - **Tier 2（官方曲库高品伴奏）**：完整保留英文歌名空格查询（修复如 `Cruel Summer` 拼接失配）并引入严格量化打分器（`原版伴奏 > KTV版伴奏 > 官方伴奏`、`FLAC > 320 > 128`，硬拒绝消音/升降变调/单乐器翻弹/Live 串版与 `|Δdur| > 6s` 错版）；
+    - **Tier 3（酷狗唱唱白名单伴奏池）**：Seed Hash 严守 `mp3Hash128 → hash128 → hash320 → hash → hashFlac → hashHiRes` 优先级与官方 `&` 拼接签名，白名单门禁仅放行 `song_type ∈ {0, 6}`（拦截 `song_type=3` 劣质消音与错时长）并直连 `cmd=25` 多 CDN + 3s `Range: bytes=0-63` 探活过滤 403/404 死链。
+  - 全链路严查 `resolvedHash !in originalHashes` 杜绝串回原唱，并通过 `_acc` 后缀严格隔离伴奏与原唱音频磁盘缓存；支持无云端伴奏/本地歌曲即时明确反馈、切歌自动回退原唱并提示，以及点击取消正在进行的伴奏匹配。
+- **USB DAC 硬件诊断卡片与三档音量兼容模式（解决 [Issue #10](https://github.com/reneryi7/BreezeMusic-Android/issues/10)）**：
+  - 播放页 USB 快捷控制面板新增可折叠硬件诊断信息卡片（采用轻量 `snprintf` 原生遥测与异步复制，杜绝主线程等待 `ctrlMutex_`）；
+  - 新增三档硬件独占音量控制兼容模式（**硬件无损调音（默认推荐）** / **0 dB 硬件直出 + 64-bit 软件衰减兼容模式（绕过个别固件 FU 静音死锁）** / **0 dB 满幅直出锁定**），无硬件 Feature Unit 的 DAC 自动启用 64-bit 原生软件防炸耳调音。
+- **播放页「更多」抽屉与二级浮层前段柔和启动微动效体系**：
+  - 在 `MotionTokens.kt` 严守 `Spring.DampingRatioNoBouncy` 临界阻尼零过冲不变量，新增单调零过冲前段柔化曲线 `softenEntranceLeadingEdge`、柔和启动弹簧（`SHEET_SOFT_ENTER_STIFFNESS` / `FLOATING_POPUP_SOFT_ENTER_STIFFNESS`）及手柄舒展（`sheetDragHandleExpand`）、顶栏图标轻绽（`sheetHeaderIconBloom`）与分区错落入场（`sheetStaggeredSection`），全面覆盖「更多」抽屉、歌曲详情、音质/倍速/睡眠定时与下载弹窗。
+
+### 优化 (Changed)
+- **USB DAC 用户态独占引擎固件兼容、并发与低功耗深度加固（解决 [Issue #10](https://github.com/reneryi7/BreezeMusic-Android/issues/10)）**：
+  - C++17 `usb_iso_engine` 升级 `32–40ms` 动态深度 ISO URB 管线（HS `16×16` / FS `8×4` 抗系统调度抖动）与 `150ms` 首包同步握手（`startCv_` + AltSetting 自动回落），新增暂停 3 秒自动进入 `pauseWakeCv_` 低功耗休眠、连续 32 包全失败熔断、poll 看门狗与 `300ms` URB 回收防内核 UAF（`findSlotByUrb` 校验回收指针并置空 `usercontext`）；
+  - 完整补齐复杂 UAC1/UAC2 拓扑解析与厂商 Quirks：支持多 `Configuration` 精准匹配激活配置、Extension Unit (`0x09`) / Clock Multiplier (`0x0C`) / Clock Selector 内部可编程时钟优先、Mixer 拓扑播放支路与麦克风侧音 FU 隔离、USB 3.0 SuperSpeed Companion (`0x30`) `wBytesPerInterval` 精确覆写、Feedback IN 排在 OUT 之前的端点配对、全格式异步反馈（HS 1ms-frame 16.16 / HS 3B 10.14 / Full-Speed UAC2 如 Apple USB-C 3B 10.14）与严苛隐式反馈守卫（拦截单声道 48kHz 麦克风误判）；内置 Comtrue (`0x2fc6`) / Savitech (`0x262a`) `20ms` 控制延迟、`CLOCK_VALID` 探测、多级 FU 统一解静音、UAC2 `GET_RANGE` 2B STALL 回退、`0x8000` 静音边界处理与共享 `ch0/ch1` 低音量防反拉 0 dB 炸耳保护；
+  - `UsbHostExclusiveSession` 引入故障熔断器隔离（`-ENOTSUP` 仅隔离对应采样率，硬件切流错误隔离设备防无限抢占震荡死循环），音量下发升级 `AtomicReference` 快照与原子打包 `pendingVolumeCmd` 消除跨线程撕裂，CMake 启用 `-fno-math-errno` 精简指令。
+- **桌面悬浮歌词动态取色 100% 对齐播放页与 480ms OKLab 零分配溶色**：
+  - 新增 `resolveDesktopLyricCoverColors`，将桌面悬浮歌词「封面随动（`DYNAMIC_COVER`）」与播放页内歌词逐比特对齐至确定性 `64×64` OKLab 3D K-Means++ 封面提取 + OKLCH 恒定色相可读色阶（`0.46f / 0.50f`），并联动全局「智能动态取色」开关；保持零字体描边与清透参数（`0.53f` 未唱透明度、活跃词辉光时暗影让渡 78%）；
+  - 桌面歌词切歌色彩过渡升级为 **480ms 零堆分配 OKLab 插值**（`lerpOklabArgbZeroAlloc` / `rememberOklabAnimatedColorState`）消除互补色灰泥带；新用户默认「封面随动」且严格无损保留老用户历史配色，歌词设置重置默认同步恢复「封面随动」；关闭桌面歌词自动取消后台取色并延迟 `FloatingLyricOverlay` 动画状态分配降低后台开销。
+- **播放页「更多」抽屉零卡顿接力与 120Hz 零重组治理**：
+  - 将 `NowPlayingSheet` 模态浮层抽离为独立状态对象 `NowPlayingOverlayState` 与兄弟宿主 `NowPlayingOverlaysHost`，采用 `derivedStateOf` 门控单层共享暗幕（`shouldMountSharedScrim`）+ `withFrameNanos` 首帧对齐 + 快收接力弹簧（`spatialSheetFastHandoffExitSpring`）实现抽屉与二级弹窗零卡顿无缝接力；
+  - 为大模态弹窗新增 `preferFastGpuLayerShadow` 纯 GPU 柔影规避首帧主线程 CPU `BlurMaskFilter` 尖峰；将「更多」抽屉、音质/倍速/睡眠定时弹窗与下载弹窗的选项背景动画色延迟至 `drawBehind` 绘制期读取消除 120Hz 组合期重组；下载弹窗改用 `collectAsStateWithLifecycle` 并通过 `withFrameNanos` 错峰延后音质富化。
+
+### 修复 (Fixed)
+- **修复 USB DAC 独占无声、DualDeck 漏路由、歌尾卡死、切流漏音与 Seek 竞态（解决 [Issue #10](https://github.com/reneryi7/BreezeMusic-Android/issues/10)）**：
+  - 修复 Media3 `play() → configure()` 导致 `playRequested` 丢失的静默假活问题，将非车机 `DualDeckCrossfadePlayer` 全部 Deck 槽位均包装 `UsbRoutingAudioSink`（以 `primaryDeckFlag` 门控），并引入粘性 `pendingAudioTrackRebind`、`clockBaseFramesCompleted`（支持同格式无缝切歌）、`streamEpoch_` + 线程局部单写者 `localInFlightFrames`/`localCompletedFrames`（根治 Seek 旧帧污染、flush 竞态与歌尾永不结束）；
+  - 修复故障/切流期间 `UsbRoutingAudioSink` 误吞帧导致高速跳歌的问题（改为返回 `false` 施加背压保位）与断开后向未配置 delegate 转发崩溃（`usbFaultedForConfig`）；移除 Kotlin 层抢先 `conn.setInterface` 与盲目抢占全部音频接口逻辑，退出时统一对全接口执行 `USBDEVFS_CONNECT` 完整归还内核驱动，并在归还后通过 `awaitKernelUsbAudioDeviceReady`（配 `isInsideReevaluateSerial` 防自取消）等待 `snd-usb-audio` 就绪彻底消除外放漏音。
+- **修复云端 KTV 伴奏探活主线程网络 I/O 与快速切换竞态**：
+  - 将 `probeAccompanyUrlAlive` 切入 `Dispatchers.IO` 并复用单例 `accompanyProbeClient` 连接池彻底杜绝 `NetworkOnMainThreadException`；为伴奏解析接入 `inFlightPlayback` 单飞去重、总超时限制与负缓存，并引入 `accompanyProbeRequestSeq` 防止旧探测 `finally` 块误清最新状态。
+- **修复桌面歌词封面色板缓存投毒与播放页二级弹窗返回/旋转/拖拽异常**：
+  - `NowPlayingSheet` 以封面 URL 强绑定 `extractedPaletteSnapshot` 推送给 `SystemLyricBridge`，杜绝切歌竞态下旧色板污染 `lastExtractedCoverUrl`；
+  - 通过 `OverlaySheetDismissRegistry` 与统一 `!hasAnyModalOpen` 门控修复 6 个二级弹窗按系统返回键硬闪灭及漏拦方向传感器自动旋转横屏的问题；修复抽屉入场中途拖拽取消未恢复 `progress` 至 `1f` 及居中浮窗叠加双层 alpha 变淡的瑕疵。
+
+---
+
 ## [1.8.1] - 2026-12-31
 
 ### 新增 (Added)
@@ -549,7 +588,8 @@
 - **v1.0.1**（2026-10-28）：新增系统级穿透桌面歌词、有线耳机线控定制、音频焦点策略、缓存分项清理与透明权限中心。
 - **v1.0.0**（2026-10-28）：首个正式版发布，完成端侧直连、高解析播放、64-bit 母带调音、KRC 逐字歌词与 2K 海报、动态取色及 120Hz 高刷播放舞台。
 
-[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/reneryi7/BreezeMusic-Android/compare/v1.6.3...v1.7.0
