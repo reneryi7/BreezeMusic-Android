@@ -154,9 +154,8 @@ fun NowPlayingSheet(
     climaxModeEnabled: Boolean = false,
     climaxUnlockedForCurrentSong: Boolean = false,
     accompanyModeEnabled: Boolean = false,
+    accompanyProbing: Boolean = false,
     accompanySourceType: com.concept.music.data.kugou.AccompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
-    realtimeVocalSuppressionEnabled: Boolean = false,
-    realtimeVocalRetentionRatio: Float = 0.0f,
     onDismiss: () -> Unit,
     onDismissByGesture: () -> Unit = onDismiss,
     onTogglePlay: () -> Unit,
@@ -199,8 +198,6 @@ fun NowPlayingSheet(
     onToggleClimaxMode: () -> Unit = {},
     onUnlockFullTrack: () -> Unit = {},
     onToggleAccompanyMode: () -> Unit = {},
-    onToggleRealtimeVocalSuppression: () -> Unit = {},
-    onSetRealtimeVocalRetentionRatio: (Float) -> Unit = {},
     onReorderQueueByMood: (String) -> String = { "" },
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onSwitchRecentQueue: (String) -> Unit = {},
@@ -719,7 +716,7 @@ fun NowPlayingSheet(
         label = "activeTertiaryAccent"
     )
 
-    // 仅在取色快照 URL 与当前歌曲封面严格匹配（或关闭动态取色/无封面）时同步一次桌面歌词 OKLCH 高可读配色，彻底根除缓存投毒
+    // 仅在取色快照 URL 与当前歌曲封面严格匹配（或关闭动态取色/无封面）时同步一次桌面歌词封面动态配色（与播放页内歌词 100% 同源，彻底根除缓存投毒）
     LaunchedEffect(extractedPaletteSnapshot, song.coverUrl, dynamicCoverAccentEnabled) {
         val trimmedUrl = song.coverUrl.trim()
         val (snapshotUrl, snapshotPalette) = extractedPaletteSnapshot
@@ -1417,9 +1414,8 @@ fun NowPlayingSheet(
             currentQualityLabel = currentQualityLabel,
             climaxModeEnabled = climaxModeEnabled,
             accompanyModeEnabled = accompanyModeEnabled,
+            accompanyProbing = accompanyProbing,
             accompanySourceType = accompanySourceType,
-            realtimeVocalSuppressionEnabled = realtimeVocalSuppressionEnabled,
-            realtimeVocalRetentionRatio = realtimeVocalRetentionRatio,
             playbackSpeed = playbackSpeed,
             playbackPitch = playbackPitch,
             linkPitchToSpeed = linkPitchToSpeed,
@@ -1467,8 +1463,6 @@ fun NowPlayingSheet(
             onSelectPlayerBackgroundStyle = onSelectPlayerBackgroundStyle,
             onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
             onToggleAccompanyMode = onToggleAccompanyMode,
-            onToggleRealtimeVocalSuppression = onToggleRealtimeVocalSuppression,
-            onSetRealtimeVocalRetentionRatio = onSetRealtimeVocalRetentionRatio,
             onOpenArtist = onOpenArtist,
             onOpenSingleArtist = onOpenSingleArtist,
             onOpenAlbum = onOpenAlbum,
@@ -1682,9 +1676,8 @@ private fun NowPlayingOverlaysHost(
     currentQualityLabel: String,
     climaxModeEnabled: Boolean,
     accompanyModeEnabled: Boolean,
+    accompanyProbing: Boolean,
     accompanySourceType: com.concept.music.data.kugou.AccompanySourceType,
-    realtimeVocalSuppressionEnabled: Boolean,
-    realtimeVocalRetentionRatio: Float,
     playbackSpeed: Float,
     playbackPitch: Float,
     linkPitchToSpeed: Boolean,
@@ -1726,8 +1719,6 @@ private fun NowPlayingOverlaysHost(
     onSelectPlayerBackgroundStyle: (PlayerBackgroundStyle) -> Unit,
     onSetDynamicCoverAccentEnabled: (Boolean) -> Unit,
     onToggleAccompanyMode: () -> Unit,
-    onToggleRealtimeVocalSuppression: () -> Unit,
-    onSetRealtimeVocalRetentionRatio: (Float) -> Unit,
     onOpenArtist: (Song) -> Unit,
     onOpenSingleArtist: ((artistName: String, resolvedArtistId: String?) -> Unit)?,
     onOpenAlbum: (Song) -> Unit,
@@ -1774,13 +1765,17 @@ private fun NowPlayingOverlaysHost(
 
     LaunchedEffect(shouldShowSharedScrim, sharedScrimTargetAlpha, reducedMotion) {
         val target = if (shouldShowSharedScrim) sharedScrimTargetAlpha else 0f
+        if (shouldShowSharedScrim && sharedScrimAnim.value <= 0.001f) {
+            // 与 ConceptAnimatedOverlaySheet 首帧冷组合对齐同一 VSYNC 启播，消除暗幕先黑一拍的割裂感
+            withFrameNanos { }
+        }
         if (sharedScrimAnim.value != target || sharedScrimAnim.targetValue != target) {
             sharedScrimAnim.animateTo(
                 targetValue = target,
                 animationSpec = if (reducedMotion) {
                     tween(durationMillis = 90, easing = ConceptMotion.EmphasizedDecelerate)
                 } else if (shouldShowSharedScrim) {
-                    ConceptMotion.spatialSheetSpring(visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD)
+                    ConceptMotion.sheetSoftEnterSpring(visibilityThreshold = ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD)
                 } else {
                     ConceptMotion.spatialSheetExitSpring(visibilityThreshold = 0.0005f)
                 }
@@ -1870,9 +1865,8 @@ private fun NowPlayingOverlaysHost(
                     currentQualityLabel = currentQualityLabel,
                     climaxModeEnabled = climaxModeEnabled,
                     accompanyModeEnabled = accompanyModeEnabled,
+                    accompanyProbing = accompanyProbing,
                     accompanySourceType = accompanySourceType,
-                    realtimeVocalSuppressionEnabled = realtimeVocalSuppressionEnabled,
-                    realtimeVocalRetentionRatio = realtimeVocalRetentionRatio,
                     playbackSpeed = playbackSpeed,
                     playbackPitch = playbackPitch,
                     sleepTimerRemainingSec = sleepTimerRemainingSec,
@@ -1885,8 +1879,6 @@ private fun NowPlayingOverlaysHost(
                     onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled,
                     onToggleClimaxMode = onToggleClimaxMode,
                     onToggleAccompanyMode = onToggleAccompanyMode,
-                    onToggleRealtimeVocalSuppression = onToggleRealtimeVocalSuppression,
-                    onSetRealtimeVocalRetentionRatio = onSetRealtimeVocalRetentionRatio,
                     onOpenSpeedPitch = { overlayState.openSpeedPitchDialog() },
                     onOpenSleepTimer = { overlayState.openSleepTimerDialog() },
                     onOpenQualitySelect = { overlayState.openQualityDialog() },

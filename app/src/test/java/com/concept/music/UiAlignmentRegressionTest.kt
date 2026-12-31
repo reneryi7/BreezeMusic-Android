@@ -4432,5 +4432,121 @@ class UiAlignmentRegressionTest {
                 downloadCode.contains("withFrameNanos { }") &&
                 downloadCode.contains("Build.VERSION.SDK_INT < Build.VERSION_CODES.Q")
         )
+
+        // 4. 验证前段微增帧柔化曲线（严格单调递增、零过冲、前段更柔缓、端点精确对齐）
+        assertEquals(0f, com.concept.music.ui.theme.softenEntranceLeadingEdge(0f, 0.38f), 1e-6f)
+        assertEquals(0.5f, com.concept.music.ui.theme.softenEntranceLeadingEdge(0.5f, 0.38f), 1e-6f)
+        assertEquals(1f, com.concept.music.ui.theme.softenEntranceLeadingEdge(1f, 0.38f), 1e-6f)
+        var prevSoft = -1f
+        for (i in 0..100) {
+            val p = i / 100f
+            val curved = com.concept.music.ui.theme.softenEntranceLeadingEdge(p, 0.38f)
+            assertTrue("softenEntranceLeadingEdge 必须严格单调递增: p=$p prev=$prevSoft cur=$curved", curved >= prevSoft - 1e-6f)
+            assertTrue("softenEntranceLeadingEdge 严禁过冲: p=$p cur=$curved", curved <= 1.00001f)
+            if (i in 5..45) {
+                assertTrue("前段 p=$p 应低于线性进度以增加柔和起步帧: cur=$curved", curved < p)
+            }
+            prevSoft = curved
+        }
+
+        // 5. 验证更多抽屉与二级浮层柔和启动弹簧：严格临界阻尼零过冲、末帧亚像素收敛且前段 120Hz 帧数高于旧刚度
+        val stepNanos = 8_333_333L
+        val threshold = com.concept.music.ui.theme.ConceptMotion.NORMALIZED_VISIBILITY_THRESHOLD
+        fun framesToReach(stiffness: Float, targetProgress: Float, softAmount: Float): Int {
+            val spec = androidx.compose.animation.core.FloatSpringSpec(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                stiffness = stiffness,
+                visibilityThreshold = threshold
+            )
+            var frames = 0
+            while (frames < 120) {
+                val raw = spec.getValueFromNanos(frames * stepNanos, 0f, 1f, 0f)
+                val visual = com.concept.music.ui.theme.softenEntranceLeadingEdge(raw, softAmount)
+                if (visual >= targetProgress) return frames
+                frames++
+            }
+            return frames
+        }
+        val legacyPopupFrames25 = framesToReach(435f, 0.25f, 0f)
+        val softPopupFrames25 = framesToReach(
+            com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_SOFT_ENTER_STIFFNESS,
+            0.25f,
+            0.38f
+        )
+        assertTrue(
+            "二级居中浮层柔和启动前段 25% 进度帧数应些微增加 (旧=$legacyPopupFrames25 帧, 新=$softPopupFrames25 帧)",
+            softPopupFrames25 > legacyPopupFrames25
+        )
+        val legacySheetFrames25 = framesToReach(
+            com.concept.music.ui.theme.ConceptMotion.SPATIAL_SHEET_STIFFNESS,
+            0.25f,
+            0f
+        )
+        val softSheetFrames25 = framesToReach(
+            com.concept.music.ui.theme.ConceptMotion.SHEET_SOFT_ENTER_STIFFNESS,
+            0.25f,
+            0.30f
+        )
+        assertTrue(
+            "竖屏更多抽屉柔和启动前段 25% 进度帧数应些微增加 (旧=$legacySheetFrames25 帧, 新=$softSheetFrames25 帧)",
+            softSheetFrames25 > legacySheetFrames25
+        )
+        listOf(
+            com.concept.music.ui.theme.ConceptMotion.SHEET_SOFT_ENTER_STIFFNESS to 2200f,
+            com.concept.music.ui.theme.ConceptMotion.FLOATING_POPUP_SOFT_ENTER_STIFFNESS to 1440f
+        ).forEach { (stiffness, maxSpanPx) ->
+            val spec = androidx.compose.animation.core.FloatSpringSpec(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                stiffness = stiffness,
+                visibilityThreshold = threshold
+            )
+            val durNanos = spec.getDurationNanos(0f, 1f, 0f)
+            assertTrue("柔和启动弹簧时长应位于高帧合理区间 (180..850ms): ${durNanos / 1_000_000L}ms", durNanos in 180_000_000L..850_000_000L)
+            val residualPx = kotlin.math.abs(1f - spec.getValueFromNanos(durNanos, 0f, 1f, 0f)) * maxSpanPx
+            assertTrue("柔和启动弹簧末帧残差必须 < 0.5px，实际=$residualPx", residualPx < 0.5f)
+        }
+
+        // 6. 验证更多抽屉及从更多抽屉启动的全部二级浮层已接入前段柔和启动、阴影进度同步与微动效细节
+        val moreSheetCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "PlayerMoreControlSheet 应接入 useSoftLeadingEntrance、shadowProgressProvider 与微动效细节",
+            moreSheetCode.contains("useSoftLeadingEntrance = true") &&
+                moreSheetCode.contains("progressProvider = shadowProgressProvider") &&
+                moreSheetCode.contains("sheetDragHandleExpand()") &&
+                moreSheetCode.contains("sheetHeaderIconBloom(") &&
+                moreSheetCode.contains("sheetStaggeredSection(")
+        )
+        val dialogsCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/NowPlayingDialogs.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "NowPlayingDialogs 二级弹窗应接入柔和前段启动、阴影进度同步与图标/分区微动效",
+            dialogsCode.contains("useSoftLeadingEntrance = true") &&
+                dialogsCode.contains("progressProvider = shadowProgressProvider") &&
+                dialogsCode.contains("sheetHeaderIconBloom(") &&
+                dialogsCode.contains("sheetStaggeredSection(")
+        )
+        val detailCode = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/SongDetailSheet.kt")
+            .readModuleSourceText(Charsets.UTF_8)
+        assertTrue(
+            "SongDetailSheet 应接入柔和前段启动、手柄舒展与分区错落入场",
+            detailCode.contains("useSoftLeadingEntrance = true") &&
+                detailCode.contains("progressProvider = shadowProgressProvider") &&
+                detailCode.contains("sheetDragHandleExpand()") &&
+                detailCode.contains("sheetHeaderIconBloom(") &&
+                detailCode.contains("sheetStaggeredSection(")
+        )
+        assertTrue(
+            "SongDownloadDialog 应接入柔和前段启动、阴影进度同步与图标/分区微动效",
+            downloadCode.contains("useSoftLeadingEntrance = true") &&
+                downloadCode.contains("progressProvider = shadowProgressProvider") &&
+                downloadCode.contains("sheetHeaderIconBloom(") &&
+                downloadCode.contains("sheetStaggeredSection(")
+        )
+        assertTrue(
+            "NowPlayingOverlaysHost 共享暗幕应与抽屉首帧 withFrameNanos 对齐并匹配 sheetSoftEnterSpring",
+            npCode.contains("ConceptMotion.sheetSoftEnterSpring(") &&
+                npCode.contains("withFrameNanos { }")
+        )
     }
 }

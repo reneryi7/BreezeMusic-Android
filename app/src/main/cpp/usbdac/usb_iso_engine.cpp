@@ -55,15 +55,28 @@ constexpr uint8_t kFuMuteControl = 0x01;
 constexpr uint8_t kFuVolumeControl = 0x02;
 constexpr uint8_t kEpSamFreqControl = 0x01;
 
-// Known USB Audio bridge vendor IDs requiring Linux QUIRK_FLAG_CTL_MSG_DELAY (~20ms)
+// Known USB Audio bridge vendor IDs requiring Linux QUIRK_FLAG_CTL_MSG_DELAY
 // e.g. Comtrue CT7601/CT7602 (0x2fc6, used in DUNU DTC 480 / Moondrop / Tanchjim / iBasso),
-// Savitech SA9227/SA9312 (0x262a), Realtek ALC4050/5686 bridge quirks (0x0bda).
+// Savitech SA9227/SA9312 & FiiO (0x262a), Realtek ALC4050/5686 (0x0bda), TTGK OEM dongles (0x3302),
+// XMOS XU208/316 (0x20b1), Thesycon (0x152a), Apple USB-C Adapter (0x05ac), C-Media (0x0d8c).
 inline int resolveCtlMsgDelayMs(int vendorId) {
     switch (vendorId) {
         case 0x2fc6: // Comtrue Inc.
-        case 0x262a: // Savitech Corp.
+        case 0x262a: // Savitech Corp. / FiiO
         case 0x0bda: // Realtek USB Audio bridges
             return 20;
+        case 0x3302: // TTGK / OEM portable CS43131/CS43198 dongles
+            return 15;
+        case 0x05ac: // Apple USB-C to 3.5mm Adapter
+        case 0x0d8c: // C-Media Electronics
+        case 0x10d6: // Actions Semiconductor
+        case 0x18d1: // Google USB-C audio adapters
+        case 0x22d9: // Oppo / OEM dongles
+        case 0x31b2: // Cayin / Hidizs / OEM bridges
+            return 10;
+        case 0x20b1: // XMOS Ltd.
+        case 0x152a: // Thesycon System Audio
+            return 5;
         default:
             return 2;
     }
@@ -108,8 +121,15 @@ inline void writeLe32(uint8_t* p, uint32_t v) {
     p[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
 }
 
-inline bool isFatalUsbErrno(int err) {
-    return err == ENODEV || err == ESHUTDOWN || err == EBADF || err == ENOENT || err == EPROTO;
+// True physical disconnect / closed-fd errors that immediately invalidate the USB session.
+// Note: EPROTO / EPIPE / ENOENT on optional control transfers (e.g. CLOCK_VALID or 2B GET_RANGE)
+// frequently represent a benign firmware STALL and must NOT poison deviceFaulted_.
+inline bool isDisconnectUsbErrno(int err) {
+    return err == ENODEV || err == ESHUTDOWN || err == EBADF;
+}
+
+inline bool isFatalIsoSubmitErrno(int err) {
+    return err == ENODEV || err == ESHUTDOWN || err == EBADF;
 }
 
 inline size_t nextPowerOfTwo(size_t v) {
@@ -154,15 +174,15 @@ inline void writeSampleToDac(uint8_t* dst, int32_t s32, uint8_t subslotSize) {
     if (subslotSize == 4) {
         writeLe32(dst, static_cast<uint32_t>(s32));
     } else if (subslotSize == 3) {
-        // 24-bit LE packed from bits 31..8 of s32
-        uint32_t u = static_cast<uint32_t>(s32 >> 8);
+        // 24-bit LE packed from bits 31..8 of s32 (unsigned shift avoids implementation-defined behavior)
+        uint32_t u = static_cast<uint32_t>(s32) >> 8;
         dst[0] = static_cast<uint8_t>(u & 0xFFu);
         dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
         dst[2] = static_cast<uint8_t>((u >> 16) & 0xFFu);
     } else {
         // 16-bit LE from bits 31..16
-        int16_t s16 = static_cast<int16_t>(s32 >> 16);
-        writeLe16(dst, static_cast<uint16_t>(s16));
+        uint16_t u16 = static_cast<uint16_t>(static_cast<uint32_t>(s32) >> 16);
+        writeLe16(dst, u16);
     }
 }
 
@@ -173,17 +193,23 @@ inline int32_t scaleSampleS32(int32_t s32, double gain) {
     return static_cast<int32_t>(std::llround(scaled));
 }
 
+inline int32_t clampDoubleToS32(double v) {
+    if (v < static_cast<double>(INT32_MIN)) return INT32_MIN;
+    if (v > static_cast<double>(INT32_MAX)) return INT32_MAX;
+    return static_cast<int32_t>(std::llround(v));
+}
+
 inline int32_t readInputSampleAsS32(const uint8_t* src, int inputEncoding, uint8_t targetBitRes) {
     switch (inputEncoding) {
         case kEncPcm16: {
             int16_t s16 = readLe16Signed(src);
-            return static_cast<int32_t>(s16) << 16;
+            return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(s16)) << 16);
         }
         case kEncPcm24: {
-            int32_t s24 = static_cast<int32_t>(src[0]) |
-                          (static_cast<int32_t>(src[1]) << 8) |
-                          (static_cast<int32_t>(static_cast<int8_t>(src[2])) << 16);
-            return s24 << 8;
+            uint32_t u24 = static_cast<uint32_t>(src[0]) |
+                           (static_cast<uint32_t>(src[1]) << 8) |
+                           (static_cast<uint32_t>(src[2]) << 16);
+            return static_cast<int32_t>(u24 << 8);
         }
         case kEncPcm32: {
             return static_cast<int32_t>(readLe32(src));
@@ -197,14 +223,14 @@ inline int32_t readInputSampleAsS32(const uint8_t* src, int inputEncoding, uint8
                 int64_t q = std::llround(d);
                 if (q < -32768) q = -32768;
                 if (q > 32767) q = 32767;
-                return static_cast<int32_t>(q) << 16;
+                return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(q)) << 16);
             } else if (targetBitRes <= 24) {
                 // Bit-exact recovery of FFmpeg 24-bit FLAC float (s24 / 8388608.0f)
                 double d = static_cast<double>(f) * 8388608.0;
                 int64_t q = std::llround(d);
                 if (q < -8388608) q = -8388608;
                 if (q > 8388607) q = 8388607;
-                return static_cast<int32_t>(q) << 8;
+                return static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(q)) << 8);
             } else {
                 double d = static_cast<double>(f) * 2147483648.0;
                 int64_t q = std::llround(d);
@@ -223,6 +249,7 @@ struct IsoUrbSlot {
     uint8_t* dataBuf = nullptr;
     size_t bufCapacity = 0;
     uint32_t audioFrames = 0;
+    uint64_t epoch = 0;
     bool inFlight = false;
     bool isFeedback = false;
     bool isImplicitFeedback = false;
@@ -262,6 +289,19 @@ void SpscAudioRingBuffer::release() {
 void SpscAudioRingBuffer::resetPositions() {
     uint64_t w = writePos_.load(std::memory_order_acquire);
     readPos_.store(w, std::memory_order_release);
+}
+
+uint64_t SpscAudioRingBuffer::currentWritePosition() const {
+    return writePos_.load(std::memory_order_acquire);
+}
+
+void SpscAudioRingBuffer::advanceReadTo(uint64_t targetWritePos) {
+    uint64_t w = writePos_.load(std::memory_order_acquire);
+    uint64_t r = readPos_.load(std::memory_order_relaxed);
+    uint64_t clamped = std::min(targetWritePos, w);
+    if (clamped > r) {
+        readPos_.store(clamped, std::memory_order_release);
+    }
 }
 
 size_t SpscAudioRingBuffer::availableToRead() const {
@@ -354,12 +394,19 @@ int UsbIsoEngine::controlTransfer(
     if (ret < 0) {
         int err = errno;
         lastErrorCode_.store(err, std::memory_order_release);
-        if (isFatalUsbErrno(err)) {
+        if (isDisconnectUsbErrno(err)) {
             deviceFaulted_.store(true, std::memory_order_release);
         }
         return -err;
     }
     return ret;
+}
+
+uint8_t UsbIsoEngine::queryActiveConfiguration() {
+    uint8_t cfgVal = 0;
+    // Standard USB Device GET_CONFIGURATION (bmRequestType=0x80, bRequest=0x08, wLength=1)
+    int ret = controlTransfer(0x80, 0x08, 0, 0, &cfgVal, 1, 250);
+    return (ret == 1) ? cfgVal : 0;
 }
 
 bool UsbIsoEngine::detectBusHighSpeed(int hint) {
@@ -484,7 +531,7 @@ bool UsbIsoEngine::setInterfaceAlt(uint8_t intfNum, uint8_t altSetting) {
     if (ret < 0) {
         int err = errno;
         lastErrorCode_.store(err, std::memory_order_release);
-        if (isFatalUsbErrno(err)) {
+        if (isDisconnectUsbErrno(err)) {
             deviceFaulted_.store(true, std::memory_order_release);
         }
         LOGW("USBDEVFS_SETINTERFACE intf=%u alt=%u failed errno=%d", intfNum, altSetting, err);
@@ -493,37 +540,37 @@ bool UsbIsoEngine::setInterfaceAlt(uint8_t intfNum, uint8_t altSetting) {
     return true;
 }
 
-bool UsbIsoEngine::ensureUac2ClockSelectorLocked() {
-    if (parsed_.uacVersion != 2 || parsed_.clockSelectorId == 0) return true;
+bool UsbIsoEngine::ensureUac2ClockSelectorLocked(uint8_t selectorId, uint8_t selectorPin) {
+    if (parsed_.uacVersion != 2 || selectorId == 0) return true;
     const uint16_t wValue = static_cast<uint16_t>(kCxClockSelectorControl << 8);
-    const uint16_t wIndex = static_cast<uint16_t>((parsed_.clockSelectorId << 8) | parsed_.acInterface);
+    const uint16_t wIndex = static_cast<uint16_t>((selectorId << 8) | parsed_.acInterface);
 
     uint8_t curPin = 0;
     int getRet = controlTransfer(kReqTypeClassIntfIn, kUac2Cur, wValue, wIndex, &curPin, 1, 300);
-    if (getRet == 1 && curPin == parsed_.clockSelectorPin) {
+    if (getRet == 1 && curPin == selectorPin) {
         return true;
     }
 
-    uint8_t targetPin = parsed_.clockSelectorPin;
+    uint8_t targetPin = selectorPin;
     int setRet = controlTransfer(kReqTypeClassIntfOut, kUac2Cur, wValue, wIndex, &targetPin, 1, 400);
     if (setRet >= 0) {
         ctlDelay();
         return true;
     }
-    LOGW("UAC2 clock selector %u pin %u SET_CUR failed: %d (continuing)", parsed_.clockSelectorId, targetPin, setRet);
+    LOGW("UAC2 clock selector %u pin %u SET_CUR failed: %d (continuing)", selectorId, targetPin, setRet);
     return false;
 }
 
-int UsbIsoEngine::checkUac2ClockValidLocked() {
-    if (parsed_.uacVersion != 2 || parsed_.clockSourceId == 0) return -1;
+int UsbIsoEngine::checkUac2ClockValidLocked(uint8_t clockSourceId) {
+    if (parsed_.uacVersion != 2 || clockSourceId == 0) return -1;
     const uint16_t wValue = static_cast<uint16_t>(kCsClockValidControl << 8);
-    const uint16_t wIndex = static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface);
+    const uint16_t wIndex = static_cast<uint16_t>((clockSourceId << 8) | parsed_.acInterface);
 
     for (int retry = 0; retry < 3; ++retry) {
         uint8_t validByte = 0;
         int ret = controlTransfer(kReqTypeClassIntfIn, kUac2Cur, wValue, wIndex, &validByte, 1, 300);
         if (ret < 0) {
-            // Many bridges STALL/EPIPE optional CLOCK_VALID queries; treat as unsupported rather than error
+            // Many bridges STALL/EPIPE/EPROTO optional CLOCK_VALID queries; treat as unsupported rather than error
             return -1;
         }
         if (ret == 1 && validByte != 0) {
@@ -539,47 +586,53 @@ int UsbIsoEngine::checkUac2ClockValidLocked() {
 void UsbIsoEngine::probeSampleRates() {
     caps_.supportedSampleRates.clear();
     if (parsed_.uacVersion == 2 && parsed_.clockSourceId != 0) {
-        ensureUac2ClockSelectorLocked();
+        ensureUac2ClockSelectorLocked(parsed_.clockSelectorId, parsed_.clockSelectorPin);
 
-        // Query wNumSubRanges first (2 bytes), then full RANGE table dynamically
+        const uint16_t wValue = static_cast<uint16_t>(kCsSamFreqControl << 8);
+        const uint16_t wIndex = static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface);
+
+        // Step 1: Try querying wNumSubRanges (2 bytes), then full RANGE table dynamically.
+        // Step 2: Some UAC2 firmwares STALL wLength=2 GET_RANGE; fall back immediately to a 194-byte
+        // direct GET_RANGE (up to 16 subranges) so sample rate discovery never degrades to [48000] only.
         uint8_t headerBuf[2] = {0, 0};
-        int hRet = controlTransfer(
-            kReqTypeClassIntfIn,
-            kUac2Range,
-            static_cast<uint16_t>(kCsSamFreqControl << 8),
-            static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface),
-            headerBuf,
-            2
-        );
+        int hRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, headerBuf, 2);
+        ctlDelay();
         if (hRet >= 2) {
             uint16_t nSub = readLe16(headerBuf);
             if (nSub > 0 && nSub <= 64) {
                 uint16_t totalLen = static_cast<uint16_t>(2u + nSub * 12u);
                 std::vector<uint8_t> rangeBuf(totalLen, 0);
-                int rRet = controlTransfer(
-                    kReqTypeClassIntfIn,
-                    kUac2Range,
-                    static_cast<uint16_t>(kCsSamFreqControl << 8),
-                    static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface),
-                    rangeBuf.data(),
-                    totalLen
-                );
+                int rRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, rangeBuf.data(), totalLen);
                 if (rRet >= 14) {
                     caps_.supportedSampleRates = parseUac2ClockRateRange(rangeBuf.data(), static_cast<size_t>(rRet));
                 }
             }
         }
+        if (caps_.supportedSampleRates.empty() && !deviceFaulted_.load(std::memory_order_acquire)) {
+            constexpr uint16_t kFallbackSubRanges = 16;
+            constexpr uint16_t kFallbackLen = static_cast<uint16_t>(2u + kFallbackSubRanges * 12u);
+            std::vector<uint8_t> rangeBuf(kFallbackLen, 0);
+            int rRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, rangeBuf.data(), kFallbackLen);
+            if (rRet >= 14) {
+                uint16_t reportedSub = readLe16(rangeBuf.data());
+                if (reportedSub > kFallbackSubRanges && reportedSub <= 64) {
+                    ctlDelay();
+                    uint16_t exactLen = static_cast<uint16_t>(2u + reportedSub * 12u);
+                    std::vector<uint8_t> fullBuf(exactLen, 0);
+                    int fullRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, fullBuf.data(), exactLen);
+                    if (fullRet >= 14) {
+                        caps_.supportedSampleRates = parseUac2ClockRateRange(fullBuf.data(), static_cast<size_t>(fullRet));
+                    }
+                }
+                if (caps_.supportedSampleRates.empty()) {
+                    caps_.supportedSampleRates = parseUac2ClockRateRange(rangeBuf.data(), static_cast<size_t>(rRet));
+                }
+            }
+        }
         // Fallback: query current clock frequency if GET_RANGE failed
-        if (caps_.supportedSampleRates.empty()) {
+        if (caps_.supportedSampleRates.empty() && !deviceFaulted_.load(std::memory_order_acquire)) {
             uint8_t curBuf[4] = {0};
-            int cRet = controlTransfer(
-                kReqTypeClassIntfIn,
-                kUac2Cur,
-                static_cast<uint16_t>(kCsSamFreqControl << 8),
-                static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface),
-                curBuf,
-                4
-            );
+            int cRet = controlTransfer(kReqTypeClassIntfIn, kUac2Cur, wValue, wIndex, curBuf, 4);
             if (cRet == 4) {
                 uint32_t curHz = readLe32(curBuf);
                 if (curHz >= 8000u && curHz <= 768000u) {
@@ -629,6 +682,7 @@ void UsbIsoEngine::probeVolumeCapabilities() {
             uint8_t hdr[2] = {0, 0};
             uint16_t nSubExpected = 4;
             int hRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, hdr, 2);
+            ctlDelay();
             if (hRet >= 2) {
                 uint16_t parsedSub = readLe16(hdr);
                 if (parsedSub >= 1 && parsedSub <= 64) {
@@ -640,23 +694,55 @@ void UsbIsoEngine::probeVolumeCapabilities() {
             int ret = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, buf.data(), totalLen);
             if (ret >= 8) {
                 uint16_t nSub = readLe16(buf.data());
+                if (nSub > nSubExpected && nSub <= 64) {
+                    ctlDelay();
+                    uint16_t exactLen = static_cast<uint16_t>(2u + nSub * 6u);
+                    buf.assign(exactLen, 0);
+                    int fullRet = controlTransfer(kReqTypeClassIntfIn, kUac2Range, wValue, wIndex, buf.data(), exactLen);
+                    if (fullRet >= 8) {
+                        ret = fullRet;
+                        nSub = readLe16(buf.data());
+                    }
+                }
                 if (nSub >= 1) {
-                    int16_t minV = readLe16Signed(buf.data() + 2);
-                    int16_t maxV = readLe16Signed(buf.data() + 4);
-                    uint16_t resV = readLe16(buf.data() + 6);
-                    for (uint16_t i = 1; i < nSub && static_cast<size_t>(2 + (i + 1) * 6) <= static_cast<size_t>(ret); ++i) {
+                    // UAC2 spec: 0x8000 (-32768) is reserved for Silence (-infinity dB).
+                    // Many DACs report an isolated [0x8000, 0x8000, res=0] subrange followed by the real dB range;
+                    // ignore isolated 0x8000 points when computing min/max/res so step size is never corrupted.
+                    bool hasRealRange = false;
+                    int32_t minV = 0;
+                    int32_t maxV = 0;
+                    int32_t resV = 0;
+                    for (uint16_t i = 0; i < nSub && static_cast<size_t>(2 + (i + 1) * 6) <= static_cast<size_t>(ret); ++i) {
                         int16_t sMin = readLe16Signed(buf.data() + 2 + i * 6);
                         int16_t sMax = readLe16Signed(buf.data() + 4 + i * 6);
-                        if (sMin < minV) minV = sMin;
-                        if (sMax > maxV) maxV = sMax;
+                        uint16_t sRes = readLe16(buf.data() + 6 + i * 6);
+                        // Skip isolated 0x8000 (-32768) silence-only point
+                        if (sMin == INT16_MIN && sMax == INT16_MIN) continue;
+                        // Clamp lower bound out of 0x8000 silence sentinel (-32767 = -127.996 dB)
+                        int32_t adjMin = (sMin == INT16_MIN) ? (INT16_MIN + 1) : static_cast<int32_t>(sMin);
+                        int32_t adjMax = static_cast<int32_t>(sMax);
+                        if (adjMax < adjMin) continue;
+                        if (!hasRealRange) {
+                            minV = adjMin;
+                            maxV = adjMax;
+                            resV = static_cast<int32_t>(sRes);
+                            hasRealRange = true;
+                        } else {
+                            if (adjMin < minV) minV = adjMin;
+                            if (adjMax > maxV) maxV = adjMax;
+                            if (sRes > 0 && (resV == 0 || static_cast<int32_t>(sRes) < resV)) {
+                                resV = static_cast<int32_t>(sRes);
+                            }
+                        }
                     }
-                    if (maxV > minV) {
+                    if (hasRealRange && maxV > minV) {
                         vr.minUnit256Db = minV;
                         vr.maxUnit256Db = maxV;
-                        vr.resUnit256Db = (resV == 0) ? 128 : static_cast<int32_t>(resV);
+                        vr.resUnit256Db = (resV <= 0) ? 128 : resV;
                         uint8_t curBuf[2] = {0};
                         if (controlTransfer(kReqTypeClassIntfIn, kUac2Cur, wValue, wIndex, curBuf, 2) == 2) {
-                            vr.curUnit256Db = readLe16Signed(curBuf);
+                            int16_t rawCur = readLe16Signed(curBuf);
+                            vr.curUnit256Db = (rawCur == INT16_MIN) ? minV : static_cast<int32_t>(rawCur);
                         } else {
                             vr.curUnit256Db = maxV;
                         }
@@ -670,8 +756,10 @@ void UsbIsoEngine::probeVolumeCapabilities() {
             uint8_t minB[2] = {0}, maxB[2] = {0}, resB[2] = {0}, curB[2] = {0};
             if (controlTransfer(kReqTypeClassIntfIn, kUac1GetMin, wValue, wIndex, minB, 2) == 2 &&
                 controlTransfer(kReqTypeClassIntfIn, kUac1GetMax, wValue, wIndex, maxB, 2) == 2) {
-                int16_t minV = readLe16Signed(minB);
-                int16_t maxV = readLe16Signed(maxB);
+                int16_t rawMin = readLe16Signed(minB);
+                int16_t rawMax = readLe16Signed(maxB);
+                int32_t minV = (rawMin == INT16_MIN) ? (INT16_MIN + 1) : static_cast<int32_t>(rawMin);
+                int32_t maxV = static_cast<int32_t>(rawMax);
                 if (maxV > minV) {
                     uint16_t resV = 256;
                     if (controlTransfer(kReqTypeClassIntfIn, kUac1GetRes, wValue, wIndex, resB, 2) == 2) {
@@ -682,7 +770,8 @@ void UsbIsoEngine::probeVolumeCapabilities() {
                     vr.maxUnit256Db = maxV;
                     vr.resUnit256Db = static_cast<int32_t>(resV);
                     if (controlTransfer(kReqTypeClassIntfIn, kUac1GetCur, wValue, wIndex, curB, 2) == 2) {
-                        vr.curUnit256Db = readLe16Signed(curB);
+                        int16_t rawCur = readLe16Signed(curB);
+                        vr.curUnit256Db = (rawCur == INT16_MIN) ? minV : static_cast<int32_t>(rawCur);
                     } else {
                         vr.curUnit256Db = maxV;
                     }
@@ -886,6 +975,7 @@ int UsbIsoEngine::openDevice(
     lastErrorCode_.store(0, std::memory_order_release);
     asyncFeedbackActive_.store(false, std::memory_order_release);
     softwareVolumeGain_.store(1.0f, std::memory_order_release);
+    playerEnvelopeGain_.store(1.0f, std::memory_order_release);
     clockValidState_ = -1;
     clockReadbackHz_ = 0;
     lastVolReadbackUnit256Db_ = 0;
@@ -898,14 +988,19 @@ int UsbIsoEngine::openDevice(
     productId_ = productId;
     ctlMsgDelayMs_ = resolveCtlMsgDelayMs(vendorId);
 
-    parsed_ = parseUacDescriptors(rawDescriptors, descLength);
+    // Query active USB Configuration before parsing so multi-config (e.g. UAC1+UAC2) devices
+    // strictly target the currently active configuration's interfaces & endpoints.
+    fd_ = fd;
+    uint8_t activeConfigVal = queryActiveConfiguration();
+
+    parsed_ = parseUacDescriptors(rawDescriptors, descLength, activeConfigVal);
     if (!parsed_.isValid()) {
-        LOGE("No valid UAC1/UAC2 PCM OUT descriptors found (len=%zu)", descLength);
+        LOGE("No valid UAC1/UAC2 PCM OUT descriptors found (len=%zu, activeCfg=%u)", descLength, activeConfigVal);
         lastErrorCode_.store(ENODEV, std::memory_order_release);
+        fd_ = -1;
         return -ENODEV;
     }
 
-    fd_ = fd;
     isHighSpeed_ = detectBusHighSpeed(isHighSpeedHint);
 
     // Detach snd-usb-audio and claim AC interface + all OUT AS interfaces
@@ -967,42 +1062,56 @@ UsbDeviceCapabilities UsbIsoEngine::getCapabilities() const {
     return caps_;
 }
 
-bool UsbIsoEngine::verifyUac2ClockSampleRateLocked(uint32_t expectedRateHz) {
-    if (parsed_.clockSourceId == 0) return true;
+bool UsbIsoEngine::readUac2ClockSampleRateLocked(uint8_t clockSourceId, uint32_t& outRateHz) {
+    if (clockSourceId == 0) return false;
     const uint16_t wValue = static_cast<uint16_t>(kCsSamFreqControl << 8);
-    const uint16_t wIndex = static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface);
+    const uint16_t wIndex = static_cast<uint16_t>((clockSourceId << 8) | parsed_.acInterface);
     uint8_t readBack[4] = {0};
     int verifyRet = controlTransfer(kReqTypeClassIntfIn, kUac2Cur, wValue, wIndex, readBack, 4, 300);
     if (verifyRet == 4) {
-        uint32_t actual = readLe32(readBack);
-        clockReadbackHz_ = actual;
+        outRateHz = readLe32(readBack);
+        clockReadbackHz_ = outRateHz;
+        return true;
+    }
+    return false;
+}
+
+bool UsbIsoEngine::verifyUac2ClockSampleRateLocked(uint8_t clockSourceId, uint32_t expectedRateHz) {
+    if (clockSourceId == 0) return true;
+    uint32_t actual = 0;
+    if (readUac2ClockSampleRateLocked(clockSourceId, actual)) {
         if (actual != expectedRateHz) {
-            LOGW("UAC2 clock readback mismatch: wanted=%u got=%u", expectedRateHz, actual);
+            LOGW("UAC2 clock %u readback mismatch: wanted=%u got=%u", clockSourceId, expectedRateHz, actual);
             return false;
         }
     }
     return true;
 }
 
-bool UsbIsoEngine::setUac2ClockSampleRate(uint32_t sampleRateHz) {
-    if (parsed_.clockSourceId == 0) return false;
-    ensureUac2ClockSelectorLocked();
+bool UsbIsoEngine::setUac2ClockSampleRate(
+    uint8_t clockSourceId,
+    uint8_t selectorId,
+    uint8_t selectorPin,
+    uint32_t sampleRateHz
+) {
+    if (clockSourceId == 0) return false;
+    ensureUac2ClockSelectorLocked(selectorId, selectorPin);
 
     uint8_t rateBuf[4];
     writeLe32(rateBuf, sampleRateHz);
     const uint16_t wValue = static_cast<uint16_t>(kCsSamFreqControl << 8);
-    const uint16_t wIndex = static_cast<uint16_t>((parsed_.clockSourceId << 8) | parsed_.acInterface);
+    const uint16_t wIndex = static_cast<uint16_t>((clockSourceId << 8) | parsed_.acInterface);
 
     int ret = controlTransfer(kReqTypeClassIntfOut, kUac2Cur, wValue, wIndex, rateBuf, 4, 500);
     if (ret < 0) {
-        LOGW("UAC2 SET_CUR clock %u Hz failed: %d", sampleRateHz, ret);
+        LOGW("UAC2 SET_CUR clock %u -> %u Hz failed: %d", clockSourceId, sampleRateHz, ret);
         return false;
     }
 
     ctlDelay();
-    clockValidState_ = checkUac2ClockValidLocked();
+    clockValidState_ = checkUac2ClockValidLocked(clockSourceId);
 
-    if (!verifyUac2ClockSampleRateLocked(sampleRateHz)) {
+    if (!verifyUac2ClockSampleRateLocked(clockSourceId, sampleRateHz)) {
         return false;
     }
     return true;
@@ -1091,18 +1200,42 @@ UsbStreamConfigResult UsbIsoEngine::configureStream(uint32_t sampleRateHz, int i
         configuredViaAltFirst_ = false;
 
         if (parsed_.uacVersion == 2) {
-            // Path A: Clock first -> Alt -> Post-Alt readback verify
-            bool clockOk = !parsed_.clockFreqWritable || setUac2ClockSampleRate(targetRate);
+            const uint8_t effClockId = (cand.clockSourceId != 0) ? cand.clockSourceId : parsed_.clockSourceId;
+            const uint8_t effSelId = (cand.clockSourceId != 0) ? cand.clockSelectorId : parsed_.clockSelectorId;
+            const uint8_t effSelPin = (cand.clockSourceId != 0) ? cand.clockSelectorPin : parsed_.clockSelectorPin;
+            const bool effWritable = (cand.clockSourceId != 0) ? cand.clockFreqWritable : parsed_.clockFreqWritable;
+            // Even when a buggy firmware marks bmControls read-only while exposing >1 sample rates,
+            // attempt SET_CUR and verify readback so we never silently pitch-shift audio at a fixed rate.
+            const bool shouldTrySetRate = effWritable || (caps_.supportedSampleRates.size() > 1);
+
+            bool clockOk = false;
+            if (effClockId == 0) {
+                clockOk = true;
+            } else if (shouldTrySetRate) {
+                clockOk = setUac2ClockSampleRate(effClockId, effSelId, effSelPin, targetRate);
+                if (!clockOk && !effWritable) {
+                    // Truly read-only clock: allow only if current hardware clock actually matches targetRate
+                    uint32_t hwCur = 0;
+                    if (readUac2ClockSampleRateLocked(effClockId, hwCur) && hwCur == targetRate) {
+                        clockOk = true;
+                    }
+                }
+            } else {
+                // Single fixed-rate clock: verify readback matches targetRate if supported
+                uint32_t hwCur = 0;
+                clockOk = !readUac2ClockSampleRateLocked(effClockId, hwCur) || (hwCur == targetRate);
+            }
+
             bool altOk = setInterfaceAlt(cand.interfaceNum, cand.altSetting);
             if (altOk) {
                 ctlDelay();
-                if (!clockOk && parsed_.clockFreqWritable) {
+                if (!clockOk && effClockId != 0 && shouldTrySetRate) {
                     configuredViaAltFirst_ = true;
-                    clockOk = setUac2ClockSampleRate(targetRate);
-                } else if (parsed_.clockFreqWritable && !verifyUac2ClockSampleRateLocked(targetRate)) {
+                    clockOk = setUac2ClockSampleRate(effClockId, effSelId, effSelPin, targetRate);
+                } else if (clockOk && effClockId != 0 && shouldTrySetRate && !verifyUac2ClockSampleRateLocked(effClockId, targetRate)) {
                     // Some bridges reset clock when switching AltSetting; re-apply rate once after Alt lock
                     configuredViaAltFirst_ = true;
-                    clockOk = setUac2ClockSampleRate(targetRate);
+                    clockOk = setUac2ClockSampleRate(effClockId, effSelId, effSelPin, targetRate);
                 }
             }
             if (altOk && clockOk) {
@@ -1111,12 +1244,18 @@ UsbStreamConfigResult UsbIsoEngine::configureStream(uint32_t sampleRateHz, int i
                 setInterfaceAlt(cand.interfaceNum, 0);
             }
         } else {
-            // UAC1: set interface alt first, then set endpoint sampling frequency if supported
+            // UAC1: set interface alt first, then set endpoint sampling frequency if supported or multi-rate
             if (setInterfaceAlt(cand.interfaceNum, cand.altSetting)) {
                 ctlDelay();
-                bool rateOk = !cand.uac1HasSamFreqCtrl ||
-                              cand.uac1SampleRates.size() <= 1 ||
-                              setUac1EndpointSampleRate(cand.epOutAddress, targetRate);
+                bool rateOk = true;
+                if (cand.uac1HasSamFreqCtrl && cand.uac1SampleRates.size() > 1) {
+                    rateOk = setUac1EndpointSampleRate(cand.epOutAddress, targetRate);
+                } else if (cand.uac1HasSamFreqCtrl && cand.uac1SampleRates.empty()) {
+                    rateOk = setUac1EndpointSampleRate(cand.epOutAddress, targetRate);
+                } else if (!cand.uac1HasSamFreqCtrl && cand.uac1SampleRates.size() > 1) {
+                    // Best-effort for buggy UAC1 firmwares omitting CS_EP bit0 while advertising multiple rates
+                    setUac1EndpointSampleRate(cand.epOutAddress, targetRate);
+                }
                 if (rateOk) {
                     hwLocked = true;
                 } else {
@@ -1134,10 +1273,10 @@ UsbStreamConfigResult UsbIsoEngine::configureStream(uint32_t sampleRateHz, int i
         // Re-apply unmute & volume on all playback FUs after Clock + Alt lock (prevents post-Alt auto-mute)
         unmuteAndInitAllFeatureUnitsLocked(true);
 
-        // Optional implicit feedback IN endpoint activation (only for Async OUT without explicit feedback EP)
+        // Optional implicit feedback IN endpoint activation (strictly guarded against mono/48kHz headphone mics)
         bool implicitOk = false;
         UacInAltSetting chosenInAlt{};
-        int implicitIdx = findImplicitFeedbackInAlt(parsed_, cand);
+        int implicitIdx = findImplicitFeedbackInAlt(parsed_, cand, targetRate, isHighSpeed_);
         if (implicitIdx >= 0) {
             const UacInAltSetting& inCand = parsed_.inAltSettings[static_cast<size_t>(implicitIdx)];
             if (detachAndClaimInterface(inCand.interfaceNum) &&
@@ -1169,8 +1308,10 @@ UsbStreamConfigResult UsbIsoEngine::configureStream(uint32_t sampleRateHz, int i
             ringBuffer_.allocate(targetRingBytes);
             packScratch_.reserve(16384);
 
+            streamEpoch_.fetch_add(1, std::memory_order_acq_rel);
             framesSubmitted_.store(0, std::memory_order_release);
             framesCompleted_.store(0, std::memory_order_release);
+            framesInFlight_.store(0, std::memory_order_release);
             underrunCount_.store(0, std::memory_order_release);
             urbSubmitted_.store(0, std::memory_order_release);
             urbCompletedOk_.store(0, std::memory_order_release);
@@ -1181,6 +1322,7 @@ UsbStreamConfigResult UsbIsoEngine::configureStream(uint32_t sampleRateHz, int i
             fadeOutRemainingFrames_.store(0, std::memory_order_release);
             fadeOutTotalFrames_.store(0, std::memory_order_release);
             asyncFeedbackActive_.store(false, std::memory_order_release);
+            flushTargetWritePos_.store(0, std::memory_order_release);
             flushPending_.store(false, std::memory_order_release);
             isPlaying_.store(false, std::memory_order_release);
             streamConfigured_.store(true, std::memory_order_release);
@@ -1290,17 +1432,33 @@ int UsbIsoEngine::pauseStream() {
 
 int UsbIsoEngine::flushStream() {
     isPlaying_.store(false, std::memory_order_release);
-    flushPending_.store(true, std::memory_order_release);
-    for (int i = 0; i < 25 && flushPending_.load(std::memory_order_acquire); ++i) {
+    // Bump stream epoch FIRST so any old in-flight URBs reaping during/after flush
+    // can never contaminate the new epoch's framesCompleted_ or framesInFlight_.
+    streamEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    framesSubmitted_.store(0, std::memory_order_release);
+    framesCompleted_.store(0, std::memory_order_release);
+    framesInFlight_.store(0, std::memory_order_release);
+
+    {
+        std::shared_lock<std::shared_mutex> slock(streamBufferMutex_);
+        if (streamConfigured_.load(std::memory_order_acquire)) {
+            uint64_t targetPos = ringBuffer_.currentWritePosition();
+            flushTargetWritePos_.store(targetPos, std::memory_order_release);
+            flushPending_.store(true, std::memory_order_release);
+        }
+    }
+
+    for (int i = 0; i < 30 && flushPending_.load(std::memory_order_acquire); ++i) {
         if (!workerRunning_.load(std::memory_order_acquire)) {
-            ringBuffer_.resetPositions();
+            std::shared_lock<std::shared_mutex> slock(streamBufferMutex_);
+            if (streamConfigured_.load(std::memory_order_acquire)) {
+                ringBuffer_.advanceReadTo(flushTargetWritePos_.load(std::memory_order_acquire));
+            }
             flushPending_.store(false, std::memory_order_release);
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    framesSubmitted_.store(0, std::memory_order_release);
-    framesCompleted_.store(0, std::memory_order_release);
     return 0;
 }
 
@@ -1335,6 +1493,7 @@ int UsbIsoEngine::writePcm(const uint8_t* inputData, size_t inputBytes) {
         return -ENODEV;
     }
     std::shared_lock<std::shared_mutex> slock(streamBufferMutex_);
+    std::lock_guard<std::mutex> prodLock(writeProducerMutex_);
     if (!streamConfigured_.load(std::memory_order_acquire) ||
         !inputData || inputBytes == 0 || activeInputFrameBytes_ == 0 || activeDacFrameBytes_ == 0) {
         return 0;
@@ -1352,12 +1511,15 @@ int UsbIsoEngine::writePcm(const uint8_t* inputData, size_t inputBytes) {
     const size_t framesToPack = std::min(inputFrames, maxFramesBySpace);
     const size_t outBytes = framesToPack * activeDacFrameBytes_;
     const float swGain = softwareVolumeGain_.load(std::memory_order_relaxed);
-    const bool applySwGain = (swGain < 0.9999f);
+    const float envGain = playerEnvelopeGain_.load(std::memory_order_relaxed);
+    const double combinedGainD = static_cast<double>(std::max(0.0f, std::min(swGain, 1.0f))) *
+                                 static_cast<double>(std::max(0.0f, std::min(envGain, 1.0f)));
+    const bool applyGain = (combinedGainD < 0.9999);
     const bool hasSignal = sampleBufferHasNonZeroBytes(inputData, framesToPack * activeInputFrameBytes_);
 
     // Fast path: 1:1 raw copy when input wire layout matches DAC wire layout identically AND bit-perfect unity gain
     const bool isExactByteMatch =
-        !applySwGain &&
+        !applyGain &&
         (activeInputChannels_ == static_cast<int>(activeAlt_.channels)) &&
         ((activeInputEncoding_ == kEncPcm16 && activeAlt_.subslotSize == 2 && activeAlt_.bitResolution == 16) ||
          (activeInputEncoding_ == kEncPcm24 && activeAlt_.subslotSize == 3 && activeAlt_.bitResolution == 24) ||
@@ -1381,7 +1543,7 @@ int UsbIsoEngine::writePcm(const uint8_t* inputData, size_t inputBytes) {
     const uint8_t dacCh = activeAlt_.channels;
     const uint8_t dacSubslot = activeAlt_.subslotSize;
     const uint8_t dacBits = activeAlt_.bitResolution;
-    const double gainD = static_cast<double>(std::max(0.0f, std::min(swGain, 1.0f)));
+    const bool downmixMultiToStereo = (activeInputChannels_ > 2 && dacCh == 2);
 
     uint8_t* dst = packScratch_.data();
     const uint8_t* src = inputData;
@@ -1391,9 +1553,43 @@ int UsbIsoEngine::writePcm(const uint8_t* inputData, size_t inputBytes) {
         int32_t sR = (activeInputChannels_ >= 2)
                          ? readInputSampleAsS32(src + inSampleBytes, activeInputEncoding_, dacBits)
                          : sL;
-        if (applySwGain) {
-            sL = scaleSampleS32(sL, gainD);
-            sR = scaleSampleS32(sR, gainD);
+        if (downmixMultiToStereo) {
+            // Standard ITU-R BS.775 multi-channel -> stereo folddown preserving center vocals & surrounds
+            double accL = static_cast<double>(sL);
+            double accR = static_cast<double>(sR);
+            constexpr double kCenterMix = 0.70710678;
+            constexpr double kSurroundMix = 0.5;
+            if (activeInputChannels_ >= 3) {
+                double c = static_cast<double>(readInputSampleAsS32(src + 2 * inSampleBytes, activeInputEncoding_, dacBits));
+                accL += c * kCenterMix;
+                accR += c * kCenterMix;
+            }
+            if (activeInputChannels_ >= 6) {
+                // 5.1 layout: FL(0), FR(1), FC(2), LFE(3), SL(4), SR(5)
+                double sl = static_cast<double>(readInputSampleAsS32(src + 4 * inSampleBytes, activeInputEncoding_, dacBits));
+                double sr = static_cast<double>(readInputSampleAsS32(src + 5 * inSampleBytes, activeInputEncoding_, dacBits));
+                accL += sl * kSurroundMix;
+                accR += sr * kSurroundMix;
+                if (activeInputChannels_ >= 8) {
+                    double bl = static_cast<double>(readInputSampleAsS32(src + 6 * inSampleBytes, activeInputEncoding_, dacBits));
+                    double br = static_cast<double>(readInputSampleAsS32(src + 7 * inSampleBytes, activeInputEncoding_, dacBits));
+                    accL += bl * kSurroundMix;
+                    accR += br * kSurroundMix;
+                }
+            } else if (activeInputChannels_ >= 5) {
+                double sl = static_cast<double>(readInputSampleAsS32(src + 3 * inSampleBytes, activeInputEncoding_, dacBits));
+                double sr = static_cast<double>(readInputSampleAsS32(src + 4 * inSampleBytes, activeInputEncoding_, dacBits));
+                accL += sl * kSurroundMix;
+                accR += sr * kSurroundMix;
+            }
+            // Headroom scaling (~-3 dB) to prevent clipping when summing coherent channels
+            constexpr double kDownmixHeadroom = 0.65;
+            sL = clampDoubleToS32(accL * kDownmixHeadroom);
+            sR = clampDoubleToS32(accR * kDownmixHeadroom);
+        }
+        if (applyGain) {
+            sL = scaleSampleS32(sL, combinedGainD);
+            sR = scaleSampleS32(sR, combinedGainD);
         }
         for (uint8_t c = 0; c < dacCh; ++c) {
             int32_t sample = 0;
@@ -1403,8 +1599,8 @@ int UsbIsoEngine::writePcm(const uint8_t* inputData, size_t inputBytes) {
                 sample = sR;
             } else if (c < activeInputChannels_) {
                 sample = readInputSampleAsS32(src + c * inSampleBytes, activeInputEncoding_, dacBits);
-                if (applySwGain) {
-                    sample = scaleSampleS32(sample, gainD);
+                if (applyGain) {
+                    sample = scaleSampleS32(sample, combinedGainD);
                 }
             }
             writeSampleToDac(dst, sample, dacSubslot);
@@ -1437,6 +1633,7 @@ UsbStreamStats UsbIsoEngine::getStats() const {
     s.urbFailed = urbFailed_.load(std::memory_order_acquire);
     s.lastUrbErrno = lastUrbErrno_.load(std::memory_order_acquire);
     s.nonZeroPcmFrames = nonZeroPcmFrames_.load(std::memory_order_acquire);
+    s.framesInFlight = framesInFlight_.load(std::memory_order_acquire);
     return s;
 }
 
@@ -1453,22 +1650,23 @@ std::string UsbIsoEngine::getDiagnosticsString() const {
     const int n = std::snprintf(
         out,
         sizeof(out),
-        "VID:PID=%04X:%04X | UAC%d | Bus=%s | ctlDelay=%dms\n"
+        "VID:PID=%04X:%04X | UAC%d cfg=%d | Bus=%s | ctlDelay=%dms\n"
         "Clock: src=%d sel=%d(pin %d) writable=%d valid=%d readback=%dHz%s\n"
         "Stream: cfg=%d playing=%d rate=%dHz alt=%d:%d %db/%dB ch=%d epOut=0x%x maxPkt=%u bInt=%d sync=%d\n"
         "Feedback: epFb=0x%x implicit=%d active=%d fbOk=%" PRIu64 "\n"
-        "FeatureUnits(%zu): primary=%d mode=%s cur=%d/256dB rb=%s swGain=%.2f\n"
+        "FeatureUnits(%zu): primary=%d mode=%s cur=%d/256dB rb=%s swGain=%.2f envGain=%.2f\n"
         "URB(%ux%u): sub=%" PRIu64 " ok=%" PRIu64 " fail=%" PRIu64 " lastUrbErr=%d underrun=%" PRIu64 "\n"
-        "PCM: nonZero=%" PRIu64 " sub=%" PRIu64 " done=%" PRIu64 " ringB=%" PRIu64 " fault=%d lastErr=%d",
+        "PCM: nonZero=%" PRIu64 " sub=%" PRIu64 " done=%" PRIu64 " inFlight=%" PRIu64 " ringB=%" PRIu64 " fault=%d lastErr=%d",
         vendorId_,
         productId_,
         parsed_.uacVersion,
+        static_cast<int>(parsed_.configValue),
         isHighSpeed_ ? "HS" : "FS",
         ctlMsgDelayMs_,
-        static_cast<int>(parsed_.clockSourceId),
-        static_cast<int>(parsed_.clockSelectorId),
-        static_cast<int>(parsed_.clockSelectorPin),
-        parsed_.clockFreqWritable ? 1 : 0,
+        static_cast<int>(activeAlt_.clockSourceId != 0 ? activeAlt_.clockSourceId : parsed_.clockSourceId),
+        static_cast<int>(activeAlt_.clockSourceId != 0 ? activeAlt_.clockSelectorId : parsed_.clockSelectorId),
+        static_cast<int>(activeAlt_.clockSourceId != 0 ? activeAlt_.clockSelectorPin : parsed_.clockSelectorPin),
+        (activeAlt_.clockSourceId != 0 ? activeAlt_.clockFreqWritable : parsed_.clockFreqWritable) ? 1 : 0,
         clockValidState_,
         clockReadbackHz_,
         configuredViaAltFirst_ ? " [AltFirst]" : "",
@@ -1494,6 +1692,7 @@ std::string UsbIsoEngine::getDiagnosticsString() const {
         caps_.volumeRange.curUnit256Db,
         rbBuf,
         static_cast<double>(softwareVolumeGain_.load(std::memory_order_relaxed)),
+        static_cast<double>(playerEnvelopeGain_.load(std::memory_order_relaxed)),
         static_cast<unsigned int>(activeUrbConfig_.numOutUrbs),
         static_cast<unsigned int>(activeUrbConfig_.packetsPerUrb),
         s.urbSubmitted,
@@ -1504,6 +1703,7 @@ std::string UsbIsoEngine::getDiagnosticsString() const {
         s.nonZeroPcmFrames,
         s.framesSubmitted,
         s.framesCompleted,
+        s.framesInFlight,
         s.ringBufferedBytes,
         s.deviceFaulted ? 1 : 0,
         s.lastErrorCode
@@ -1526,6 +1726,11 @@ int UsbIsoEngine::setHardwareMute(bool muted) {
 void UsbIsoEngine::setSoftwareGain(float linearGain) {
     float safe = std::isfinite(linearGain) ? std::max(0.0f, std::min(linearGain, 1.0f)) : 1.0f;
     softwareVolumeGain_.store(safe, std::memory_order_release);
+}
+
+void UsbIsoEngine::setPlayerVolume(float linearGain) {
+    float safe = std::isfinite(linearGain) ? std::max(0.0f, std::min(linearGain, 1.0f)) : 1.0f;
+    playerEnvelopeGain_.store(safe, std::memory_order_release);
 }
 
 void UsbIsoEngine::stopWorkerThreadLocked() {
@@ -1558,14 +1763,22 @@ void UsbIsoEngine::isoWorkerLoop() {
     // Elevate native audio I/O thread priority to real-time audio tier
     setpriority(PRIO_PROCESS, 0, -16);
 
-    const uint32_t intervalsPerSec = computeIntervalsPerSec(activeAlt_.epOutInterval, isHighSpeed_);
+    const uint32_t intervalsPerSec = std::max<uint32_t>(
+        computeIntervalsPerSec(activeAlt_.epOutInterval, isHighSpeed_), 1u
+    );
+    // Rounded Q16.16 nominal rate for async feedback validation
     const uint32_t nominalFp = static_cast<uint32_t>(
-        (static_cast<uint64_t>(activeSampleRateHz_) << 16) / std::max<uint32_t>(intervalsPerSec, 1u)
+        ((static_cast<uint64_t>(activeSampleRateHz_) << 16) + (intervalsPerSec / 2u)) / intervalsPerSec
     );
     const uint32_t minFp = static_cast<uint32_t>((static_cast<uint64_t>(nominalFp) * 98u) / 100u);
     const uint32_t maxFp = static_cast<uint32_t>((static_cast<uint64_t>(nominalFp) * 102u) / 100u);
     uint32_t currentFp = nominalFp;
     uint32_t fracAccum = 0;
+    // Exact 0-ppm Bresenham divider used when no async feedback has locked yet
+    bool feedbackLocked = false;
+    uint32_t bresenhamRem = 0;
+    const uint32_t bresenhamBase = activeSampleRateHz_ / intervalsPerSec;
+    const uint32_t bresenhamStep = activeSampleRateHz_ % intervalsPerSec;
 
     const int numOutUrbs = std::max(4, activeUrbConfig_.numOutUrbs);
     const int packetsPerUrb = std::max(2, activeUrbConfig_.packetsPerUrb);
@@ -1598,15 +1811,21 @@ void UsbIsoEngine::isoWorkerLoop() {
     const uint32_t implicitInFrameBytes = useImplicitFb
         ? std::max<uint32_t>(1u, static_cast<uint32_t>(activeImplicitFbAlt_.channels) * activeImplicitFbAlt_.subslotSize)
         : 1u;
+    // Coalesce high-frequency explicit feedback packets (HS bInterval 1..3 -> 125us..500us) into ~1ms URB cadence
+    // to prevent 8000 irq/sec wakeups on mobile CPUs; FS / bInterval>=4 stays at 1 packet per URB.
+    const int explicitFbPacketsPerUrb = (useExplicitFb && isHighSpeed_ && activeAlt_.epFeedbackInterval < 4)
+        ? std::min(8, 1 << (4 - std::max<int>(1, activeAlt_.epFeedbackInterval)))
+        : 1;
     const int implicitPacketsPerUrb = 4;
 
     std::vector<IsoUrbSlot> fbSlots;
     if (useExplicitFb) {
         fbSlots.resize(kNumFbUrbs);
+        const size_t fbBufBytes = static_cast<size_t>(explicitFbPacketsPerUrb) * activeAlt_.epFeedbackMaxPacket;
         for (int i = 0; i < kNumFbUrbs; ++i) {
-            fbSlots[static_cast<size_t>(i)].urb = allocIsoUrb(1);
-            fbSlots[static_cast<size_t>(i)].dataBuf = static_cast<uint8_t*>(std::calloc(1, activeAlt_.epFeedbackMaxPacket));
-            fbSlots[static_cast<size_t>(i)].bufCapacity = activeAlt_.epFeedbackMaxPacket;
+            fbSlots[static_cast<size_t>(i)].urb = allocIsoUrb(explicitFbPacketsPerUrb);
+            fbSlots[static_cast<size_t>(i)].dataBuf = static_cast<uint8_t*>(std::calloc(1, fbBufBytes));
+            fbSlots[static_cast<size_t>(i)].bufCapacity = fbBufBytes;
             fbSlots[static_cast<size_t>(i)].isFeedback = true;
             fbSlots[static_cast<size_t>(i)].isImplicitFeedback = false;
         }
@@ -1625,8 +1844,16 @@ void UsbIsoEngine::isoWorkerLoop() {
     int inFlightOutCount = 0;
     int firstSubmitErr = 0;
 
+    auto consumePendingFlush = [&]() {
+        if (flushPending_.exchange(false, std::memory_order_acq_rel)) {
+            ringBuffer_.advanceReadTo(flushTargetWritePos_.load(std::memory_order_acquire));
+        }
+    };
+
     auto submitOutSlot = [&](IsoUrbSlot& slot) -> bool {
         if (!slot.urb || !slot.dataBuf) return false;
+        consumePendingFlush();
+
         usbdevfs_urb* u = slot.urb;
         std::memset(u, 0, sizeof(usbdevfs_urb));
         u->type = USBDEVFS_URB_TYPE_ISO;
@@ -1637,13 +1864,24 @@ void UsbIsoEngine::isoWorkerLoop() {
         u->usercontext = &slot;
 
         const bool playing = isPlaying_.load(std::memory_order_acquire);
+        const uint64_t curEpoch = streamEpoch_.load(std::memory_order_acquire);
         uint32_t totalBytes = 0;
         uint32_t realAudioFrames = 0;
 
         for (int p = 0; p < packetsPerUrb; ++p) {
-            fracAccum += currentFp;
-            uint32_t frames = fracAccum >> 16;
-            fracAccum &= 0xFFFFu;
+            uint32_t frames = 0;
+            if (feedbackLocked) {
+                fracAccum += currentFp;
+                frames = fracAccum >> 16;
+                fracAccum &= 0xFFFFu;
+            } else {
+                frames = bresenhamBase;
+                bresenhamRem += bresenhamStep;
+                if (bresenhamRem >= intervalsPerSec) {
+                    bresenhamRem -= intervalsPerSec;
+                    ++frames;
+                }
+            }
             if (frames > maxFramesPerPkt) frames = maxFramesPerPkt;
             uint32_t pktBytes = frames * activeDacFrameBytes_;
 
@@ -1658,29 +1896,36 @@ void UsbIsoEngine::isoWorkerLoop() {
                 }
                 realAudioFrames += static_cast<uint32_t>(got / activeDacFrameBytes_);
 
-                // Optional smooth 15ms fade-out during stream teardown
+                // Optional smooth 15ms fade-out during stream teardown (double precision prevents INT32_MAX float overflow pop)
                 uint32_t fadeRem = fadeOutRemainingFrames_.load(std::memory_order_acquire);
                 if (fadeRem > 0 && got > 0) {
                     uint32_t fadeTot = std::max<uint32_t>(1u, fadeOutTotalFrames_.load(std::memory_order_relaxed));
                     uint32_t gotFrames = static_cast<uint32_t>(got / activeDacFrameBytes_);
                     for (uint32_t f = 0; f < gotFrames; ++f) {
-                        float g = (fadeRem > 0) ? (static_cast<float>(fadeRem) / static_cast<float>(fadeTot)) : 0.0f;
+                        double g = (fadeRem > 0) ? (static_cast<double>(fadeRem) / static_cast<double>(fadeTot)) : 0.0;
                         if (fadeRem > 0) --fadeRem;
                         uint8_t* framePtr = pktDst + f * activeDacFrameBytes_;
                         for (uint8_t c = 0; c < activeAlt_.channels; ++c) {
                             uint8_t* sp = framePtr + c * activeAlt_.subslotSize;
                             if (activeAlt_.subslotSize == 4) {
                                 int32_t v = static_cast<int32_t>(readLe32(sp));
-                                writeLe32(sp, static_cast<uint32_t>(static_cast<int32_t>(v * g)));
+                                writeLe32(sp, static_cast<uint32_t>(scaleSampleS32(v, g)));
                             } else if (activeAlt_.subslotSize == 3) {
                                 int32_t v = static_cast<int32_t>(sp[0]) |
                                             (static_cast<int32_t>(sp[1]) << 8) |
                                             (static_cast<int32_t>(static_cast<int8_t>(sp[2])) << 16);
-                                int32_t scaled = static_cast<int32_t>(v * g);
-                                writeLe24(sp, static_cast<uint32_t>(scaled));
+                                double scaledD = static_cast<double>(v) * g;
+                                int64_t q = std::llround(scaledD);
+                                if (q < -8388608) q = -8388608;
+                                if (q > 8388607) q = 8388607;
+                                writeLe24(sp, static_cast<uint32_t>(static_cast<int32_t>(q)));
                             } else {
                                 int16_t v = readLe16Signed(sp);
-                                writeLe16(sp, static_cast<uint16_t>(static_cast<int16_t>(v * g)));
+                                double scaledD = static_cast<double>(v) * g;
+                                int64_t q = std::llround(scaledD);
+                                if (q < -32768) q = -32768;
+                                if (q > 32767) q = 32767;
+                                writeLe16(sp, static_cast<uint16_t>(static_cast<int16_t>(q)));
                             }
                         }
                     }
@@ -1698,6 +1943,7 @@ void UsbIsoEngine::isoWorkerLoop() {
 
         u->buffer_length = static_cast<int>(totalBytes);
         slot.audioFrames = realAudioFrames;
+        slot.epoch = curEpoch;
 
         int ret = ioctl(fd_, USBDEVFS_SUBMITURB, u);
         if (ret < 0) {
@@ -1706,13 +1952,16 @@ void UsbIsoEngine::isoWorkerLoop() {
             lastErrorCode_.store(err, std::memory_order_release);
             lastUrbErrno_.store(err, std::memory_order_release);
             urbFailed_.fetch_add(1, std::memory_order_relaxed);
-            if (isFatalUsbErrno(err)) {
+            if (isFatalIsoSubmitErrno(err)) {
                 deviceFaulted_.store(true, std::memory_order_release);
             }
             return false;
         }
         slot.inFlight = true;
         ++inFlightOutCount;
+        if (realAudioFrames > 0 && curEpoch == streamEpoch_.load(std::memory_order_acquire)) {
+            framesInFlight_.fetch_add(realAudioFrames, std::memory_order_release);
+        }
         urbSubmitted_.fetch_add(1, std::memory_order_relaxed);
         return true;
     };
@@ -1728,11 +1977,13 @@ void UsbIsoEngine::isoWorkerLoop() {
 
         if (!slot.isImplicitFeedback) {
             u->endpoint = activeAlt_.epFeedbackAddress;
-            u->buffer_length = static_cast<int>(activeAlt_.epFeedbackMaxPacket);
-            u->number_of_packets = 1;
-            u->iso_frame_desc[0].length = activeAlt_.epFeedbackMaxPacket;
-            u->iso_frame_desc[0].actual_length = 0;
-            u->iso_frame_desc[0].status = 0;
+            u->buffer_length = static_cast<int>(slot.bufCapacity);
+            u->number_of_packets = explicitFbPacketsPerUrb;
+            for (int p = 0; p < explicitFbPacketsPerUrb; ++p) {
+                u->iso_frame_desc[p].length = activeAlt_.epFeedbackMaxPacket;
+                u->iso_frame_desc[p].actual_length = 0;
+                u->iso_frame_desc[p].status = 0;
+            }
         } else {
             u->endpoint = activeImplicitFbAlt_.epInAddress;
             u->buffer_length = static_cast<int>(slot.bufCapacity);
@@ -1769,43 +2020,59 @@ void UsbIsoEngine::isoWorkerLoop() {
             uint32_t inIntervals = computeIntervalsPerSec(activeImplicitFbAlt_.epInInterval, isHighSpeed_);
             // Convert IN frames/inInterval -> OUT 16.16 frames/outInterval
             uint64_t candidateFp64 = ((totalFrames << 16) * inIntervals) /
-                                     (static_cast<uint64_t>(validPkts) * std::max<uint32_t>(intervalsPerSec, 1u));
+                                     (static_cast<uint64_t>(validPkts) * intervalsPerSec);
             if (candidateFp64 >= minFp && candidateFp64 <= maxFp) {
                 currentFp = static_cast<uint32_t>((static_cast<uint64_t>(currentFp) * 7u + candidateFp64) / 8u);
+                feedbackLocked = true;
                 asyncFeedbackActive_.store(true, std::memory_order_release);
                 fbPacketsOk_.fetch_add(1, std::memory_order_relaxed);
             }
             return;
         }
 
-        const auto& desc = slot.urb->iso_frame_desc[0];
-        if (desc.status != 0 || desc.actual_length < 3) return;
+        const uint32_t intervalMul = 1u << std::min<uint32_t>(
+            (activeAlt_.epOutInterval > 0 ? activeAlt_.epOutInterval - 1u : 0u), 6u
+        );
+        const uint32_t pktStride = activeAlt_.epFeedbackMaxPacket;
+        for (int p = 0; p < slot.urb->number_of_packets; ++p) {
+            const auto& desc = slot.urb->iso_frame_desc[p];
+            if (desc.status != 0 || desc.actual_length < 3) continue;
+            const uint8_t* pktPtr = slot.dataBuf + static_cast<size_t>(p) * pktStride;
+            uint32_t candidateFp = 0;
 
-        uint32_t candidateFp = 0;
-        if (isHighSpeed_ && desc.actual_length >= 4) {
-            uint32_t raw1616 = readLe32(slot.dataBuf);
-            uint32_t intervalMul = 1u << std::min<uint32_t>(
-                (activeAlt_.epOutInterval > 0 ? activeAlt_.epOutInterval - 1u : 0u), 6u
-            );
-            uint64_t scaled = static_cast<uint64_t>(raw1616) * intervalMul;
-            if (scaled >= minFp && scaled <= maxFp) {
-                candidateFp = static_cast<uint32_t>(scaled);
-            } else if (raw1616 >= minFp && raw1616 <= maxFp) {
-                candidateFp = raw1616;
+            if (isHighSpeed_ && desc.actual_length >= 4) {
+                uint32_t raw1616 = readLe32(pktPtr);
+                // 1. Standard USB 2.0 5.12.4.2 HS 16.16 (samples per 125us microframe) * intervalMul
+                uint64_t perInterval = static_cast<uint64_t>(raw1616) * intervalMul;
+                // 2. Some non-compliant HS bridges report samples per 1ms frame in 16.16 (8x microframe)
+                uint64_t fromPerMsFrame = (static_cast<uint64_t>(raw1616) * intervalMul) >> 3;
+                if (perInterval >= minFp && perInterval <= maxFp) {
+                    candidateFp = static_cast<uint32_t>(perInterval);
+                } else if (raw1616 >= minFp && raw1616 <= maxFp) {
+                    candidateFp = raw1616;
+                } else if (fromPerMsFrame >= minFp && fromPerMsFrame <= maxFp) {
+                    candidateFp = static_cast<uint32_t>(fromPerMsFrame);
+                }
+            } else {
+                // 3-byte 10.14 format (samples per 1ms frame) -> Q16.16 scaled to OUT endpoint interval
+                uint32_t raw1014 = readLe24(pktPtr);
+                uint64_t as1616PerMs = static_cast<uint64_t>(raw1014) << 2;
+                uint64_t scaled = isHighSpeed_
+                    ? ((as1616PerMs * intervalMul) >> 3)
+                    : (as1616PerMs * intervalMul);
+                if (scaled >= minFp && scaled <= maxFp) {
+                    candidateFp = static_cast<uint32_t>(scaled);
+                } else if (as1616PerMs >= minFp && as1616PerMs <= maxFp) {
+                    candidateFp = static_cast<uint32_t>(as1616PerMs);
+                }
             }
-        } else {
-            // Full-Speed 10.14 format -> shift left 2 to 16.16
-            uint32_t raw1014 = readLe24(slot.dataBuf);
-            uint32_t as1616 = raw1014 << 2;
-            if (as1616 >= minFp && as1616 <= maxFp) {
-                candidateFp = as1616;
-            }
-        }
 
-        if (candidateFp >= minFp && candidateFp <= maxFp) {
-            currentFp = static_cast<uint32_t>((static_cast<uint64_t>(currentFp) * 7u + candidateFp) / 8u);
-            asyncFeedbackActive_.store(true, std::memory_order_release);
-            fbPacketsOk_.fetch_add(1, std::memory_order_relaxed);
+            if (candidateFp >= minFp && candidateFp <= maxFp) {
+                currentFp = static_cast<uint32_t>((static_cast<uint64_t>(currentFp) * 7u + candidateFp) / 8u);
+                feedbackLocked = true;
+                asyncFeedbackActive_.store(true, std::memory_order_release);
+                fbPacketsOk_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     };
 
@@ -1830,7 +2097,8 @@ void UsbIsoEngine::isoWorkerLoop() {
     }
     startCv_.notify_all();
 
-    int consecutiveNonFatalErrors = 0;
+    int consecutiveSubmitErrors = 0;
+    int consecutiveAllFailedUrbs = 0;
 
     while (!stopRequested_.load(std::memory_order_acquire) &&
            !deviceFaulted_.load(std::memory_order_acquire)) {
@@ -1843,19 +2111,17 @@ void UsbIsoEngine::isoWorkerLoop() {
             break;
         }
 
-        if (flushPending_.exchange(false, std::memory_order_acq_rel)) {
-            ringBuffer_.resetPositions();
-        }
+        consumePendingFlush();
 
         pollfd pfd{};
         pfd.fd = fd_;
         pfd.events = POLLOUT;
         pfd.revents = 0;
 
-        int pr = poll(&pfd, 1, 20);
+        int pr = poll(&pfd, 1, 15);
         if (pr < 0) {
             if (errno == EINTR) continue;
-            if (isFatalUsbErrno(errno)) {
+            if (isDisconnectUsbErrno(errno)) {
                 lastErrorCode_.store(errno, std::memory_order_release);
                 deviceFaulted_.store(true, std::memory_order_release);
                 break;
@@ -1868,6 +2134,7 @@ void UsbIsoEngine::isoWorkerLoop() {
             break;
         }
         if (pr == 0) {
+            consumePendingFlush();
             continue;
         }
 
@@ -1881,7 +2148,7 @@ void UsbIsoEngine::isoWorkerLoop() {
                     break;
                 }
                 lastErrorCode_.store(err, std::memory_order_release);
-                if (isFatalUsbErrno(err)) {
+                if (isDisconnectUsbErrno(err)) {
                     deviceFaulted_.store(true, std::memory_order_release);
                 }
                 break;
@@ -1894,6 +2161,18 @@ void UsbIsoEngine::isoWorkerLoop() {
                 --inFlightOutCount;
             }
             slot->inFlight = false;
+
+            const bool sameEpoch = (slot->epoch == streamEpoch_.load(std::memory_order_acquire));
+            if (!slot->isFeedback && slot->audioFrames > 0 && sameEpoch) {
+                uint64_t prevInFlight = framesInFlight_.load(std::memory_order_acquire);
+                while (prevInFlight > 0) {
+                    uint64_t nextInFlight = (prevInFlight > slot->audioFrames) ? (prevInFlight - slot->audioFrames) : 0u;
+                    if (framesInFlight_.compare_exchange_weak(
+                            prevInFlight, nextInFlight, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                        break;
+                    }
+                }
+            }
 
             if (reaped->status == -ENODEV || reaped->status == -ESHUTDOWN || reaped->status == -ENOENT) {
                 if (!stopRequested_.load(std::memory_order_acquire)) {
@@ -1927,33 +2206,42 @@ void UsbIsoEngine::isoWorkerLoop() {
                 if (reaped->status < 0 && pktLastErr == 0) {
                     pktLastErr = -reaped->status;
                 }
-                if (pktOk > 0 || reaped->status == 0) {
+                if (pktOk > 0 || (pktErr == 0 && reaped->status == 0)) {
+                    consecutiveAllFailedUrbs = 0;
                     urbCompletedOk_.fetch_add(1, std::memory_order_relaxed);
-                    if (slot->audioFrames > 0) {
+                    if (slot->audioFrames > 0 && sameEpoch) {
                         framesCompleted_.fetch_add(slot->audioFrames, std::memory_order_release);
                     }
-                } else if (pktErr > 0) {
+                } else if (pktErr > 0 || reaped->status < 0) {
                     urbFailed_.fetch_add(1, std::memory_order_relaxed);
                     lastUrbErrno_.store(pktLastErr, std::memory_order_release);
+                    ++consecutiveAllFailedUrbs;
+                    if (consecutiveAllFailedUrbs >= 32) {
+                        LOGE("32 consecutive ISO OUT URBs failed 100%% (lastUrbErr=%d); faulting stream for safe fallback", pktLastErr);
+                        lastErrorCode_.store(pktLastErr != 0 ? pktLastErr : EIO, std::memory_order_release);
+                        deviceFaulted_.store(true, std::memory_order_release);
+                        break;
+                    }
                 }
 
                 if (!stopRequested_.load(std::memory_order_acquire) &&
                     !deviceFaulted_.load(std::memory_order_acquire)) {
                     if (!submitOutSlot(*slot)) {
-                        ++consecutiveNonFatalErrors;
-                        if (consecutiveNonFatalErrors >= 8 || inFlightOutCount <= 0) {
+                        ++consecutiveSubmitErrors;
+                        if (consecutiveSubmitErrors >= 8 || inFlightOutCount <= 0) {
                             deviceFaulted_.store(true, std::memory_order_release);
                             break;
                         }
                     } else {
-                        consecutiveNonFatalErrors = 0;
+                        consecutiveSubmitErrors = 0;
                     }
                 }
             }
         }
     }
 
-    // Abort and reap all remaining in-flight URBs before freeing buffers (zero kernel UAF / hang)
+    // Abort and reap ALL remaining in-flight URBs via poll() (up to 300ms) before freeing buffers
+    // so the kernel never writes completion status or DMA data into freed user-space memory (zero UAF).
     auto discardPool = [&](std::vector<IsoUrbSlot>& pool) {
         for (auto& slot : pool) {
             if (slot.inFlight && slot.urb && fd_ >= 0) {
@@ -1964,35 +2252,53 @@ void UsbIsoEngine::isoWorkerLoop() {
     discardPool(outSlots);
     discardPool(fbSlots);
 
-    if (fd_ >= 0) {
-        for (int tries = 0; tries < 24; ++tries) {
-            bool anyLeft = false;
-            for (const auto& s : outSlots) if (s.inFlight) anyLeft = true;
-            for (const auto& s : fbSlots) if (s.inFlight) anyLeft = true;
-            if (!anyLeft) break;
+    auto hasInFlight = [&]() -> bool {
+        for (const auto& s : outSlots) if (s.inFlight) return true;
+        for (const auto& s : fbSlots) if (s.inFlight) return true;
+        return false;
+    };
 
+    if (fd_ >= 0) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        while (hasInFlight() && std::chrono::steady_clock::now() < deadline) {
             usbdevfs_urb* reaped = nullptr;
             int r = ioctl(fd_, USBDEVFS_REAPURBNDELAY, &reaped);
-            if (r == 0 && reaped && reaped->usercontext) {
-                static_cast<IsoUrbSlot*>(reaped->usercontext)->inFlight = false;
+            if (r == 0 && reaped) {
+                if (reaped->usercontext) {
+                    static_cast<IsoUrbSlot*>(reaped->usercontext)->inFlight = false;
+                }
                 continue;
             }
-            if (r < 0 && isFatalUsbErrno(errno)) {
-                break;
+            if (r < 0) {
+                int err = errno;
+                if (isDisconnectUsbErrno(err)) {
+                    break;
+                }
+                if (err != EAGAIN && err != EINTR) {
+                    break;
+                }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            pollfd wpfd{};
+            wpfd.fd = fd_;
+            wpfd.events = POLLOUT;
+            poll(&wpfd, 1, 20);
         }
     }
 
     for (auto& s : outSlots) {
-        std::free(s.urb);
-        std::free(s.dataBuf);
+        if (!s.inFlight || deviceFaulted_.load(std::memory_order_acquire)) {
+            std::free(s.urb);
+            std::free(s.dataBuf);
+        }
     }
     for (auto& s : fbSlots) {
-        std::free(s.urb);
-        std::free(s.dataBuf);
+        if (!s.inFlight || deviceFaulted_.load(std::memory_order_acquire)) {
+            std::free(s.urb);
+            std::free(s.dataBuf);
+        }
     }
 
+    framesInFlight_.store(0, std::memory_order_release);
     workerRunning_.store(false, std::memory_order_release);
 }
 

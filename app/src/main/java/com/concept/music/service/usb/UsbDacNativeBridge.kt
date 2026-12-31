@@ -53,7 +53,8 @@ data class NativeUsbStreamStats(
     val urbCompletedOk: Long = 0L,
     val urbFailed: Long = 0L,
     val lastUrbErrno: Int = 0,
-    val nonZeroPcmFrames: Long = 0L
+    val nonZeroPcmFrames: Long = 0L,
+    val framesInFlight: Long = 0L
 )
 
 /**
@@ -68,7 +69,7 @@ object UsbDacNativeBridge {
     const val ENC_PCM_32 = 3
     const val ENC_PCM_FLOAT = 4
 
-    const val STATS_ARRAY_SIZE = 12
+    const val STATS_ARRAY_SIZE = 13
 
     private val loadLock = Any()
     @Volatile
@@ -233,7 +234,8 @@ object UsbDacNativeBridge {
             urbCompletedOk = arr[8],
             urbFailed = arr[9],
             lastUrbErrno = arr[10].toInt(),
-            nonZeroPcmFrames = arr[11]
+            nonZeroPcmFrames = arr[11],
+            framesInFlight = arr[12]
         )
     }
 
@@ -260,6 +262,15 @@ object UsbDacNativeBridge {
         if (!libraryLoaded || handle <= 0L) return
         try {
             nativeSetSoftwareGain(handle, linearGain.coerceIn(0f, 1f))
+        } catch (_: Throwable) {
+            // Ignore in JVM tests
+        }
+    }
+
+    fun setPlayerVolume(handle: Long, linearGain: Float) {
+        if (!libraryLoaded || handle <= 0L) return
+        try {
+            nativeSetPlayerVolume(handle, linearGain.coerceIn(0f, 1f))
         } catch (_: Throwable) {
             // Ignore in JVM tests
         }
@@ -303,5 +314,6 @@ object UsbDacNativeBridge {
     private external fun nativeSetHardwareVolume(handle: Long, unit256Db: Int): Int
     private external fun nativeSetHardwareMute(handle: Long, muted: Boolean): Int
     private external fun nativeSetSoftwareGain(handle: Long, linearGain: Float)
+    private external fun nativeSetPlayerVolume(handle: Long, linearGain: Float)
     private external fun nativeCloseDevice(handle: Long)
 }

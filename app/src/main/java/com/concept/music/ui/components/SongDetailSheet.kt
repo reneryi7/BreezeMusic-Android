@@ -244,7 +244,8 @@ fun SongDetailSheet(
         isLandscape = isLandscape,
         scrimAlpha = if (isPlayerStyle) (if (isDark) 0.56f else 0.52f) else 0.54f,
         zIndex = 90f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = (if (isLandscape) {
@@ -263,7 +264,8 @@ fun SongDetailSheet(
                     cornerRadius = if (isLandscape) 26.dp else 28.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -293,6 +295,7 @@ fun SongDetailSheet(
                                     .padding(top = 6.dp, bottom = 12.dp)
                                     .width(42.dp)
                                     .height(4.dp)
+                                    .sheetDragHandleExpand()
                                     .clip(CircleShape)
                                     .background(palette.dragHandleColor)
                             )
@@ -303,7 +306,9 @@ fun SongDetailSheet(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .sheetStaggeredSection(order = 0, offsetYDp = 10.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -312,6 +317,7 @@ fun SongDetailSheet(
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
+                                        .sheetHeaderIconBloom(rotateFromDeg = -10f, scaleFrom = 0.78f, offsetYDp = 4.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(palette.headerIconBg),
                                     contentAlignment = Alignment.Center
@@ -356,7 +362,9 @@ fun SongDetailSheet(
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = palette.cardBg,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 1, offsetYDp = 12.dp)
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(
@@ -385,7 +393,9 @@ fun SongDetailSheet(
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = palette.rankingCardBg,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .sheetStaggeredSection(order = 2, offsetYDp = 13.dp)
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -438,7 +448,9 @@ fun SongDetailSheet(
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = palette.cardBg,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 3, offsetYDp = 14.dp)
                     ) {
                         Column(
                             modifier = Modifier

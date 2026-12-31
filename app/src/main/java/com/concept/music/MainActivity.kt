@@ -493,10 +493,12 @@ class MainActivity : ComponentActivity() {
                         val (pct, dbLabel) = result
                         val pctInt = (pct * 100f).toInt().coerceIn(0, 100)
                         val isEn = com.concept.music.util.AppLanguageManager.isEnglishUiNow
+                        val isSoftVol = usbState.isSoftwareVolumeFallback ||
+                            usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL
                         val msg = if (isEn) {
-                            "USB DAC Volume $pctInt% ($dbLabel)"
+                            if (isSoftVol) "USB DAC Volume (Soft) $pctInt% ($dbLabel)" else "USB DAC Volume $pctInt% ($dbLabel)"
                         } else {
-                            "USB DAC 硬件音量 $pctInt% ($dbLabel)"
+                            if (isSoftVol) "USB DAC 高精音量 $pctInt% ($dbLabel)" else "USB DAC 硬件音量 $pctInt% ($dbLabel)"
                         }
                         runCatching {
                             usbHardwareVolumeToast?.cancel()

@@ -244,7 +244,7 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeGetStreamStats(
         return JNI_FALSE;
     }
     UsbStreamStats s = engine->getStats();
-    jlong buf[12] = {
+    jlong buf[13] = {
         static_cast<jlong>(s.framesSubmitted),
         static_cast<jlong>(s.framesCompleted),
         static_cast<jlong>(s.underrunCount),
@@ -256,9 +256,10 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeGetStreamStats(
         static_cast<jlong>(s.urbCompletedOk),
         static_cast<jlong>(s.urbFailed),
         static_cast<jlong>(s.lastUrbErrno),
-        static_cast<jlong>(s.nonZeroPcmFrames)
+        static_cast<jlong>(s.nonZeroPcmFrames),
+        static_cast<jlong>(s.framesInFlight)
     };
-    jsize copyLen = (len >= 12) ? 12 : 7;
+    jsize copyLen = (len >= 13) ? 13 : ((len >= 12) ? 12 : 7);
     env->SetLongArrayRegion(outStats, 0, copyLen, buf);
     return JNI_TRUE;
 }
@@ -307,6 +308,19 @@ Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeSetSoftwareGain(
     auto engine = findEngine(handle);
     if (engine) {
         engine->setSoftwareGain(static_cast<float>(linearGain));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_concept_music_service_usb_UsbDacNativeBridge_nativeSetPlayerVolume(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong handle,
+    jfloat linearGain
+) {
+    auto engine = findEngine(handle);
+    if (engine) {
+        engine->setPlayerVolume(static_cast<float>(linearGain));
     }
 }
 

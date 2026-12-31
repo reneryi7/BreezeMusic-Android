@@ -167,18 +167,8 @@ fun FloatingLyricOverlay(
         durationMs = 480,
         label = "desktopPlayedEndColor"
     )
-    val hudTopColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
-        targetColor = Color(state.effectiveHudTopHex),
-        durationMs = 480,
-        label = "desktopHudTopColor"
-    )
-    val hudBottomColor by com.concept.music.ui.theme.rememberOklabAnimatedColorState(
-        targetColor = Color(state.effectiveHudBottomHex),
-        durationMs = 480,
-        label = "desktopHudBottomColor"
-    )
-    val unplayedColor = Color(state.effectiveUnplayedHex).copy(
-        alpha = state.effectiveUnplayedAlpha
+    val unplayedColor = Color(scheme.unplayedHex).copy(
+        alpha = com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
     )
     val textShadow = remember(scheme, density) {
         with(density) {
@@ -265,8 +255,8 @@ fun FloatingLyricOverlay(
                                     .background(
                                         brush = Brush.verticalGradient(
                                             colors = listOf(
-                                                hudTopColor.copy(alpha = 0.85f * hudAlpha),
-                                                hudBottomColor.copy(alpha = 0.90f * hudAlpha)
+                                                Color(0xFF131D31).copy(alpha = 0.85f * hudAlpha),
+                                                Color(0xFF0A101D).copy(alpha = 0.90f * hudAlpha)
                                             )
                                         ),
                                         shape = panelShape
@@ -582,16 +572,6 @@ private fun DesktopUnifiedAnimatedLyricRow(
                 textAlign = android.graphics.Paint.Align.LEFT
             }
         }
-        val strokePaint = remember {
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
-                style = android.graphics.Paint.Style.STROKE
-                strokeCap = android.graphics.Paint.Cap.ROUND
-                strokeJoin = android.graphics.Paint.Join.ROUND
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                isFakeBoldText = true
-                textAlign = android.graphics.Paint.Align.LEFT
-            }
-        }
         val fontSizePx = with(density) { fontSizeSp * fontScale * density.density }
         val densityVal = density.density
         val measuredRow = remember(row.words, fontSizePx) {
@@ -723,7 +703,6 @@ private fun DesktopUnifiedAnimatedLyricRow(
                             reducedMotion = reducedMotion,
                             rowAlpha = 1f,
                             readabilityShadowColor = shadowBaseRgbInt,
-                            strokePaint = strokePaint,
                             cullOffsetX = baseX,
                             cullViewportWidth = cullW
                         )

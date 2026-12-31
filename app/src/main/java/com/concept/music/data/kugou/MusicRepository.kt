@@ -557,6 +557,7 @@ class MusicApiRepository(
         addHash(song.hashFlac)
         addHash(song.hashHiRes)
         addHash(song.accompanyHash)
+        addHash(song.hashMultitrack)
         if (needles.isEmpty()) return
         // 单遍扫描缓存键，替代原先 7 遍重复遍历
         val iter = playbackResultCache.keys.iterator()

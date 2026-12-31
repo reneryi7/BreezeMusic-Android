@@ -455,6 +455,63 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        /**
+         * 针对酷狗官方多轨 `.mkv` 伴奏（Tier 1 `magic_acappella` / Tier 3 多轨伴奏）强制锁定伴奏音轨（Track 0），
+         * 兼容 `MatroskaExtractor` 将双音轨映射为「2 个单轨 Group」或「1 个双轨 Group」两种形态；
+         * 切回普通单轨曲目时自动清除残留 `C.TRACK_TYPE_AUDIO` 覆写。
+         */
+        @OptIn(UnstableApi::class)
+        internal fun applyMultiTrackAccompanySelectionIfNeeded(
+            exo: ExoPlayer,
+            tracks: androidx.media3.common.Tracks
+        ) {
+            val curItem = exo.currentMediaItem
+            val isMultiTrackAcc = curItem?.mediaMetadata?.extras
+                ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
+            if (!isMultiTrackAcc) {
+                val curOverrides = exo.trackSelectionParameters.overrides
+                if (curOverrides.values.any { it.type == C.TRACK_TYPE_AUDIO }) {
+                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .build()
+                }
+                return
+            }
+            val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+            val totalAudioTracks = audioGroups.sumOf { it.length }
+            if (totalAudioTracks < 2) return
+
+            // 优先匹配标签明确标注伴奏的音轨，否则按酷狗多轨伴奏容器约定锁定第 0 条音轨（Track 0 = 伴奏）
+            var targetGroup: androidx.media3.common.Tracks.Group = audioGroups.first()
+            var targetTrackIdx = 0
+            outer@ for (g in audioGroups) {
+                for (i in 0 until g.length) {
+                    val label = g.getTrackFormat(i).label?.lowercase().orEmpty()
+                    if (label.contains("accompan") || label.contains("inst") || label.contains("伴奏")) {
+                        targetGroup = g
+                        targetTrackIdx = i
+                        break@outer
+                    }
+                }
+            }
+            val selectedCount = audioGroups.sumOf { g ->
+                var c = 0
+                for (i in 0 until g.length) {
+                    if (g.isTrackSelected(i)) c++
+                }
+                c
+            }
+            val alreadySelected = targetGroup.isTrackSelected(targetTrackIdx) && selectedCount == 1
+            if (!alreadySelected) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .addOverride(androidx.media3.common.TrackSelectionOverride(targetGroup.mediaTrackGroup, targetTrackIdx))
+                    .build()
+            }
+        }
+
         internal fun resolveOptimalWakeMode(
             guardianEnabled: Boolean,
             isLocalUri: Boolean,
@@ -1465,35 +1522,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                val curItem = exoPlayer.currentMediaItem
-                val isMultiTrackAcc = curItem?.mediaMetadata?.extras
-                    ?.getBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, false) == true
-                if (!isMultiTrackAcc) {
-                    val curOverrides = exoPlayer.trackSelectionParameters.overrides
-                    if (curOverrides.values.any { it.type == C.TRACK_TYPE_AUDIO }) {
-                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                            .buildUpon()
-                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                            .build()
-                    }
-                    return
-                }
-                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
-                if (audioGroups.size < 2) return
-                // 优先匹配标签明确标注伴奏的音轨，否则按酷狗 magic_acappella 容器约定锁定 Track 0（伴奏轨）
-                val targetGroup = audioGroups.firstOrNull { g ->
-                    val label = g.getTrackFormat(0).label?.lowercase().orEmpty()
-                    label.contains("accompan") || label.contains("inst") || label.contains("伴奏")
-                } ?: audioGroups.first()
-                val alreadySelected = targetGroup.isTrackSelected(0) &&
-                    audioGroups.count { it.isSelected } == 1
-                if (!alreadySelected) {
-                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                        .buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        .addOverride(androidx.media3.common.TrackSelectionOverride(targetGroup.mediaTrackGroup, 0))
-                        .build()
-                }
+                applyMultiTrackAccompanySelectionIfNeeded(exoPlayer.activeExoPlayer, tracks)
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {

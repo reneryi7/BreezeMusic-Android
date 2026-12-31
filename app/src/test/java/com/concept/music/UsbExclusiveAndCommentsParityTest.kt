@@ -750,4 +750,145 @@ class UsbExclusiveAndCommentsParityTest {
         assertTrue("C++ 引擎必须具备首包提交同步握手 startCv_ 与 CLOCK_VALID 探测", isoCpp.contains("startCv_") && isoCpp.contains("CLOCK_VALID"))
         assertTrue("C++ 引擎必须追踪 nonZeroPcmFrames_ 与退出时对全部接口执行 USBDEVFS_CONNECT", isoCpp.contains("nonZeroPcmFrames_") && isoCpp.contains("USBDEVFS_CONNECT"))
     }
+
+    @Test
+    fun testUsbDeepAuditFixes_MultiConfigFeedbackOrderClockPriorityImplicitGuardAndStateMachine() {
+        // 1. 多 Configuration（Config 1 = UAC1, Config 2 = UAC2）：当指定当前激活 Config=1 时必须严格匹配 Config 1，绝不跨配置错位
+        val rawMultiCfg = java.io.ByteArrayOutputStream().apply {
+            // Config 1: UAC1 intf 0/1
+            write(byteArrayOf(9, 0x02, 0x50, 0x00, 2, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0))
+            write(byteArrayOf(12, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0, 0, 0))
+            write(byteArrayOf(9, 0x24, 0x03, 2, 0x02, 0x03, 0, 1, 0))
+            write(byteArrayOf(9, 0x04, 1, 1, 1, 0x01, 0x02, 0x00, 0))
+            write(byteArrayOf(7, 0x24, 0x01, 1, 1, 0x01, 0x00))
+            write(byteArrayOf(11, 0x24, 0x02, 1, 2, 2, 16, 1, 0x80.toByte(), 0xBB.toByte(), 0x00))
+            write(byteArrayOf(9, 0x05, 0x01, 0x09, 0xC8.toByte(), 0x00, 1, 0, 0))
+            // Config 2: UAC2 intf 0/3 (Feedback EP 故意排在 OUT EP 之前 + Clock Selector Pin1=External, Pin2=Internal Programmable)
+            write(byteArrayOf(9, 0x02, 0x90.toByte(), 0x00, 2, 2, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0))
+            write(byteArrayOf(8, 0x24, 0x0A, 0x10, 0x00, 0x03, 0x00, 0x00)) // CS 0x10 External Writable
+            write(byteArrayOf(8, 0x24, 0x0A, 0x11, 0x03, 0x03, 0x00, 0x00)) // CS 0x11 Internal Programmable Writable
+            write(byteArrayOf(8, 0x24, 0x0B, 0x20, 2, 0x10, 0x11, 0x00))     // Clock Selector 0x20: pin1=0x10(Ext), pin2=0x11(Int)
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x20, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
+            write(byteArrayOf(12, 0x24, 0x03, 2, 0x02, 0x03, 0, 1, 0x20, 0, 0, 0))
+            write(byteArrayOf(9, 0x04, 3, 1, 2, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 4, 24))
+            // Feedback IN EP 0x83 (无 usageType 标志且排在 OUT EP 之前！)
+            write(byteArrayOf(7, 0x05, 0x83.toByte(), 0x01, 0x04, 0x00, 4))
+            // Data OUT EP 0x03 + SuperSpeed Companion (0x30) wBytesPerInterval=1024
+            write(byteArrayOf(7, 0x05, 0x03, 0x05, 0x00, 0x02, 1))
+            write(byteArrayOf(6, 0x30, 0x01, 0x00, 0x00, 0x04))
+        }.toByteArray()
+
+        val activeCfg1 = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawMultiCfg, preferredConfigValue = 1)
+        assertTrue(activeCfg1.isValid)
+        assertEquals("激活 Config 1 时必须选 UAC1 避免接口号错位", 1, activeCfg1.uacVersion)
+        assertEquals(1, activeCfg1.configValue)
+        assertEquals(1, activeCfg1.outAltSettings.first().interfaceNum)
+
+        val activeCfg2 = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawMultiCfg, preferredConfigValue = 2)
+        assertTrue(activeCfg2.isValid)
+        assertEquals(2, activeCfg2.uacVersion)
+        assertEquals("Clock Selector 必须优先选中内部可编程时钟 0x11 而非悬空的外部时钟 0x10", 0x11, activeCfg2.clockSourceId)
+        assertEquals(2, activeCfg2.clockSelectorPin)
+        val altCfg2 = activeCfg2.outAltSettings.first()
+        assertEquals("Feedback IN 端点排在 OUT 之前时也必须被正确识别配对", 0x83, altCfg2.epFeedbackAddress)
+        assertEquals("SuperSpeed Companion wBytesPerInterval=1024 应正确提升最大包长", 1024, altCfg2.epOutMaxPacket)
+        assertEquals("每 AltSetting 必须记录自身解析的时钟域", 0x11, altCfg2.clockSourceId)
+
+        // 2. 隐式反馈严苛守卫：1ch 48kHz 耳机麦克风绝不可在 192kHz 立体声回放时被误选为隐式反馈端点
+        val rawDongleWithMonoMic = java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(9, 0x02, 0x00, 0x01, 3, 1, 0, 0x80.toByte(), 50))
+            write(byteArrayOf(9, 0x04, 0, 0, 0, 0x01, 0x01, 0x20, 0))
+            write(byteArrayOf(8, 0x24, 0x0A, 0x29, 0x03, 0x07, 0x00, 0x00))
+            write(byteArrayOf(17, 0x24, 0x02, 1, 0x01, 0x01, 0, 0x29, 2, 0x03, 0, 0, 0, 0, 0, 0, 0))
+            write(byteArrayOf(12, 0x24, 0x03, 2, 0x02, 0x03, 0, 1, 0x29, 0, 0, 0))
+            // AS OUT: 2ch 24-bit in 4B, Async, no explicit feedback, maxPkt=512 (HS 192kHz)
+            write(byteArrayOf(9, 0x04, 1, 1, 1, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 2, 0x03, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 4, 24))
+            write(byteArrayOf(7, 0x05, 0x01, 0x05, 0x00, 0x02, 1))
+            // AS IN (消费级单声道麦克风): 1ch 16-bit 48kHz, maxPkt=16
+            write(byteArrayOf(9, 0x04, 2, 1, 1, 0x01, 0x02, 0x20, 0))
+            write(byteArrayOf(16, 0x24, 0x01, 1, 0, 1, 0x01, 0, 0, 0, 1, 0x01, 0, 0, 0, 0))
+            write(byteArrayOf(6, 0x24, 0x02, 1, 2, 16))
+            write(byteArrayOf(7, 0x05, 0x82.toByte(), 0x05, 0x10, 0x00, 1))
+        }.toByteArray()
+        val parsedMicDongle = com.concept.music.service.usb.UacDescriptorModel.parseRawDescriptors(rawDongleWithMonoMic)
+        assertNull(
+            "消费级单声道 48kHz 麦克风绝不可误判为 192kHz 立体声回放的隐式反馈端点",
+            com.concept.music.service.usb.UacDescriptorModel.findImplicitFeedbackInAlt(
+                parsedMicDongle,
+                parsedMicDongle.outAltSettings.first(),
+                sampleRateHz = 192_000,
+                isHighSpeed = true
+            )
+        )
+
+        // 3. 异步反馈端点全格式兼容解析（不规范 HS 按 1ms-frame 16.16 上报 + HS 3-byte 10.14 上报）
+        // 48kHz @ HS bInterval=1 (nominal = 6.0 samples/uframe = 0x00060000):
+        // 若不规范固件误按 1ms 帧上报 48.0 = 0x00300000，应自动 /8 修正回 0x00060000
+        val brokenPerMsHsFb = byteArrayOf(0x00, 0x00, 0x30, 0x00)
+        assertEquals(
+            0x00060000,
+            com.concept.music.service.usb.UacDescriptorModel.parseAsyncFeedbackRateFp(brokenPerMsHsFb, true, 48_000, 1)
+        )
+        // 若 HS 固件误发 3 字节 10.14 (48.0 * 16384 = 786432 = 0x0C0000)，应正确换算为 0x00060000
+        val hs3Byte1014Fb = byteArrayOf(0x00, 0x00, 0x0C)
+        assertEquals(
+            0x00060000,
+            com.concept.music.service.usb.UacDescriptorModel.parseAsyncFeedbackRateFp(hs3Byte1014Fb, true, 48_000, 1)
+        )
+
+        // 4. 故障熔断器隔离校验：-ENOTSUP 仅熔断特定采样率，其他错误熔断设备级避免死循环
+        com.concept.music.service.usb.UsbHostExclusiveSession.resetForTest()
+        try {
+            com.concept.music.service.usb.UsbHostExclusiveSession.recordCircuitBreakerForTest(
+                deviceId = 77,
+                statusCode = -95, // -ENOTSUP
+                sampleRateHz = 44_100
+            )
+            assertFalse("-ENOTSUP 不应拉黑整台设备", com.concept.music.service.usb.UsbHostExclusiveSession.isDeviceCircuitBroken(77))
+            assertTrue("应精确记录不支持 44.1kHz", com.concept.music.service.usb.UsbHostExclusiveSession.isSampleRateKnownUnsupported(77, 44_100))
+            assertFalse("换播 48kHz 时应允许自动恢复硬件独占", com.concept.music.service.usb.UsbHostExclusiveSession.isSampleRateKnownUnsupported(77, 48_000))
+
+            com.concept.music.service.usb.UsbHostExclusiveSession.recordCircuitBreakerForTest(
+                deviceId = 88,
+                statusCode = -28, // -ENOSPC
+                sampleRateHz = 96_000
+            )
+            assertTrue("硬件切流失败必须熔断该设备防止无限抢占死循环", com.concept.music.service.usb.UsbHostExclusiveSession.isDeviceCircuitBroken(88))
+            com.concept.music.service.usb.UsbHostExclusiveSession.clearCircuitBreaker(88)
+            assertFalse("用户手动重试或重插应清除熔断状态", com.concept.music.service.usb.UsbHostExclusiveSession.isDeviceCircuitBroken(88))
+        } finally {
+            com.concept.music.service.usb.UsbHostExclusiveSession.resetForTest()
+        }
+
+        // 5. 关键源码级深度审计护栏：
+        // - UsbHostExclusiveSession 严禁在 configureStream 前抢先调 conn.setInterface() 砍死在飞 URB
+        // - C++ 引擎必须具备 streamEpoch_、framesInFlight_、GET_RANGE 2B STALL 回退、0x8000 静音码过滤与 5.1 下混
+        // - UsbRoutingAudioSink 必须具备 usbFaultedForConfig 故障隔离与 clockBaseFramesCompleted 无缝切歌时钟基准
+        val root = generateSequence(java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile) { it.parentFile }
+            .first { java.io.File(it, "app/build.gradle.kts").exists() }
+        val hostSessionSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/usb/UsbHostExclusiveSession.kt").readModuleSourceText(Charsets.UTF_8)
+        assertFalse("UsbHostExclusiveSession 严禁抢先调用 conn.setInterface 破坏 UAC2 时序及砍死在飞 URB", hostSessionSrc.contains("conn.setInterface("))
+        assertFalse("UsbHostExclusiveSession 严禁提前盲目 claim 全部 Audio 接口导致麦克风/音频接口泄漏", hostSessionSrc.contains("claimAndroidAudioInterfacesLocked"))
+        assertTrue("UsbHostExclusiveSession 必须支持无硬件音量自动软件防炸耳回退", hostSessionSrc.contains("usingSoftwareVolumeFallback"))
+
+        val sinkSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/usb/UsbRoutingAudioSink.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("UsbRoutingAudioSink 必须使用 usbFaultedForConfig 防止硬件断开后向未配置 delegate 转发帧崩溃", sinkSrc.contains("usbFaultedForConfig"))
+        assertTrue("UsbRoutingAudioSink 必须记录 clockBaseFramesCompleted 支持同格式无缝切歌", sinkSrc.contains("clockBaseFramesCompleted"))
+        assertTrue("UsbRoutingAudioSink.hasPendingData 必须基于精确 framesInFlight (statsScratch[12]) 杜绝歌尾卡死", sinkSrc.contains("statsScratch[12]"))
+
+        val mgrSrc = java.io.File(root, "app/src/main/java/com/concept/music/service/UsbExclusiveAudioManager.kt").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("UsbExclusiveAudioManager 必须在归还内核驱动后等待 snd-usb-audio 就绪防止外放漏音", mgrSrc.contains("awaitKernelUsbAudioDeviceReady"))
+
+        val isoCpp = java.io.File(root, "app/src/main/cpp/usbdac/usb_iso_engine.cpp").readModuleSourceText(Charsets.UTF_8)
+        assertTrue("C++ 引擎必须具备 streamEpoch_ 与 framesInFlight_ 防止 Seek 旧帧污染及歌尾永不结束", isoCpp.contains("streamEpoch_") && isoCpp.contains("framesInFlight_"))
+        assertTrue("C++ 引擎必须具备 UAC2 GET_RANGE 2B STALL 大缓冲回退与 0x8000 静音边界处理", isoCpp.contains("kFallbackSubRanges") && isoCpp.contains("INT16_MIN"))
+        assertTrue("C++ 引擎必须区分真实断开 isDisconnectUsbErrno 与瞬时控制 STALL", isoCpp.contains("isDisconnectUsbErrno"))
+        assertTrue("C++ 引擎必须具备连续全包失败熔断与 300ms poll URB 回收防内核 UAF", isoCpp.contains("consecutiveAllFailedUrbs >= 32") && isoCpp.contains("milliseconds(300)"))
+    }
 }

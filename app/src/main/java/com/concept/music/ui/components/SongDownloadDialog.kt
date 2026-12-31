@@ -4,6 +4,9 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -384,7 +387,8 @@ fun SongDownloadDialog(
         isLandscape = true,
         scrimAlpha = if (isPlayerStyle && !isDark) 0.52f else 0.56f,
         zIndex = 92f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = Modifier
@@ -399,7 +403,8 @@ fun SongDownloadDialog(
                     cornerRadius = 26.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -418,7 +423,9 @@ fun SongDownloadDialog(
                 ) {
                     // 标题栏
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 0, offsetYDp = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -426,6 +433,7 @@ fun SongDownloadDialog(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
+                                    .sheetHeaderIconBloom(rotateFromDeg = 0f, scaleFrom = 0.78f, offsetYDp = (-6).dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(palette.headerIconBg),
                                 contentAlignment = Alignment.Center
@@ -495,7 +503,9 @@ fun SongDownloadDialog(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = palette.cloudCardBg,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .sheetStaggeredSection(order = 1, offsetYDp = 11.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -553,7 +563,10 @@ fun SongDownloadDialog(
                             }
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier.sheetStaggeredSection(order = 1, offsetYDp = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -605,9 +618,14 @@ fun SongDownloadDialog(
                                     }
                                 }
 
+                                val qualityRowBg by animateColorAsState(
+                                    targetValue = if (isSelected) palette.selectedRowBg else palette.unselectedRowBg,
+                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                    label = "downloadQualityRowBg_${quality.name}"
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (isSelected) palette.selectedRowBg else palette.unselectedRowBg,
+                                    color = qualityRowBg,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .softCardClickable(shape = RoundedCornerShape(14.dp)) {
@@ -678,7 +696,9 @@ fun SongDownloadDialog(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.optionsCardBg,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 2, offsetYDp = 11.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -738,7 +758,9 @@ fun SongDownloadDialog(
 
                     // 底部操作按钮
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 3, offsetYDp = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1182,8 +1204,16 @@ private fun DownloadOptionTonalPill(
     unselectedFg: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    val bg = if (selected) selectedBg else unselectedBg
-    val fg = if (selected) selectedFg else unselectedFg
+    val bg by animateColorAsState(
+        targetValue = if (selected) selectedBg else unselectedBg,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "downloadOptionPillBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) selectedFg else unselectedFg,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "downloadOptionPillFg"
+    )
     Surface(
         shape = RoundedCornerShape(11.dp),
         color = bg,

@@ -549,7 +549,7 @@ class Wave1And2OptimizationTest {
         val peakShadowA = LyricMotionEngine.computeDesktopReadabilityShadowAlpha(spec.shortGlowMaxAlpha, 1f, spec)
         assertEquals(LyricMotionEngine.DESKTOP_SHADOW_MAX_ALPHA, fullShadowA, 0.0001f)
         assertTrue("暗影随辉光上升必须严格单调让渡: full=$fullShadowA mid=$midShadowA peak=$peakShadowA", fullShadowA > midShadowA && midShadowA > peakShadowA)
-        assertTrue("满辉光时保留 28% 保底可读性暗影以配合微描边防白底消失且不吞噬光晕", peakShadowA in 0.22f..0.34f)
+        assertTrue("满辉光时保留微弱可读性暗影且不吞噬光晕", peakShadowA in 0.08f..0.22f)
         assertEquals(0f, LyricMotionEngine.computeDesktopReadabilityShadowAlpha(0f, 0f, spec), 0.0001f)
 
         // 4. 结构性源码回归守卫：全端共用 drawKaraokePhraseRun 且彻底禁止 Shader 与 ShadowLayer 共存于同一 Paint

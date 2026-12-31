@@ -1095,6 +1095,7 @@ object PlaybackCoordinator {
     internal var accompanyModeEnabledSnapshot: Boolean = false
 
     internal const val EXTRA_IS_MULTITRACK_ACCOMPANY = "breeze_multitrack_accompany"
+    internal const val EXTRA_ACCOMPANY_SOURCE_TYPE = "breeze_accompany_source_type"
 
     internal fun preloadNextSongInBackground(
         context: Context,
@@ -1167,6 +1168,9 @@ object PlaybackCoordinator {
             val metaExtras = android.os.Bundle().apply {
                 if (playbackResult.isMultiTrackMkv) {
                     putBoolean(EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+                }
+                if (playbackResult.accompanySourceType != com.concept.music.data.kugou.AccompanySourceType.NONE) {
+                    putString(EXTRA_ACCOMPANY_SOURCE_TYPE, playbackResult.accompanySourceType.name)
                 }
             }
             val nextItem = MediaItem.Builder()

@@ -15,10 +15,8 @@ import android.widget.Toast
 import com.concept.music.data.model.LyricData
 import com.concept.music.data.model.LyricLine
 import com.concept.music.data.model.Song
-import androidx.compose.ui.graphics.toArgb
 import com.concept.music.ui.components.coverPaletteMemoryCache
 import com.concept.music.ui.components.extractCoverMeshColors
-import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
 import com.concept.music.ui.viewmodel.PlayMode
 import kotlinx.coroutines.CoroutineScope
@@ -560,24 +558,20 @@ object SystemLyricBridge {
     }
 
     /**
-     * 联动 App 内「智能动态取色」总开关：关闭时封面随动立即优雅回落经典冰蓝，开启时立即重算当前封面 OKLCH 高可读色。
+     * 联动 App 内「智能动态取色」总开关：关闭时与播放页一致回落品牌冰蓝可读色，开启时立即应用当前最新封面取色结果。
      */
     fun setDynamicCoverAccentEnabled(enabled: Boolean) {
         if (dynamicCoverAccentEnabledSnapshot == enabled) return
         dynamicCoverAccentEnabledSnapshot = enabled
         val curUrl = currentSongSnapshot?.coverUrl?.trim().orEmpty()
         if (!enabled) {
-            applyResolvedDynamicColors(
-                resolved = resolveDesktopLyricOklabColors(palette = null, dynamicCoverAccentEnabled = false),
-                coverUrl = null
-            )
+            val (pHex, sHex) = resolveDesktopLyricCoverColors(palette = null, dynamicCoverAccentEnabled = false)
+            updateDynamicCoverColors(pHex, sHex, coverUrl = null)
         } else {
             val cached = lastKnownCoverPalette?.takeIf { lastExtractedCoverUrl == curUrl && curUrl.isNotBlank() }
             if (cached != null) {
-                applyResolvedDynamicColors(
-                    resolved = resolveDesktopLyricOklabColors(palette = cached, dynamicCoverAccentEnabled = true),
-                    coverUrl = curUrl
-                )
+                val (pHex, sHex) = resolveDesktopLyricCoverColors(palette = cached, dynamicCoverAccentEnabled = true)
+                updateDynamicCoverColors(pHex, sHex, coverUrl = curUrl)
             } else {
                 refreshDynamicCoverColorsIfNeeded(currentSongSnapshot)
             }
@@ -585,8 +579,8 @@ object SystemLyricBridge {
     }
 
     /**
-     * 由 `NowPlayingSheet`（严格携带封面 URL 快照校验）或后台提取器推送最新 `CoverExtractedPalette`，
-     * 统一经 `resolveDesktopLyricOklabColors` 校准为桌面高饱和中亮悬浮色与 HUD 底韵，
+     * 由 `NowPlayingSheet`（严格携带封面 URL 快照校验）或后台 OKLab 3D 取色提取器推送最新 `CoverExtractedPalette`，
+     * 统一经 `resolveDesktopLyricCoverColors`（与播放页内歌词完全相同的 `readableOnDarkSurface(0.46f / 0.50f)` OKLCH 色阶管线）解析，
      * 绝不接受与当前歌曲封面 URL 失配的旧色板，彻底根除 `lastExtractedCoverUrl` 缓存投毒。
      */
     internal fun updateDynamicCoverPalette(
@@ -608,53 +602,19 @@ object SystemLyricBridge {
             lastKnownCoverPalette = null
             lastExtractedCoverUrl = ""
         }
-        val resolved = resolveDesktopLyricOklabColors(
+        val (primaryHex, secondaryHex) = resolveDesktopLyricCoverColors(
             palette = palette,
             dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
         )
-        applyResolvedDynamicColors(resolved = resolved, coverUrl = trimmedUrl.takeIf { palette != null && it.isNotEmpty() })
-    }
-
-    private fun applyResolvedDynamicColors(
-        resolved: DesktopLyricDynamicColors,
-        coverUrl: String?
-    ) {
-        if (!coverUrl.isNullOrBlank()) {
-            lastExtractedCoverUrl = coverUrl
-        }
-        var changed = false
-        _state.update { cur ->
-            if (cur.dynamicCoverPrimaryHex != resolved.playedStartHex ||
-                cur.dynamicCoverSecondaryHex != resolved.playedEndHex ||
-                cur.dynamicCoverUnplayedHex != resolved.unplayedHex ||
-                abs(cur.dynamicCoverUnplayedAlpha - resolved.unplayedAlpha) > 0.005f ||
-                cur.dynamicCoverHudTopHex != resolved.hudTopHex ||
-                cur.dynamicCoverHudBottomHex != resolved.hudBottomHex ||
-                cur.dynamicCoverIsMonochrome != resolved.isMonochrome
-            ) {
-                changed = true
-                cur.copy(
-                    dynamicCoverPrimaryHex = resolved.playedStartHex,
-                    dynamicCoverSecondaryHex = resolved.playedEndHex,
-                    dynamicCoverUnplayedHex = resolved.unplayedHex,
-                    dynamicCoverUnplayedAlpha = resolved.unplayedAlpha,
-                    dynamicCoverHudTopHex = resolved.hudTopHex,
-                    dynamicCoverHudBottomHex = resolved.hudBottomHex,
-                    dynamicCoverIsMonochrome = resolved.isMonochrome
-                )
-            } else {
-                cur
-            }
-        }
-        if (changed && overlayView != null) {
-            runOnMainDirectOrPost {
-                overlayView?.postInvalidateOnAnimation()
-            }
-        }
+        updateDynamicCoverColors(
+            primaryHex = primaryHex,
+            secondaryHex = secondaryHex,
+            coverUrl = trimmedUrl.takeIf { palette != null && it.isNotEmpty() }
+        )
     }
 
     /**
-     * 兼容保留直接十六进制色值入口（测试或外部轻量调用）。
+     * 更新桌面歌词的封面动态随动取色（与播放页内歌词最新 OKLab 3D 聚类 + OKLCH 色阶取色管线完全同源）。
      */
     fun updateDynamicCoverColors(
         primaryHex: Long,
@@ -688,10 +648,8 @@ object SystemLyricBridge {
     private fun refreshDynamicCoverColorsIfNeeded(song: Song?) {
         val coverUrl = song?.coverUrl?.trim().orEmpty()
         if (!dynamicCoverAccentEnabledSnapshot) {
-            applyResolvedDynamicColors(
-                resolved = resolveDesktopLyricOklabColors(palette = null, dynamicCoverAccentEnabled = false),
-                coverUrl = null
-            )
+            val (pHex, sHex) = resolveDesktopLyricCoverColors(palette = null, dynamicCoverAccentEnabled = false)
+            updateDynamicCoverColors(pHex, sHex, coverUrl = null)
             return
         }
         if (coverUrl.isBlank()) {
@@ -703,10 +661,8 @@ object SystemLyricBridge {
             if (lastExtractedCoverUrl.isNotEmpty() || lastKnownCoverPalette != null) {
                 lastExtractedCoverUrl = ""
                 lastKnownCoverPalette = null
-                applyResolvedDynamicColors(
-                    resolved = resolveDesktopLyricOklabColors(palette = null, dynamicCoverAccentEnabled = true),
-                    coverUrl = null
-                )
+                val (pHex, sHex) = resolveDesktopLyricCoverColors(palette = null, dynamicCoverAccentEnabled = true)
+                updateDynamicCoverColors(pHex, sHex, coverUrl = null)
             }
             return
         }
@@ -723,7 +679,7 @@ object SystemLyricBridge {
         ) {
             return
         }
-        // 1. 优先命中内存调色板缓存，0ms 同步通过 OKLCH 高饱和中亮引擎校准
+        // 1. 优先命中内存调色板缓存，0ms 同步通过播放页同源 OKLab/OKLCH 取色管线映射
         val normalizedThumb = com.concept.music.ui.components.normalizeKugouThumbUrl(coverUrl, "150").ifBlank { coverUrl }
         val cachedPalette = coverPaletteMemoryCache[normalizedThumb] ?: coverPaletteMemoryCache[coverUrl]
         cachedPalette?.let { cached ->

@@ -58,10 +58,14 @@ internal fun MusicPlayerViewModel.playSongImpl(
     isPersonalFm: Boolean = false,
     isStartupAutoResume: Boolean = false,
     queueSourceKey: String = "",
-    qualityOverride: AudioQuality? = null
+    qualityOverride: AudioQuality? = null,
+    transientNotice: String? = null
 ) {
+    accompanyProbeJob?.cancel()
+    accompanyProbeJob = null
     val isAutoSkipCall = pendingAutoSkipChain
     val autoSkipNotice = pendingAutoSkipNotice
+    val effectiveNotice = transientNotice ?: autoSkipNotice
     val requestedSkipDir = pendingManualSkipDirection
     pendingAutoSkipChain = false
     pendingAutoSkipNotice = null
@@ -187,10 +191,20 @@ internal fun MusicPlayerViewModel.playSongImpl(
                 sourceKey = effectiveSourceKey
             )
         }
+        val localOrCloudDropsAccompany = cur.accompanyModeEnabled && (song.isLocalSong || song.isCloudSong)
+        if (localOrCloudDropsAccompany) {
+            PlaybackCoordinator.accompanyModeEnabledSnapshot = false
+        }
+        val finalPlayNotice = effectiveNotice ?: if (localOrCloudDropsAccompany) {
+            "《${song.title}》为本地/云盘歌曲，暂无云端伴奏，已播放原唱"
+        } else null
         cur.copy(
             loading = true,
-            error = autoSkipNotice,
-            errorEventId = if (autoSkipNotice != null) nextErrorEventId(cur.errorEventId) else cur.errorEventId,
+            error = finalPlayNotice,
+            errorEventId = if (finalPlayNotice != null) nextErrorEventId(cur.errorEventId) else cur.errorEventId,
+            accompanyModeEnabled = if (localOrCloudDropsAccompany) false else cur.accompanyModeEnabled,
+            accompanyProbing = false,
+            accompanySourceType = if (localOrCloudDropsAccompany) com.concept.music.data.kugou.AccompanySourceType.NONE else cur.accompanySourceType,
             playlistQueue = list,
             currentIndex = index,
             recentQueues = updatedRecentQueues,
@@ -275,14 +289,15 @@ internal fun MusicPlayerViewModel.playSongImpl(
                 ) {
                     accResult
                 } else {
-                    // 云端三层均无高质伴奏：保持曲目播放不中断、自动退回本首原唱并提示可改用「实时消原音」
+                    // 云端三层均无高质伴奏：保持曲目播放不中断、自动退回本首原唱并给出明确无伴奏提示
                     useAccompany = false
                     PlaybackCoordinator.accompanyModeEnabledSnapshot = false
                     mutableState.update { cur ->
                         cur.copy(
                             accompanyModeEnabled = false,
+                            accompanyProbing = false,
                             accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
-                            error = "《${song.title}》暂无云端官方伴奏，已切回原唱（可开启「实时消原音」）",
+                            error = "《${song.title}》暂无云端伴奏，已切换回原唱",
                             errorEventId = nextErrorEventId(cur.errorEventId)
                         )
                     }
@@ -351,6 +366,9 @@ internal fun MusicPlayerViewModel.playSongImpl(
                 val metaExtras = android.os.Bundle().apply {
                     if (playbackResult.isMultiTrackMkv) {
                         putBoolean(PlaybackCoordinator.EXTRA_IS_MULTITRACK_ACCOMPANY, true)
+                    }
+                    if (isAccStream) {
+                        putString(PlaybackCoordinator.EXTRA_ACCOMPANY_SOURCE_TYPE, playbackResult.accompanySourceType.name)
                     }
                 }
                 val mItem = MediaItem.Builder()

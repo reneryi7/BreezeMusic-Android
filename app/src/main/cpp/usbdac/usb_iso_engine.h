@@ -59,6 +59,7 @@ struct UsbStreamStats {
     uint64_t urbFailed = 0;
     int32_t lastUrbErrno = 0;
     uint64_t nonZeroPcmFrames = 0;
+    uint64_t framesInFlight = 0;
 };
 
 /**
@@ -69,6 +70,8 @@ public:
     bool allocate(size_t minBytes);
     void release();
     void resetPositions();
+    uint64_t currentWritePosition() const;
+    void advanceReadTo(uint64_t targetWritePos);
 
     size_t capacity() const { return capacity_; }
     size_t availableToRead() const;
@@ -140,6 +143,7 @@ public:
     int setHardwareVolume(int32_t unit256Db);
     int setHardwareMute(bool muted);
     void setSoftwareGain(float linearGain);
+    void setPlayerVolume(float linearGain);
     int getLastError() const { return lastErrorCode_.load(std::memory_order_acquire); }
 
     void closeDevice();
@@ -158,16 +162,18 @@ private:
     );
 
     void ctlDelay() const;
+    uint8_t queryActiveConfiguration();
     bool detectBusHighSpeed(int hint);
     void probeSampleRates();
     void probeVolumeCapabilities();
     bool detachAndClaimInterface(uint8_t intfNum);
     void releaseAndReattachInterfaces();
     bool setInterfaceAlt(uint8_t intfNum, uint8_t altSetting);
-    bool ensureUac2ClockSelectorLocked();
-    int checkUac2ClockValidLocked();
-    bool setUac2ClockSampleRate(uint32_t sampleRateHz);
-    bool verifyUac2ClockSampleRateLocked(uint32_t expectedRateHz);
+    bool ensureUac2ClockSelectorLocked(uint8_t selectorId, uint8_t selectorPin);
+    int checkUac2ClockValidLocked(uint8_t clockSourceId);
+    bool setUac2ClockSampleRate(uint8_t clockSourceId, uint8_t selectorId, uint8_t selectorPin, uint32_t sampleRateHz);
+    bool verifyUac2ClockSampleRateLocked(uint8_t clockSourceId, uint32_t expectedRateHz);
+    bool readUac2ClockSampleRateLocked(uint8_t clockSourceId, uint32_t& outRateHz);
     bool setUac1EndpointSampleRate(uint8_t epAddress, uint32_t sampleRateHz);
     void unmuteAndInitAllFeatureUnitsLocked(bool reapplyPrimaryVolume);
     int applyPrimaryFeatureUnitVolumeLocked(int32_t unit256Db);
@@ -194,6 +200,8 @@ private:
     // audio-thread reads (writePcm / getStats) acquire shared_lock(streamBufferMutex_) so
     // closeDevice/stopStream can never release ringBuffer_ or packScratch_ concurrently (zero UAF).
     mutable std::shared_mutex streamBufferMutex_;
+    // Serializes writePcm() producers only (never acquired by real-time ISO consumer thread)
+    std::mutex writeProducerMutex_;
     std::atomic<bool> streamConfigured_{false};
     UacAltSetting activeAlt_{};
     bool activeImplicitFbEnabled_ = false;
@@ -230,11 +238,14 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> isPlaying_{false};
     std::atomic<bool> flushPending_{false};
+    std::atomic<uint64_t> flushTargetWritePos_{0};
+    std::atomic<uint64_t> streamEpoch_{0};
     std::atomic<bool> deviceFaulted_{false};
     std::atomic<bool> asyncFeedbackActive_{false};
     std::atomic<int32_t> lastErrorCode_{0};
     std::atomic<uint64_t> framesSubmitted_{0};
     std::atomic<uint64_t> framesCompleted_{0};
+    std::atomic<uint64_t> framesInFlight_{0};
     std::atomic<uint64_t> underrunCount_{0};
     std::atomic<uint64_t> urbSubmitted_{0};
     std::atomic<uint64_t> urbCompletedOk_{0};
@@ -245,6 +256,7 @@ private:
     std::atomic<uint32_t> fadeOutRemainingFrames_{0};
     std::atomic<uint32_t> fadeOutTotalFrames_{0};
     std::atomic<float> softwareVolumeGain_{1.0f};
+    std::atomic<float> playerEnvelopeGain_{1.0f};
 
     // Scratch packing buffer owned exclusively by producer (AudioSink thread)
     std::vector<uint8_t> packScratch_;

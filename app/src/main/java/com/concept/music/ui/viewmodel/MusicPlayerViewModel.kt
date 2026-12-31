@@ -136,6 +136,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     internal val activePlayer: Player? get() = playerOverride ?: controller
 
     internal var resolveJob: Job? = null
+    internal var accompanyProbeJob: Job? = null
     internal var lyricJob: Job? = null
     internal var commentsJob: Job? = null
     internal var commentCountJob: Job? = null
@@ -291,6 +292,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     internal var currentUser: String? = VipManager.accounts.state.value.currentId
     internal val songsByMediaId = ConcurrentHashMap<String, Song>()
+    internal val prefetchedAccompanySourceByMediaId = ConcurrentHashMap<String, com.concept.music.data.kugou.AccompanySourceType>()
     internal var recordedMediaId: String? = null
     internal var lastRecordTimestamp: Long = 0L
     internal var lastPersistPosTimestamp: Long = 0L
@@ -494,22 +496,23 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // 若当前处于伴奏模式且播放异常，优先自动关闭伴奏并回退原唱播放，绝不误判为无版权连环跳歌
             if (failedSong != null && st.accompanyModeEnabled && !failedSong.isLocalSong) {
                 val retryPos = currentSmoothPositionMs().takeIf { it > 0L } ?: st.currentPositionMs
+                accompanyProbeJob?.cancel()
                 PlaybackCoordinator.accompanyModeEnabledSnapshot = false
                 mutableState.update { cur ->
                     cur.copy(
                         accompanyModeEnabled = false,
-                        accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE,
-                        error = "《${failedSong.title}》云端伴奏播放异常，已切回原唱（可尝试「实时消原音」）",
-                        errorEventId = nextErrorEventId(cur.errorEventId)
+                        accompanyProbing = false,
+                        accompanySourceType = com.concept.music.data.kugou.AccompanySourceType.NONE
                     )
                 }
-                playSong(
+                playSongImpl(
                     song = failedSong.copy(playUrl = ""),
                     queue = st.playlistQueue,
                     seekToPositionMs = retryPos,
                     preserveListenSession = true,
                     isPersonalFm = st.isPersonalFmQueue,
-                    queueSourceKey = st.activeQueueSourceKey
+                    queueSourceKey = st.activeQueueSourceKey,
+                    transientNotice = "《${failedSong.title}》云端伴奏播放异常，已切回原唱"
                 )
                 return
             }
@@ -1737,6 +1740,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             notifySongCompleted = false
         )
         resolveJob?.cancel()
+        accompanyProbeJob?.cancel()
         lyricJob?.cancel()
         commentsJob?.cancel()
         commentCountJob?.cancel()
@@ -1878,8 +1882,6 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setClimaxMode(enabled: Boolean) = setClimaxModeImpl(enabled)
     fun unlockFullTrackForCurrentSong() = unlockFullTrackForCurrentSongImpl()
     fun toggleAccompanyMode() = toggleAccompanyModeImpl()
-    fun toggleRealtimeVocalSuppression() = toggleRealtimeVocalSuppressionImpl()
-    fun setRealtimeVocalRetentionRatio(ratio: Float) = setRealtimeVocalRetentionRatioImpl(ratio)
     fun openCommentsForSong(targetSong: Song?) = openCommentsForSongImpl(targetSong)
     fun closeCommentsForTargetSong() = closeCommentsForTargetSongImpl()
     fun setCommentType(type: String) = setCommentTypeImpl(type)

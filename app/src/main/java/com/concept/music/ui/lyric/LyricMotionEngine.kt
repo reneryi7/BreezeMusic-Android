@@ -169,22 +169,17 @@ object LyricMotionEngine {
     const val GLOW_TINT_MIX = 0.35f
     /** Pass 1 仅承载纯净外发光阴影，低底字 alpha 避免透过半透明未唱字提前染黄（绘制期保底 alpha >= 4 防 Skia early-out） */
     const val GLOW_FILL_ALPHA_FACTOR = 0.06f
-    /** 桌面悬浮歌词双层跨背景可读性护栏（Pass 0A 圆润微描边 + Pass 0B 柔和立体外影，严格与 LinearGradient 画笔隔离） */
-    const val DESKTOP_STROKE_WIDTH_RATIO = 0.105f
-    const val DESKTOP_STROKE_MIN_DP = 1.6f
-    const val DESKTOP_STROKE_MAX_DP = 3.0f
-    const val DESKTOP_STROKE_MAX_ALPHA = 0.78f
-    const val DESKTOP_STROKE_MIN_ALPHA_DURING_GLOW = 0.58f
-    const val DESKTOP_SHADOW_RADIUS_DP = 2.6f
-    const val DESKTOP_SHADOW_DY_DP = 0.9f
-    const val DESKTOP_SHADOW_MAX_ALPHA = 0.56f
-    /** 活跃词绽放辉光时暗影柔和让渡：满辉光仍保底 28%（而非 15%），配合 Pass 0A 实体微描边彻底根治纯白背景唱诵字“消失” */
-    const val DESKTOP_SHADOW_GLOW_YIELD = 0.50f
+    /** 桌面悬浮歌词独立 Pass 0 可读性暗影规范（仅在 shader == null 画笔上绘制，严禁与 LinearGradient 混用，零字体描边） */
+    const val DESKTOP_SHADOW_RADIUS_DP = 2.8f
+    const val DESKTOP_SHADOW_DY_DP = 1.0f
+    const val DESKTOP_SHADOW_MAX_ALPHA = 0.68f
+    /** 活跃词绽放辉光时暗影平滑让渡系数：满辉光时保留 22% 轻影，避免暗影吞噬单字柔和光晕并兼顾浅色背景可读性 */
+    const val DESKTOP_SHADOW_GLOW_YIELD = 0.78f
     const val ACTIVE_LINE_SCALE = 1.05f
     const val SECONDARY_LINE_SCALE = 0.93f
-    const val SECONDARY_LINE_ALPHA = 0.62f
+    const val SECONDARY_LINE_ALPHA = 0.58f
     const val TRANSLATION_LINE_ALPHA = 0.90f
-    const val DESKTOP_UNPLAYED_ALPHA = 0.84f
+    const val DESKTOP_UNPLAYED_ALPHA = 0.53f
     const val LINE_TRANSITION_DURATION_MS = 420L
     const val COLOR_TRANSITION_DURATION_MS = 480L
     const val TRANSLATION_COLOR_DURATION_MS = 260L
@@ -532,37 +527,7 @@ object LyricMotionEngine {
     }
 
     /**
-     * 计算桌面悬浮歌词单字底层可读性暗影透明度（纯函数，支持 JVM 单元测试）：
-     * - 非活跃词（glowAlpha == 0）：返回完整轻盈可读性暗影 `DESKTOP_SHADOW_MAX_ALPHA * rowAlpha`；
-     * - 活跃发光词（glowAlpha > 0）：随 `glowAlpha` 按 C1 连续包络平滑让渡暗影，
-     *   避免深黑底影在 `PixelFormat.TRANSLUCENT` 悬浮窗合成时抵消 Pass 1 单字彩色光晕；
-     * - 单字唱完瞬间（glowAlpha 归零）平滑恢复正常暗影，绝无闪烁或拖尾。
-     */
-    /**
-     * 计算桌面悬浮歌词 Pass 0A 圆润微描边透明度（纯函数，支持 JVM 单元测试）：
-     * 即使活跃字绽放高光，描边最低也保持 `0.58f * rowAlpha`，保证白底微信/浏览器上字形轮廓始终清晰锐利。
-     */
-    fun computeDesktopStrokeAlpha(
-        glowAlpha: Float,
-        rowAlpha: Float = 1f,
-        spec: LyricMotionSpec = LyricMotionSpec.DESKTOP_OVERLAY
-    ): Float {
-        val clampedRow = rowAlpha.coerceIn(0f, 1f)
-        if (clampedRow <= 0.005f) return 0f
-        val refPeak = spec.shortGlowMaxAlpha.coerceAtLeast(0.05f)
-        val glowNorm = (glowAlpha / refPeak).coerceIn(0f, 1f)
-        val base = DESKTOP_STROKE_MAX_ALPHA + (DESKTOP_STROKE_MIN_ALPHA_DURING_GLOW - DESKTOP_STROKE_MAX_ALPHA) * glowNorm
-        return (base * clampedRow).coerceIn(0f, 0.92f)
-    }
-
-    fun computeDesktopStrokeWidthPx(fontSizePx: Float, density: Float): Float {
-        val d = density.coerceAtLeast(0.5f)
-        return (fontSizePx * DESKTOP_STROKE_WIDTH_RATIO)
-            .coerceIn(DESKTOP_STROKE_MIN_DP * d, DESKTOP_STROKE_MAX_DP * d)
-    }
-
-    /**
-     * 零堆分配 OKLab ARGB 插值（用于桌面歌词 480ms 切歌顺滑变色，彻底消除互补色过渡中的灰暗泥泞带）。
+     * 零堆分配 OKLab ARGB 插值（用于桌面歌词 480ms 切歌顺滑变色，与全站 OKLab 取色过渡一致，彻底消除互补色灰泥带）。
      */
     fun lerpOklabArgbZeroAlloc(c0: Int, c1: Int, t: Float, scratch6: FloatArray): Int {
         val f = t.coerceIn(0f, 1f)
@@ -576,6 +541,13 @@ object LyricMotionEngine {
         return com.concept.music.ui.theme.lerpOklabToArgb(scratch6, 0, scratch6, 3, f, alpha)
     }
 
+    /**
+     * 计算桌面悬浮歌词单字底层可读性暗影透明度（纯函数，支持 JVM 单元测试）：
+     * - 非活跃词（glowAlpha == 0）：返回完整轻盈可读性暗影 `DESKTOP_SHADOW_MAX_ALPHA * rowAlpha`；
+     * - 活跃发光词（glowAlpha > 0）：随 `glowAlpha` 按 C1 连续包络平滑让渡暗影，
+     *   避免深黑底影在 `PixelFormat.TRANSLUCENT` 悬浮窗合成时抵消 Pass 1 单字彩色光晕；
+     * - 单字唱完瞬间（glowAlpha 归零）平滑恢复正常暗影，绝无闪烁或拖尾。
+     */
     fun computeDesktopReadabilityShadowAlpha(
         glowAlpha: Float,
         rowAlpha: Float = 1f,
@@ -619,7 +591,6 @@ object LyricMotionEngine {
         reducedMotion: Boolean = false,
         rowAlpha: Float = 1f,
         readabilityShadowColor: Int = 0,
-        strokePaint: Paint? = null,
         cullOffsetX: Float = 0f,
         cullViewportWidth: Float = Float.POSITIVE_INFINITY
     ) {
@@ -651,24 +622,12 @@ object LyricMotionEngine {
         val hasReadabilityShadow = (readabilityShadowColor and 0xFF000000.toInt()) != 0
         val shadowR = DESKTOP_SHADOW_RADIUS_DP * density
         val shadowDy = DESKTOP_SHADOW_DY_DP * density
-        val strokeWidthPx = computeDesktopStrokeWidthPx(fontSizePx, density)
         val clampedRowAlpha = rowAlpha.coerceIn(0f, 1f)
         val enableCull = cullViewportWidth.isFinite()
 
         // 铁律：本体画笔绝不挂载阴影层，防止与 LinearGradient 着色器共存触发 HWUI BlurDrawLooper 染色光晕
         textPaint.clearShadowLayer()
         glowPaint.shader = null
-        strokePaint?.let { sp ->
-            sp.shader = null
-            sp.clearShadowLayer()
-            sp.style = Paint.Style.STROKE
-            sp.strokeCap = Paint.Cap.ROUND
-            sp.strokeJoin = Paint.Join.ROUND
-            sp.strokeWidth = strokeWidthPx
-            sp.textSize = fontSizePx
-            sp.typeface = textPaint.typeface
-            sp.isFakeBoldText = textPaint.isFakeBoldText
-        }
 
         for (k in run.startWordIndex..run.endWordIndexInclusive) {
             val word = words[k]
@@ -699,20 +658,7 @@ object LyricMotionEngine {
             val isVisibleGlyph = !word.text.isBlank()
             val effGlowAlpha = (kinetic.glowAlpha * clampedRowAlpha).coerceIn(0f, 1f)
 
-            // Pass 0A（仅桌面悬浮歌词启用）：独立圆润亚像素微描边，保障纯白/复杂亮色背景上唱诵字轮廓永不隐身
-            if (hasReadabilityShadow && strokePaint != null && isVisibleGlyph) {
-                val strokeAlpha = computeDesktopStrokeAlpha(
-                    glowAlpha = kinetic.glowAlpha,
-                    rowAlpha = clampedRowAlpha,
-                    spec = spec
-                )
-                if (strokeAlpha > 0.01f) {
-                    strokePaint.color = withAlphaArgb(readabilityShadowColor, strokeAlpha)
-                    canvas.drawText(word.text, wx, baselineY, strokePaint)
-                }
-            }
-
-            // Pass 0B（仅桌面悬浮歌词启用）：独立无着色器画笔绘制柔和立体外影，活跃发光时适度让渡并保底 28%
+            // Pass 0（仅桌面悬浮歌词启用）：独立无着色器画笔绘制克制可读性暗影，并在活跃词发光时平滑让渡（零字体描边）
             if (hasReadabilityShadow && isVisibleGlyph) {
                 val shadowAlpha = computeDesktopReadabilityShadowAlpha(
                     glowAlpha = kinetic.glowAlpha,

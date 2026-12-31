@@ -397,10 +397,11 @@ internal fun UsbExclusiveQuickControlSheet(
                 }
             }
 
-            // 2. DAC 音量控制与兼容模式（硬件独占激活时展示，支持硬件音量 / 0 dB+软件音量急救 / 0 dB 满幅锁定）
+            // 2. DAC 音量控制与兼容模式（硬件独占激活时展示，支持硬件音量 / 无硬件FU自动软件防炸耳 / 0 dB+软件急救 / 0 dB 满幅锁定）
             if (isUserSpaceHardware) {
                 val volMode = usbState.hardwareVolumeMode
-                val isSoftwareCompat = volMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL
+                val isSoftwareCompat = volMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ||
+                    usbState.isSoftwareVolumeFallback
                 val isLockedFullScale = volMode == UsbHardwareVolumeMode.FIXED_0DB_LOCK
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -413,7 +414,7 @@ internal fun UsbExclusiveQuickControlSheet(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (usbState.hardwareVolumeSupported || isSoftwareCompat) {
+                        if (usbState.hardwareVolumeSupported || isSoftwareCompat || isLockedFullScale) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -430,10 +431,13 @@ internal fun UsbExclusiveQuickControlSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (isSoftwareCompat) {
-                                            if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
-                                        } else {
-                                            if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
+                                        text = when {
+                                            volMode == UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ->
+                                                if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
+                                            usbState.isSoftwareVolumeFallback ->
+                                                if (isEn) "DAC Software Safe Vol" else "DAC 软调防炸耳音量"
+                                            else ->
+                                                if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
                                         },
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,

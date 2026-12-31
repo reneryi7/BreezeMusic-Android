@@ -1160,8 +1160,13 @@ internal class DualDeckCrossfadePlayer(
                 rescheduleAutoCrossfadeAlarm()
             }
 
-            override fun onTracksChanged(tracks: Tracks) = ifPrimary {
-                for (l in externalListeners) l.onTracksChanged(tracks)
+            override fun onTracksChanged(tracks: Tracks) {
+                // 主/副 Deck 均在解码准备第一时间锁定多轨 .mkv 伴奏 Track 0（或清除非多轨残留音轨覆写），
+                // 防止双轨交叉淡入淡出切入 magic_acappella 伴奏流时前几百毫秒泄露人声
+                PlaybackService.applyMultiTrackAccompanySelectionIfNeeded(slot.exoPlayer, tracks)
+                ifPrimary {
+                    for (l in externalListeners) l.onTracksChanged(tracks)
+                }
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = ifPrimary {

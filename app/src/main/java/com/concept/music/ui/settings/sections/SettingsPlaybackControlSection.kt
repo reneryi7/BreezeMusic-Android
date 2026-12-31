@@ -703,8 +703,8 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                     }
                 }
 
-                // 音量控制与兼容模式（硬件音量 / 0 dB+软件高精调音 / 0 dB 满幅锁定）
-                if (isUserSpaceHardware && (usbState.hardwareVolumeSupported || usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL)) {
+                // 音量控制与兼容模式（硬件音量 / 无硬件FU自动软件防炸耳 / 0 dB+软件高精调音 / 0 dB 满幅锁定）
+                if (isUserSpaceHardware && (usbState.hardwareVolumeSupported || usbState.isSoftwareVolumeFallback || usbState.volumeFixedFullScale)) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -712,10 +712,13 @@ internal fun LazyListScope.settingsPlaybackControlSectionItems(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL) {
-                                if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
-                            } else {
-                                if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
+                            text = when {
+                                usbState.hardwareVolumeMode == com.concept.music.service.usb.UsbHardwareVolumeMode.FIXED_0DB_SOFTWARE_VOL ->
+                                    if (isEn) "DAC 0 dB + Software Vol" else "0 dB 硬件 + 软件高精调音"
+                                usbState.isSoftwareVolumeFallback ->
+                                    if (isEn) "DAC Software Safe Vol" else "DAC 软调防炸耳音量"
+                                else ->
+                                    if (isEn) "DAC Hardware Volume" else "DAC 硬件音量"
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                         )

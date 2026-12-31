@@ -51,14 +51,24 @@ class UsbRoutingAudioSink(
     private val readStreamStatsAction: (LongArray) -> Boolean = { out ->
         UsbHostExclusiveSession.readStreamStatsInto(out)
     },
+    private val setPlayerVolumeAction: (Float) -> Unit = { gain ->
+        UsbHostExclusiveSession.setPlayerVolume(gain)
+    },
     private val onStreamConfigureFailedAction: (statusCode: Int, sampleRateHz: Int) -> Unit = { code, sr ->
         UsbHostExclusiveSession.onStreamConfigureFailed(code, sr)
+    },
+    private val onNativeDeviceFaultedAction: (errorCode: Int) -> Unit = { code ->
+        UsbHostExclusiveSession.onNativeDeviceFaulted(code)
     },
     private val onTrackFormatConfigured: ((sampleRateHz: Int, media3PcmEncoding: Int) -> Unit)? = null
 ) : AudioSink {
 
     @Volatile
     private var usbActiveForConfig: Boolean = false
+
+    /** 故障隔离标志：硬件热拔或总线错误后，在重新 configure()/reset() 前绝不向未配置的 delegate 转发帧，根除崩溃 */
+    @Volatile
+    private var usbFaultedForConfig: Boolean = false
 
     /** 严格对齐 Media3 `DefaultAudioSink.playing` 语义，跨越 `play() -> configure() / flush()` 生命周期持久保存 */
     @Volatile
@@ -68,13 +78,16 @@ class UsbRoutingAudioSink(
     private var audioAttributes: AudioAttributes = AudioAttributes.DEFAULT
     private var playbackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
     private var skipSilenceEnabled: Boolean = false
+    private var playerVolumeGain: Float = 1.0f
     private var configuredSampleRateHz: Int = 48_000
     private var configuredEncoding: Int = C.ENCODING_PCM_16BIT
     private var configuredChannels: Int = 2
     private var configuredNativeSampleRateHz: Int = 48_000
 
     private var startPresentationTimeUs: Long = C.TIME_UNSET
+    private var clockBaseFramesCompleted: Long = 0L
     private var lastReportedPositionUs: Long = 0L
+    private var positionAdvancingSignaled: Boolean = false
     private var endOfStreamSignaled: Boolean = false
     private var isPlayingUsb: Boolean = false
     private var lastTelemetrySyncMs: Long = 0L
@@ -137,6 +150,7 @@ class UsbRoutingAudioSink(
         val sr = inputFormat.sampleRate.takeIf { it > 0 } ?: 48_000
         val enc = inputFormat.pcmEncoding.takeIf { it != Format.NO_VALUE } ?: C.ENCODING_PCM_16BIT
         val ch = inputFormat.channelCount.takeIf { it > 0 } ?: 2
+        usbFaultedForConfig = false
 
         if (shouldPreferUsbPath() && MimeTypes.AUDIO_RAW == inputFormat.sampleMimeType) {
             val nativeCfg = configureStreamAction(sr, enc, ch)
@@ -150,9 +164,12 @@ class UsbRoutingAudioSink(
                 configuredEncoding = enc
                 configuredChannels = ch
                 startPresentationTimeUs = C.TIME_UNSET
+                clockBaseFramesCompleted = 0L
                 lastReportedPositionUs = 0L
+                positionAdvancingSignaled = false
                 endOfStreamSignaled = false
                 rhythmSampler.reset()
+                setPlayerVolumeAction(playerVolumeGain)
                 // 若 ExoPlayer 渲染器已在 onStarted() 中提前调用过 play()，立即拉起原生播放态，绝不静默发送全零包
                 if (playRequested) {
                     isPlayingUsb = true
@@ -183,6 +200,7 @@ class UsbRoutingAudioSink(
 
     override fun play() {
         playRequested = true
+        if (usbFaultedForConfig) return
         if (!usbActiveForConfig) {
             delegate.play()
             return
@@ -194,6 +212,7 @@ class UsbRoutingAudioSink(
 
     override fun pause() {
         playRequested = false
+        if (usbFaultedForConfig) return
         if (!usbActiveForConfig) {
             delegate.pause()
             return
@@ -204,12 +223,21 @@ class UsbRoutingAudioSink(
     }
 
     override fun handleDiscontinuity() {
+        if (usbFaultedForConfig) return
         if (!usbActiveForConfig) {
             delegate.handleDiscontinuity()
             return
         }
+        // 同格式无缝切歌不经 flush() 时，必须以当前已完成帧作为新段时钟基准，并清除旧曲 EOS 标志
+        clockBaseFramesCompleted = if (readStreamStatsAction(statsScratch)) {
+            statsScratch[1].coerceAtLeast(0L)
+        } else {
+            0L
+        }
         startPresentationTimeUs = C.TIME_UNSET
         lastReportedPositionUs = 0L
+        positionAdvancingSignaled = false
+        endOfStreamSignaled = false
     }
 
     override fun handleBuffer(
@@ -217,13 +245,19 @@ class UsbRoutingAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int
     ): Boolean {
+        if (usbFaultedForConfig) {
+            // 等待上层 onNativeDeviceFaulted 触发安全暂停或完整 rebind；绝不向未配置的 delegate 转发帧
+            buffer.position(buffer.limit())
+            return true
+        }
         if (!usbActiveForConfig) {
             return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
         val remaining = buffer.remaining()
         if (remaining <= 0) return true
 
-        // Seek / flush 后首帧恢复：若仍处于 playRequested，立即重新启动原生推流，避免 flushStream() 将 isPlaying_ 置 false 后无声
+        // 新数据到达即退出旧曲 EOS 态，并确保 Seek/flush 后若仍处于 playRequested 则立即恢复推流
+        endOfStreamSignaled = false
         if (playRequested && !isPlayingUsb) {
             isPlayingUsb = true
             startStreamAction()
@@ -254,20 +288,28 @@ class UsbRoutingAudioSink(
         }
 
         if (consumed < 0) {
-            UsbHostExclusiveSession.onNativeDeviceFaulted(consumed)
+            usbFaultedForConfig = true
             usbActiveForConfig = false
             isPlayingUsb = false
+            onNativeDeviceFaultedAction(consumed)
             buffer.position(buffer.limit())
             return true
         }
 
         if (consumed > 0) {
+            if (!positionAdvancingSignaled && playRequested) {
+                positionAdvancingSignaled = true
+                runCatching { listener?.onPositionAdvancing(System.currentTimeMillis()) }
+            }
             buffer.position((buffer.position() + consumed).coerceAtMost(buffer.limit()))
         }
         return !buffer.hasRemaining()
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+        if (usbFaultedForConfig) {
+            return lastReportedPositionUs
+        }
         if (!usbActiveForConfig) {
             return delegate.getCurrentPositionUs(sourceEnded)
         }
@@ -285,9 +327,10 @@ class UsbRoutingAudioSink(
         val errCode = statsScratch[6].toInt()
 
         if (faulted) {
-            UsbHostExclusiveSession.onNativeDeviceFaulted(errCode)
+            usbFaultedForConfig = true
             usbActiveForConfig = false
             isPlayingUsb = false
+            onNativeDeviceFaultedAction(errCode)
             return lastReportedPositionUs
         }
 
@@ -297,9 +340,10 @@ class UsbRoutingAudioSink(
             UsbHostExclusiveSession.syncRuntimeTelemetry(asyncActive, underruns)
         }
 
+        val relativeCompleted = (framesCompleted - clockBaseFramesCompleted).coerceAtLeast(0L)
         val computed = computeMonotonicUsbPositionUs(
             startPresentationTimeUs = startPresentationTimeUs,
-            framesCompleted = framesCompleted,
+            framesCompleted = relativeCompleted,
             sampleRateHz = configuredNativeSampleRateHz,
             previousPositionUs = lastReportedPositionUs
         )
@@ -308,14 +352,25 @@ class UsbRoutingAudioSink(
     }
 
     override fun playToEndOfStream() {
+        if (usbFaultedForConfig) {
+            endOfStreamSignaled = true
+            return
+        }
         if (!usbActiveForConfig) {
             delegate.playToEndOfStream()
             return
+        }
+        if (playRequested && !isPlayingUsb) {
+            isPlayingUsb = true
+            startStreamAction()
         }
         endOfStreamSignaled = true
     }
 
     override fun isEnded(): Boolean {
+        if (usbFaultedForConfig) {
+            return endOfStreamSignaled
+        }
         if (!usbActiveForConfig) {
             return delegate.isEnded()
         }
@@ -323,17 +378,20 @@ class UsbRoutingAudioSink(
     }
 
     override fun hasPendingData(): Boolean {
+        if (usbFaultedForConfig) {
+            return false
+        }
         if (!usbActiveForConfig) {
             return delegate.hasPendingData()
         }
         if (!readStreamStatsAction(statsScratch)) {
             return false
         }
-        val submitted = statsScratch[0]
-        val completed = statsScratch[1]
         val ringBuffered = statsScratch[3]
         val faulted = statsScratch[5] != 0L
-        return !faulted && (ringBuffered > 0L || submitted > completed)
+        // 优先使用原生精确在飞音频帧计数 (statsScratch[12])：即便个别 ISO 包异常也不会造成 submitted>completed 歌尾永久卡死
+        val framesInFlight = statsScratch[12].coerceAtLeast(0L)
+        return !faulted && (ringBuffered > 0L || framesInFlight > 0L)
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
@@ -396,14 +454,31 @@ class UsbRoutingAudioSink(
     }
 
     override fun setVolume(volume: Float) {
-        delegate.setVolume(volume)
+        val safe = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f
+        playerVolumeGain = safe
+        if (usbActiveForConfig) {
+            setPlayerVolumeAction(safe)
+        }
+        delegate.setVolume(safe)
     }
 
     override fun flush() {
+        if (usbFaultedForConfig) {
+            startPresentationTimeUs = C.TIME_UNSET
+            clockBaseFramesCompleted = 0L
+            lastReportedPositionUs = 0L
+            positionAdvancingSignaled = false
+            endOfStreamSignaled = false
+            isPlayingUsb = false
+            rhythmSampler.reset()
+            return
+        }
         if (usbActiveForConfig) {
             flushStreamAction()
             startPresentationTimeUs = C.TIME_UNSET
+            clockBaseFramesCompleted = 0L
             lastReportedPositionUs = 0L
+            positionAdvancingSignaled = false
             endOfStreamSignaled = false
             // 注意：绝不清空 playRequested！Media3 Seek 时只 flush 不重调 play()，
             // 首帧到达 handleBuffer() 时会依据 playRequested 重新拉起 startStreamAction()
@@ -416,11 +491,14 @@ class UsbRoutingAudioSink(
 
     override fun reset() {
         playRequested = false
+        usbFaultedForConfig = false
         if (usbActiveForConfig) {
             stopStreamAction()
             usbActiveForConfig = false
             startPresentationTimeUs = C.TIME_UNSET
+            clockBaseFramesCompleted = 0L
             lastReportedPositionUs = 0L
+            positionAdvancingSignaled = false
             endOfStreamSignaled = false
             isPlayingUsb = false
             directStagingBuffer = null

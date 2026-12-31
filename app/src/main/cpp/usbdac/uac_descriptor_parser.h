@@ -35,6 +35,10 @@ struct UacAltSetting {
     uint8_t subslotSize = 0;     // 2, 3, or 4 bytes per sample
     uint8_t bitResolution = 0;   // 16, 24, or 32 effective bits
     uint8_t terminalLink = 0;
+    uint8_t clockSourceId = 0;   // Per-Alt resolved UAC2 clock source (0 = fallback to device default)
+    uint8_t clockSelectorId = 0;
+    uint8_t clockSelectorPin = 1;
+    bool clockFreqWritable = false;
     uint8_t epOutAddress = 0;
     uint16_t epOutMaxPacket = 0; // Effective bytes per (micro)frame interval
     uint8_t epOutInterval = 1;   // bInterval (1..16)
@@ -52,10 +56,13 @@ struct UacInAltSetting {
     uint8_t channels = 0;
     uint8_t subslotSize = 0;
     uint8_t bitResolution = 0;
+    uint8_t terminalLink = 0;
+    uint8_t clockSourceId = 0;
     uint8_t epInAddress = 0;
     uint16_t epInMaxPacket = 0;
     uint8_t epInInterval = 1;
     uint8_t epInSyncType = 0;
+    uint8_t epInUsageType = 0;   // 0=Data, 1=Feedback, 2=Implicit feedback Data
 };
 
 struct IsoUrbPipelineConfig {
@@ -90,8 +97,14 @@ struct UacParsedDevice {
 /**
  * Stateless USB Audio Class 1.0 / 2.0 raw descriptor parser.
  * Accepts raw descriptors buffer from Android UsbDeviceConnection.getRawDescriptors().
+ * When `preferredConfigValue` > 0 (queried via GET_CONFIGURATION), strictly prefers the
+ * currently active USB configuration so multi-config devices never mismatch interfaces.
  */
-UacParsedDevice parseUacDescriptors(const uint8_t* data, size_t length);
+UacParsedDevice parseUacDescriptors(
+    const uint8_t* data,
+    size_t length,
+    uint8_t preferredConfigValue = 0
+);
 
 /**
  * Parse UAC2 Layout 3 CS_SAM_FREQ_CONTROL RANGE response into sorted, deduplicated
@@ -115,11 +128,15 @@ int selectBestAltSetting(
 
 /**
  * Find a matching AS IN alternate setting for implicit feedback when an Async OUT endpoint
- * has no explicit feedback IN endpoint. Returns index into device.inAltSettings or -1.
+ * has no explicit feedback IN endpoint. Requires strict bandwidth, channel, and clock-domain
+ * compatibility so consumer headphone microphone endpoints (1ch / 48kHz) are never mistakenly
+ * opened during Hi-Res 96-384kHz playback. Returns index into device.inAltSettings or -1.
  */
 int findImplicitFeedbackInAlt(
     const UacParsedDevice& device,
-    const UacAltSetting& outAlt
+    const UacAltSetting& outAlt,
+    uint32_t sampleRateHz = 0,
+    bool isHighSpeed = true
 );
 
 /**

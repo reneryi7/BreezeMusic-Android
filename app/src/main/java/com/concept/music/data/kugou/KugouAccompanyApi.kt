@@ -29,7 +29,7 @@ internal object KugouAccompanyMatcher {
     )
 
     private val ACCOMPANY_TITLE_STRIP_REGEX = Regex(
-        """(?i)(?:[（(\[【]\s*(?:原版伴奏|官方伴奏|ktv版?伴奏|原版ktv伴奏|伴奏版?|纯伴奏|高品伴奏|无损伴奏|instrumental|inst\.?|karaoke|off\s*vocal)\s*[）)\]】]|\s*[-–—]\s*(?:原版伴奏|官方伴奏|ktv版?伴奏|伴奏版?|instrumental|inst\.?|karaoke|off\s*vocal)|\s+(?:原版伴奏|官方伴奏|ktv版?伴奏|伴奏版?|instrumental|inst\.?|karaoke|off\s*vocal)\b)""",
+        """(?i)(?:[（(\[【]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|原版ktv伴奏|instrumental|inst\.?|karaoke|off\s*vocal)\s*[）)\]】]|\s*[-–—]\s*(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)|\s+(?:(?:原版|官方|高品|无损|高清|和声|纯)?(?:ktv版?)?伴奏(?:版|带)?|instrumental|inst\.?|karaoke|off\s*vocal)\b)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -115,10 +115,10 @@ internal object KugouAccompanyMatcher {
 
     /**
      * 酷狗唱唱伴奏接口 `optimal_matching_accompany_2_listen.do` 签名算法：
-     * `md5(sorted_key=value_concat + "*s&iN#G70*").substring(8, 24)`
+     * 严格对齐官方协议：`md5(sorted_key=value_joined_by_& + "*s&iN#G70*").substring(8, 24)`
      */
     internal fun buildNsongacsingSign(params: Map<String, String>): String {
-        val sorted = params.toSortedMap().entries.joinToString("") { "${it.key}=${it.value}" }
+        val sorted = params.toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
         val md5 = KugouSigner.md5("$sorted$NSONGACSING_SIGN_SALT")
         return if (md5.length >= 24) md5.substring(8, 24) else md5
     }
@@ -181,7 +181,8 @@ internal object KugouAccompanyMatcher {
             candidate.hash320.ifBlank { candidate.hash128.ifBlank { candidate.hash } }
         }.trim().lowercase(Locale.ROOT)
         if (!isValidHexHash(candBestHash)) return null
-        if (candBestHash in originalHashes) return null
+        val candHashes = collectOriginalSongHashes(candidate)
+        if (candBestHash in originalHashes || candHashes.any { it in originalHashes }) return null
 
         val candTitleLower = candidate.title.lowercase(Locale.ROOT)
         val origTitleLower = original.title.lowercase(Locale.ROOT)
@@ -459,6 +460,12 @@ internal suspend fun MusicApiRepository.resolveMagicMultiTrackAccompany(
         "mid" to d.mid,
         "clienttime" to clientTime.toString()
     )
+    val cdnRouterHeaders = mapOf(
+        "x-router" to "trackercdn.kugou.com",
+        "dfid" to effectiveDfid,
+        "mid" to d.mid,
+        "clienttime" to clientTime.toString()
+    )
 
     val resp = suspendRunCatching {
         transport.callAdvanced(
@@ -477,6 +484,16 @@ internal suspend fun MusicApiRepository.resolveMagicMultiTrackAccompany(
                 session = session,
                 query = query,
                 headers = headers,
+                sign = false,
+                includeDefaultParams = false
+            )
+        }.getOrNull()?.takeIf { KugouAccompanyMatcher.extractAllCandidateStreamUrls(it.data).isNotEmpty() }
+        ?: suspendRunCatching {
+            transport.callAdvanced(
+                path = "/v5/url",
+                session = session,
+                query = query,
+                headers = cdnRouterHeaders,
                 sign = false,
                 includeDefaultParams = false
             )
@@ -583,15 +600,19 @@ internal suspend fun MusicApiRepository.resolveNsongacsingAccompany(
     val seedHashes = KugouAccompanyMatcher.buildAccompanySeedHashes(song).take(3)
 
     if (fileName.isNotBlank() && seedHashes.isNotEmpty()) {
+        val mixIdStr = song.albumAudioId.coerceAtLeast(0L).toString()
         for (seedHash in seedHashes) {
             currentCoroutineContext().ensureActive()
+            // 严格对齐酷狗唱唱官方协议参数（含 & 连接签名）
             val queryParams = linkedMapOf(
                 "appid" to "3116",
-                "clientver" to "11440",
                 "fileName" to fileName,
                 "hash" to seedHash,
-                "type" to "1",
-                "version" to "11440"
+                "isteen" to "0",
+                "mixId" to mixIdStr,
+                "platform" to "2",
+                "usemkv" to "1",
+                "version" to "12375"
             )
             queryParams["sign"] = KugouAccompanyMatcher.buildNsongacsingSign(queryParams)
 
@@ -694,6 +715,9 @@ internal suspend fun MusicApiRepository.resolveKtvSingAccompanyViaCmd25(
         requestedQuality = AudioQuality.HIGH,
         knownSpecs = emptyMap()
     )
+    val extLower = ext.trim().lowercase(Locale.ROOT)
+    val urlLower = aliveUrl.lowercase(Locale.ROOT)
+    val isMkvStream = extLower == "mkv" || extLower == "mka" || urlLower.contains(".mkv") || urlLower.contains(".mka")
     return PlaybackResult(
         url = aliveUrl,
         actualQuality = q,
@@ -702,7 +726,7 @@ internal suspend fun MusicApiRepository.resolveKtvSingAccompanyViaCmd25(
         isFreePart = false,
         resolvedHash = hashLower,
         accompanySourceType = AccompanySourceType.KTV_SING_POOL,
-        isMultiTrackMkv = false
+        isMultiTrackMkv = isMkvStream
     )
 }
 

@@ -1,5 +1,8 @@
 package com.concept.music.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -165,7 +168,8 @@ internal fun QualitySelectDialog(
         isLandscape = true,
         scrimAlpha = if (isDark) 0.56f else 0.52f,
         zIndex = 90f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = Modifier
@@ -180,7 +184,8 @@ internal fun QualitySelectDialog(
                     cornerRadius = 26.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -198,7 +203,9 @@ internal fun QualitySelectDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 0, offsetYDp = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -209,6 +216,7 @@ internal fun QualitySelectDialog(
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
+                                    .sheetHeaderIconBloom(rotateFromDeg = -10f, scaleFrom = 0.78f, offsetYDp = 4.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.headerIconBg),
                                 contentAlignment = Alignment.Center
@@ -248,7 +256,7 @@ internal fun QualitySelectDialog(
 
                     val isEnQOpt = com.concept.music.util.LocalIsEnglishUi.current
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        validQualities.forEach { quality ->
+                        validQualities.forEachIndexed { idx, quality ->
                             val qLabel = if (isEnQOpt) {
                                 when (quality) {
                                     AudioQuality.HI_RES -> "Hi-Res"
@@ -273,6 +281,11 @@ internal fun QualitySelectDialog(
                                 }
                             }
                             val isSelected = currentQualityLabel.contains(quality.label.take(2))
+                            val rowBgColor by animateColorAsState(
+                                targetValue = if (isSelected) palette.selectedRowBg else Color.Transparent,
+                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                label = "qualityRowBg_${quality.name}"
+                            )
                             val onSelect = {
                                 onSelectQuality(quality)
                                 Toast.makeText(context, if (isEnQOpt) "Quality: $qLabel" else "已切换音质：${quality.label}", Toast.LENGTH_SHORT).show()
@@ -281,8 +294,13 @@ internal fun QualitySelectDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .sheetStaggeredSection(
+                                        order = 1 + idx.coerceAtMost(3),
+                                        step = 0.055f,
+                                        offsetYDp = 10.dp
+                                    )
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isSelected) palette.selectedRowBg else Color.Transparent)
+                                    .background(rowBgColor)
                                     .softClickable { onSelect() }
                                     .padding(vertical = 8.dp, horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -317,7 +335,9 @@ internal fun QualitySelectDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 4, step = 0.055f, offsetYDp = 8.dp),
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(
@@ -486,7 +506,8 @@ internal fun SleepTimerDialog(
         isLandscape = true,
         scrimAlpha = if (isDark) 0.56f else 0.52f,
         zIndex = 90f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = Modifier
@@ -501,7 +522,8 @@ internal fun SleepTimerDialog(
                     cornerRadius = 26.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -519,7 +541,9 @@ internal fun SleepTimerDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 0, offsetYDp = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -530,6 +554,7 @@ internal fun SleepTimerDialog(
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
+                                    .sheetHeaderIconBloom(rotateFromDeg = -20f, scaleFrom = 0.76f, offsetYDp = 4.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.headerIconBg),
                                 contentAlignment = Alignment.Center
@@ -572,7 +597,9 @@ internal fun SleepTimerDialog(
                         Surface(
                             color = palette.statusBannerBg,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .sheetStaggeredSection(order = 1, offsetYDp = 10.dp)
                         ) {
                             val statusText = if (isEnSleepBody) {
                                 val actionSuffix = if (exitApp) " & close app" else ""
@@ -612,13 +639,20 @@ internal fun SleepTimerDialog(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 1, offsetYDp = 11.dp)
                     ) {
                         presets.forEach { mins ->
                             val isPresetSelected = remainingSec > 0L && selectedPresetMinutes == mins
+                            val presetBg by animateColorAsState(
+                                targetValue = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                label = "sleepPresetBg_$mins"
+                            )
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                                color = presetBg,
                                 modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                     onSetTimer(mins, stopAfterSong)
                                     Toast.makeText(
@@ -643,9 +677,14 @@ internal fun SleepTimerDialog(
                             }
                         }
                         val stopEndSelected = pendingStopAtTrackEnd && remainingSec == 0L
+                        val stopEndChipBg by animateColorAsState(
+                            targetValue = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "sleepStopEndChipBg"
+                        )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (stopEndSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                            color = stopEndChipBg,
                             modifier = Modifier.softCardClickable(shape = RoundedCornerShape(12.dp)) {
                                 onSetTimer(0, true)
                                 Toast.makeText(
@@ -671,7 +710,9 @@ internal fun SleepTimerDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 2, offsetYDp = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -709,7 +750,9 @@ internal fun SleepTimerDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 3, offsetYDp = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -747,7 +790,9 @@ internal fun SleepTimerDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 4, offsetYDp = 9.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -951,7 +996,8 @@ internal fun SpeedPitchDialog(
         isLandscape = true,
         scrimAlpha = if (isDark) 0.56f else 0.52f,
         zIndex = 90f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = Modifier
@@ -966,7 +1012,8 @@ internal fun SpeedPitchDialog(
                     cornerRadius = 26.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(panelBrush)
@@ -984,7 +1031,9 @@ internal fun SpeedPitchDialog(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 0, offsetYDp = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -995,6 +1044,7 @@ internal fun SpeedPitchDialog(
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
+                                    .sheetHeaderIconBloom(rotateFromDeg = -18f, scaleFrom = 0.78f, offsetYDp = 4.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.headerIconBg),
                                 contentAlignment = Alignment.Center
@@ -1032,7 +1082,9 @@ internal fun SpeedPitchDialog(
                         }
                     }
 
-                    Column {
+                    Column(
+                        modifier = Modifier.sheetStaggeredSection(order = 1, offsetYDp = 11.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1076,9 +1128,14 @@ internal fun SpeedPitchDialog(
                         ) {
                             speedPresets.forEach { preset ->
                                 val isPresetSelected = abs(speed - preset) < 0.03f
+                                val presetChipBg by animateColorAsState(
+                                    targetValue = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                    label = "speedPresetBg_$preset"
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(11.dp),
-                                    color = if (isPresetSelected) palette.selectedChipBg else palette.unselectedChipBg,
+                                    color = presetChipBg,
                                     modifier = Modifier.softCardClickable(shape = RoundedCornerShape(11.dp)) {
                                         onSetSpeed(preset)
                                     }
@@ -1096,7 +1153,9 @@ internal fun SpeedPitchDialog(
                         }
                     }
 
-                    Column {
+                    Column(
+                        modifier = Modifier.sheetStaggeredSection(order = 2, offsetYDp = 11.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1137,7 +1196,9 @@ internal fun SpeedPitchDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 3, offsetYDp = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1173,7 +1234,9 @@ internal fun SpeedPitchDialog(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 4, offsetYDp = 8.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1315,7 +1378,8 @@ fun ArtistSelectionFloatingDialog(
         isLandscape = true,
         scrimAlpha = 0.54f,
         zIndex = 95f,
-        externalScrimManaged = externalScrimManaged
+        externalScrimManaged = externalScrimManaged,
+        useSoftLeadingEntrance = true
     ) {
         Box(
             modifier = Modifier
@@ -1330,7 +1394,8 @@ fun ArtistSelectionFloatingDialog(
                     cornerRadius = 26.dp,
                     isDark = isDark,
                     ambientAlphaMultiplier = if (isDark) 1.0f else 0.88f,
-                    preferFastGpuLayerShadow = true
+                    preferFastGpuLayerShadow = true,
+                    progressProvider = shadowProgressProvider
                 )
                 .clip(panelShape)
                 .background(
@@ -1353,7 +1418,9 @@ fun ArtistSelectionFloatingDialog(
                 ) {
                     // 顶部标题栏
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sheetStaggeredSection(order = 0, offsetYDp = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1364,6 +1431,7 @@ fun ArtistSelectionFloatingDialog(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
+                                    .sheetHeaderIconBloom(rotateFromDeg = -12f, scaleFrom = 0.78f, offsetYDp = 4.dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(if (isPlayerStyle) roles.secondaryContainer else ConceptPrimary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
@@ -1436,6 +1504,11 @@ fun ArtistSelectionFloatingDialog(
                                 contentColor = textPrimary,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .sheetStaggeredSection(
+                                        order = 1 + index.coerceAtMost(4),
+                                        step = 0.055f,
+                                        offsetYDp = 11.dp
+                                    )
                                     .softCardClickable(
                                         shape = RoundedCornerShape(16.dp),
                                         onClick = {

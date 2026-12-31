@@ -1,146 +1,37 @@
 package com.concept.music.service
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import com.concept.music.data.model.LyricLine
 import com.concept.music.data.model.LyricWord
 import com.concept.music.ui.components.CoverExtractedPalette
-import com.concept.music.ui.theme.argbToOklab
-import com.concept.music.ui.theme.composeColorToOklch
-import com.concept.music.ui.theme.maxSrgbChromaAtOklabL
-import com.concept.music.ui.theme.oklchToComposeColor
-import com.concept.music.ui.theme.smoothstepFloat
-import com.concept.music.ui.theme.toCoverColorRoles
+import com.concept.music.ui.theme.ConceptCyanAccent
+import com.concept.music.ui.theme.ConceptPrimary
+import com.concept.music.ui.theme.readableOnDarkSurface
 import com.concept.music.ui.viewmodel.LyricHighlightTheme
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
- * 桌面悬浮歌词 OKLCH 高可读动态配色解析结果：
- * - 歌词本体色校准至高饱和中亮悬浮甜点区（L ∈ [0.66, 0.77]，彻底脱离 Tone 80 惨白漂白）；
- * - 同步联动 CoverColorRolesEngine 13 级色阶系统衍生毛玻璃 HUD 控制栏底韵；
- * - 针对黑白/极低彩封面自动切换清透铂白 → 冷银灰高对比档位。
+ * 桌面歌词动态取色解析：与播放页内歌词（独立歌词页 / 横屏播放页 / 竖屏封面页）100% 共用同一套最新取色系统
+ * （确定性 64×64 OKLab 3D K-Means++ 封面提取 `CoverPaletteExtractor` + OKLCH 恒定色相 13 级色阶 `readableOnDarkSurface`）：
+ * - 开启「智能动态取色」且存在封面色板时：与播放页逐比特一致，输出 `dominantAccent.readableOnDarkSurface(0.46f)` 与 `secondaryAccent.readableOnDarkSurface(0.50f)`；
+ * - 关闭「智能动态取色」或无封面时：与播放页一致，回落 `ConceptPrimary.readableOnDarkSurface(0.46f)` 与 `ConceptCyanAccent.readableOnDarkSurface(0.50f)`。
  */
-internal data class DesktopLyricDynamicColors(
-    val playedStartHex: Long,
-    val playedEndHex: Long,
-    val unplayedHex: Long,
-    val unplayedAlpha: Float,
-    val strokeHex: Long = 0xFF060A12L,
-    val hudTopHex: Long = 0xFF121B2EL,
-    val hudBottomHex: Long = 0xFF090E1AL,
-    val isMonochrome: Boolean = false
-)
-
-internal fun resolveDesktopLyricOklabColors(
+internal fun resolveDesktopLyricCoverColors(
     palette: CoverExtractedPalette?,
     dynamicCoverAccentEnabled: Boolean = true
-): DesktopLyricDynamicColors {
-    if (!dynamicCoverAccentEnabled || palette == null) {
-        return DesktopLyricDynamicColors(
-            playedStartHex = DesktopLyricColorScheme.ICE_BLUE.playedStartHex,
-            playedEndHex = DesktopLyricColorScheme.ICE_BLUE.playedEndHex,
-            unplayedHex = 0xFFE8EEF5L,
-            unplayedAlpha = 0.84f,
-            strokeHex = 0xFF060A12L,
-            hudTopHex = 0xFF121B2EL,
-            hudBottomHex = 0xFF090E1AL,
-            isMonochrome = false
-        )
-    }
-
-    val pOklch = composeColorToOklch(palette.dominantAccent)
-    val sOklch = composeColorToOklch(palette.secondaryAccent)
-    val l0 = pOklch[0]
-    val c0 = pOklch[1]
-    val h0 = pOklch[2]
-
-    val hudBase = Color(0xFF090E1A)
-    val primaryRoles = palette.dominantAccent.toCoverColorRoles(isDark = true, baseSurface = hudBase)
-    val hudTopColor = primaryRoles.primaryContainer.copy(alpha = 0.36f).compositeOver(Color(0xFF101828))
-    val hudBotColor = primaryRoles.secondaryContainer.copy(alpha = 0.18f).compositeOver(hudBase)
-    val hudTopHex = (hudTopColor.toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
-    val hudBotHex = (hudBotColor.toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
-
-    // 黑白 / 极低彩封面（OKLCH C <= 0.018）：输出清透铂白 -> 冷银灰，并依赖深墨微描边确保白底/黑底双向 > 12:1 对比度
-    if (c0 <= 0.018f) {
-        return DesktopLyricDynamicColors(
-            playedStartHex = 0xFFF4F7FCL,
-            playedEndHex = 0xFFC2CEDEL,
-            unplayedHex = 0xFFE4ECF5L,
-            unplayedAlpha = 0.78f,
-            strokeHex = 0xFF060A12L,
-            hudTopHex = 0xFF161B24L,
-            hudBottomHex = 0xFF0B0E14L,
-            isMonochrome = true
-        )
-    }
-
-    // 彩色封面：校准至桌面悬浮高饱和中亮甜点区（L ∈ [0.66, 0.77]），彻底避免 Tone 80 (Y=0.567) 惨白漂白
-    val rad0 = h0.toDouble() * (PI / 180.0)
-    val cosH0 = cos(rad0).toFloat()
-    val sinH0 = sin(rad0).toFloat()
-
-    // 冷蓝紫 (220°..295°) 天然视觉明度偏暗，适度微抬底限 +0.025；明黄 (80°..120°) 略压顶限防白底刺眼
-    val hueLightnessBias = when {
-        h0 in 220f..295f -> 0.025f
-        h0 in 80f..120f -> -0.02f
-        else -> 0f
-    }
-    val startL = (l0 + hueLightnessBias).coerceIn(0.66f, 0.77f)
-    val cMax0 = maxSrgbChromaAtOklabL(startL, cosH0, sinH0)
-    val vividWeight = smoothstepFloat(0.018f, 0.085f, c0)
-    val targetChroma0 = maxOf(c0, 0.145f * vividWeight).coerceIn(0.03f, 0.215f)
-    val startC = minOf(targetChroma0, cMax0 * 0.94f).coerceAtLeast(0f)
-    val startColor = oklchToComposeColor(startL, startC, h0)
-
-    // 计算主副色在 OKLab 中的欧氏色差，决定保留副色或构造高饱和谐和双色渐变（严禁单色漂白到 Tone 91）
-    val lab0 = FloatArray(3)
-    val lab1 = FloatArray(3)
-    argbToOklab(palette.dominantAccent.toArgb(), lab0, 0)
-    argbToOklab(palette.secondaryAccent.toArgb(), lab1, 0)
-    val deltaE = hypot(hypot(lab0[0] - lab1[0], lab0[1] - lab1[1]), lab0[2] - lab1[2])
-
-    val l1 = sOklch[0]
-    val c1 = sOklch[1]
-    val h1 = sOklch[2]
-
-    val endColor = if (deltaE >= 0.045f && c1 > 0.025f) {
-        val rad1 = h1.toDouble() * (PI / 180.0)
-        val endL = l1.coerceIn(0.71f, 0.82f)
-        val cMax1 = maxSrgbChromaAtOklabL(endL, cos(rad1).toFloat(), sin(rad1).toFloat())
-        val vividWeight1 = smoothstepFloat(0.022f, 0.090f, c1)
-        val targetChroma1 = maxOf(c1, 0.135f * vividWeight1).coerceIn(0.04f, 0.205f)
-        val endC = minOf(targetChroma1, cMax1 * 0.92f).coerceAtLeast(0f)
-        oklchToComposeColor(endL, endC, h1)
+): Pair<Long, Long> {
+    val rawPrimary = if (dynamicCoverAccentEnabled && palette != null) {
+        palette.dominantAccent
     } else {
-        // 单色/近同相封面：保持高饱和色度 >= startC * 0.82，温润明度差 +0.065（封顶 0.83）与谐和微偏角（明黄向暖金偏转防发绿）
-        val hueShiftDeg = if (h0 in 75f..125f) -10f else 10f
-        val endH = ((h0 + hueShiftDeg) % 360f + 360f) % 360f
-        val radE = endH.toDouble() * (PI / 180.0)
-        val endL = (startL + 0.065f).coerceAtMost(0.83f)
-        val cMaxE = maxSrgbChromaAtOklabL(endL, cos(radE).toFloat(), sin(radE).toFloat())
-        val desiredEndC = maxOf(startC * 0.82f, 0.11f * vividWeight)
-        val endC = minOf(desiredEndC, cMaxE * 0.92f).coerceAtLeast(0f)
-        oklchToComposeColor(endL, endC, endH)
+        ConceptPrimary
     }
-
-    val playedStartHex = (startColor.toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
-    val playedEndHex = (endColor.toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
-
-    return DesktopLyricDynamicColors(
-        playedStartHex = playedStartHex,
-        playedEndHex = playedEndHex,
-        unplayedHex = 0xFFE8EEF5L,
-        unplayedAlpha = 0.84f,
-        strokeHex = 0xFF060A12L,
-        hudTopHex = hudTopHex,
-        hudBottomHex = hudBotHex,
-        isMonochrome = false
-    )
+    val rawSecondary = if (dynamicCoverAccentEnabled && palette != null) {
+        palette.secondaryAccent
+    } else {
+        ConceptCyanAccent
+    }
+    val primaryHex = (rawPrimary.readableOnDarkSurface(minLuminance = 0.46f).toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
+    val secondaryHex = (rawSecondary.readableOnDarkSurface(minLuminance = 0.50f).toArgb().toLong() and 0x00FFFFFFL) or 0xFF000000L
+    return primaryHex to secondaryHex
 }
 
 enum class DesktopLyricColorScheme(
@@ -215,16 +106,11 @@ data class SystemLyricState(
     val savedOffsetX: Float = 0f,
     val savedOffsetY: Float = 140f,
     val dynamicCoverPrimaryHex: Long = 0xFF3898FF,
-    val dynamicCoverSecondaryHex: Long = 0xFF00E5FF,
-    val dynamicCoverUnplayedHex: Long = 0xFFE8EEF5,
-    val dynamicCoverUnplayedAlpha: Float = 0.84f,
-    val dynamicCoverHudTopHex: Long = 0xFF121B2E,
-    val dynamicCoverHudBottomHex: Long = 0xFF090E1A,
-    val dynamicCoverIsMonochrome: Boolean = false
+    val dynamicCoverSecondaryHex: Long = 0xFF00E5FF
 ) {
     /**
      * 当前生效的歌词主高亮渐变起点色：
-     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内封面取色管线同源的 OKLCH 高饱和中亮色。
+     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内播放页歌词完全一致的最新封面取色结果。
      */
     val effectivePlayedStartHex: Long
         get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
@@ -235,41 +121,13 @@ data class SystemLyricState(
 
     /**
      * 当前生效的歌词主高亮渐变终点色：
-     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内封面取色管线同源的 OKLCH 次级色。
+     * 当选中「封面随动 (`DYNAMIC_COVER`)」时返回与 App 内播放页歌词完全一致的最新封面次级取色结果。
      */
     val effectivePlayedEndHex: Long
         get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
             dynamicCoverSecondaryHex
         } else {
             desktopColorScheme.playedEndHex
-        }
-
-    val effectiveUnplayedHex: Long
-        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
-            dynamicCoverUnplayedHex
-        } else {
-            desktopColorScheme.unplayedHex
-        }
-
-    val effectiveUnplayedAlpha: Float
-        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
-            dynamicCoverUnplayedAlpha
-        } else {
-            com.concept.music.ui.lyric.LyricMotionEngine.DESKTOP_UNPLAYED_ALPHA
-        }
-
-    val effectiveHudTopHex: Long
-        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
-            dynamicCoverHudTopHex
-        } else {
-            0xFF121B2EL
-        }
-
-    val effectiveHudBottomHex: Long
-        get() = if (desktopColorScheme == DesktopLyricColorScheme.DYNAMIC_COVER) {
-            dynamicCoverHudBottomHex
-        } else {
-            0xFF090E1AL
         }
 
     fun swatchStartHex(scheme: DesktopLyricColorScheme): Long =

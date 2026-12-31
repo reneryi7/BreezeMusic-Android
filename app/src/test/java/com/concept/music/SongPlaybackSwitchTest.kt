@@ -930,6 +930,27 @@ class SongPlaybackSwitchTest {
         // 1. 英文歌名保留空格（绝不能把 "Cruel Summer" 挤成 "cruelsummer" 导致伴奏接口查空）
         assertEquals("Cruel Summer", KugouAccompanyMatcher.cleanQueryTitleForAccompany("Cruel Summer (Live)"))
         assertEquals("泡沫", KugouAccompanyMatcher.cleanQueryTitleForAccompany("泡沫 (原版伴奏)"))
+        assertEquals("大鱼", KugouAccompanyMatcher.cleanQueryTitleForAccompany("大鱼 (官方原版伴奏)"))
+        assertEquals("大鱼", KugouAccompanyMatcher.cleanQueryTitleForAccompany("大鱼 - 和声伴奏"))
+
+        // 1.5 酷狗唱唱 nsongacsing 签名必须严格按 & 拼接排序参数 + "*s&iN#G70*" 取 MD5[8..24)
+        val nsongParams = mapOf(
+            "appid" to "3116",
+            "fileName" to "周深 - 大鱼",
+            "hash" to "11111111111111111111111111111111",
+            "isteen" to "0",
+            "mixId" to "123456",
+            "platform" to "2",
+            "usemkv" to "1",
+            "version" to "12375"
+        )
+        val expectedRaw = nsongParams.toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" } + "*s&iN#G70*"
+        val expectedSign = KugouSigner.md5(expectedRaw).substring(8, 24)
+        assertEquals(
+            "nsongacsing 签名必须采用 & 拼接对齐官方 audio_accompany_matching 协议",
+            expectedSign,
+            KugouAccompanyMatcher.buildNsongacsingSign(nsongParams)
+        )
 
         // 2. Seed Hash 严格按 mp3Hash128 -> hash128 -> hash320 -> hash 优先排序（命中 KTV 索引主键）
         val orig = Song(
@@ -1018,6 +1039,125 @@ class SongPlaybackSwitchTest {
         val origKey = com.concept.music.service.AudioCacheManager.buildCacheKey("ABCD1234", "320", isAccompaniment = false)
         val accKey = com.concept.music.service.AudioCacheManager.buildCacheKey("ABCD1234", "320", isAccompaniment = true)
         assertTrue("伴奏音频缓存键必须追加 _acc 防止与原唱缓存碰撞", accKey.endsWith("_acc") && accKey != origKey)
+    }
+
+    @Test
+    fun testCloudAccompanyFeedbackWhenUnavailableAndOnDeviceSuppressionRemoved() = runTest(testDispatcher) {
+        val projectRoot = java.io.File(".").canonicalFile.let { dir ->
+            if (java.io.File(dir, "app/src/main").exists()) dir else (dir.parentFile ?: dir)
+        }
+        assertFalse(
+            "端侧 STFT 消音处理器文件应已彻底移除",
+            java.io.File(projectRoot, "app/src/main/java/com/concept/music/service/dsp/StftVocalSuppressionProcessor.kt").exists()
+        )
+        val moreSheetSrc = java.io.File(projectRoot, "app/src/main/java/com/concept/music/ui/components/PlayerMoreControlSheet.kt")
+            .readText(Charsets.UTF_8)
+        assertFalse("更多控制面板不应再包含端侧实时消原音入口", moreSheetSrc.contains("实时消原音"))
+
+        val queue = listOf(song1, song2, song3)
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        fakePlayerHolder.isPlaying = true
+
+        // 1. 当前歌曲无云端伴奏（未命中三层接口）：开启伴奏应保持关闭且弹出无伴奏提示
+        viewModel.toggleAccompanyMode()
+        for (i in 0 until 60) {
+            testScheduler.advanceUntilIdle()
+            if (!viewModel.uiState.value.accompanyProbing && viewModel.uiState.value.error != null) break
+            Thread.sleep(15)
+        }
+        testScheduler.advanceUntilIdle()
+        assertFalse("无云端伴奏时不得误亮伴奏开关", viewModel.uiState.value.accompanyModeEnabled)
+        assertFalse("预探结束后 accompanyProbing 必须复位", viewModel.uiState.value.accompanyProbing)
+        assertEquals(AccompanySourceType.NONE, viewModel.uiState.value.accompanySourceType)
+        assertTrue(
+            "无云端伴奏必须给出明确提示反馈，实际=${viewModel.uiState.value.error}",
+            viewModel.uiState.value.error?.contains("暂无云端伴奏") == true
+        )
+
+        // 2. 暂停态下无云端伴奏同样立即给出提示反馈，不再静默误亮开关
+        fakePlayerHolder.isPlaying = false
+        viewModel.clearError()
+        viewModel.toggleAccompanyMode()
+        for (i in 0 until 60) {
+            testScheduler.advanceUntilIdle()
+            if (!viewModel.uiState.value.accompanyProbing && viewModel.uiState.value.error != null) break
+            Thread.sleep(15)
+        }
+        testScheduler.advanceUntilIdle()
+        assertFalse("暂停态无云端伴奏时不得误亮伴奏开关", viewModel.uiState.value.accompanyModeEnabled)
+        assertTrue(
+            "暂停态无云端伴奏必须立刻给出提示反馈，实际=${viewModel.uiState.value.error}",
+            viewModel.uiState.value.error?.contains("暂无云端伴奏") == true
+        )
+
+        // 3. 本地歌曲开启伴奏给出明确无云端伴奏提示
+        val localSong = Song(
+            id = "local_1",
+            hash = "local_hash_1",
+            title = "本地测试歌",
+            artist = "本地歌手",
+            localUri = "content://media/external/audio/media/1"
+        )
+        assertTrue(localSong.isLocalSong)
+        viewModel.playSong(localSong, listOf(localSong))
+        testScheduler.advanceUntilIdle()
+        viewModel.clearError()
+        viewModel.toggleAccompanyMode()
+        testScheduler.advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.accompanyModeEnabled)
+        assertTrue(
+            "本地歌曲必须提示暂无云端伴奏，实际=${viewModel.uiState.value.error}",
+            viewModel.uiState.value.error?.contains("暂无云端伴奏") == true
+        )
+
+        // 4. 有云端官方伴奏的歌曲：开启成功并保留切换提示，切到无伴奏歌曲时自动回退原唱并提示无伴奏
+        val accRes = PlaybackResult(
+            url = "http://audio.kugou.com/1_acc.mp3",
+            actualQuality = AudioQuality.LOSSLESS,
+            bitrateKbps = 920,
+            fileSizeByte = 22_000_000L,
+            resolvedHash = "55555555555555555555555555555555",
+            accompanySourceType = AccompanySourceType.OFFICIAL_CATALOG
+        )
+        listOf(AudioQuality.STANDARD, AudioQuality.HIGH, AudioQuality.LOSSLESS, AudioQuality.HI_RES).forEach { q ->
+            VipManager.music.putPlaybackCacheForTest("user_1_acc3_hash_1_${q.apiValue}", accRes)
+        }
+        viewModel.playSong(song1, queue)
+        testScheduler.advanceUntilIdle()
+        fakePlayerHolder.isPlaying = true
+        viewModel.clearError()
+
+        viewModel.toggleAccompanyMode()
+        for (i in 0 until 60) {
+            testScheduler.advanceUntilIdle()
+            if (viewModel.uiState.value.accompanyModeEnabled && !viewModel.uiState.value.accompanyProbing) break
+            Thread.sleep(15)
+        }
+        testScheduler.advanceUntilIdle()
+        assertTrue("有云端伴奏的歌曲应成功开启 KTV 伴奏", viewModel.uiState.value.accompanyModeEnabled)
+        assertEquals(AccompanySourceType.OFFICIAL_CATALOG, viewModel.uiState.value.accompanySourceType)
+        assertTrue(
+            "切换云端伴奏成功后的提示不得被 playSongImpl 擦除，实际=${viewModel.uiState.value.error}",
+            viewModel.uiState.value.error?.contains("伴奏") == true
+        )
+
+        // 切歌到无云端伴奏的 song2：应自动关闭伴奏并提示无云端伴奏已切回原唱
+        viewModel.clearError()
+        viewModel.skipToNext()
+        for (i in 0 until 60) {
+            testScheduler.advanceUntilIdle()
+            if (!viewModel.uiState.value.accompanyModeEnabled && !viewModel.uiState.value.loading) break
+            Thread.sleep(15)
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(song2.id, viewModel.uiState.value.currentSong?.id)
+        assertFalse("切到无云端伴奏歌曲后必须关闭伴奏开关", viewModel.uiState.value.accompanyModeEnabled)
+        assertEquals(AccompanySourceType.NONE, viewModel.uiState.value.accompanySourceType)
+        assertTrue(
+            "切到无云端伴奏歌曲后必须提示无伴奏并已切回原唱，实际=${viewModel.uiState.value.error}",
+            viewModel.uiState.value.error?.contains("暂无云端伴奏") == true
+        )
     }
 
     private class TestSessionStore : SessionStore {
